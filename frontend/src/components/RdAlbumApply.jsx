@@ -242,6 +242,7 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
       {error && <p className="rd-alert" role="alert">{error}</p>}
       {preview?.already_applied && <p role="status">Эта ревизия уже сохранена в альбоме с такими настройками.</p>}
       {preview && !preview.already_applied && <>
+        {!!preview.shop_positions?.length && <p>Деталей из РД для журнала цеха: {preview.shop_positions.length}.</p>}
         {!!rebar.length && <p role="status">Арматура: к добавлению или обновлению — {rebarWrites},
           без изменений — {rebar.length - rebarWrites}. Причины указаны во вкладке «Материалы» предпросмотра.</p>}
         <div className="rd-actions rd-album-actions">

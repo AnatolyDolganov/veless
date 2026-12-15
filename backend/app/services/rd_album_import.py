@@ -21,7 +21,7 @@ from .album_pdf_plan import intersects, row_ids, scope_key
 from .album_specialty_plan import plan_rows, unit_factor
 from .catalog_identity import material_identity
 from .excel_history import workbook_entries
-from .rebar import ensure_rebar_material, normalize_album_code
+from .rebar import GOST_REBAR_KG_PER_M, ensure_rebar_material, normalize_album_code
 from .site_catalog import link_to_site, new_reference, normalize
 
 MATERIALS = "materials"
@@ -264,6 +264,90 @@ def eligible_rows(source):
         if (row["verified"] and (sheet, kind, row["pos"]) not in blocked_marks
                 and (sheet, kind, row["parent_pos"]) not in blocked_marks):
             yield sheet, kind, row
+
+
+SHOP_POSITION_SOURCE = "rd_pdf"
+
+
+def shop_positions(source):
+    """Adapt verified piece specifications, separately from the mass-only album plan."""
+    accepted = list(eligible_rows(source))
+    parents = defaultdict(list)
+    for sheet, kind, row in accepted:
+        if (kind == "spec_rebar" and row["group"] == "Сборочные единицы" and not row["parent_pos"]
+                and row["qty"] is not None and normalize(row["unit"]).rstrip(".") == "шт"):
+            parents[sheet, scope_key(row["pos"])].append(row)
+
+    result = {}
+    for sheet, kind, row in accepted:
+        if (kind not in ("spec_rebar", "spec_assembly") or not row["steel_class"] or not row["diameter_mm"]
+                or not row["length_mm"] or row["length_is_total"] or row["qty"] is None
+                or normalize(row["unit"]).rstrip(".") != "шт"):
+            continue
+        qty = normalized_quantity(row["qty"])
+        if not qty:
+            continue
+        grade, diameter = canon_class(row["steel_class"]), row["diameter_mm"]
+        length = row["length_mm"] / 1000
+        mass = Decimal(row["mass_unit_kg"]) if row["mass_unit_kg"] is not None else None
+        if mass is not None and mass > 0 and isfinite(float(mass / Decimal(str(length)))):
+            # This source sometimes declares specific mass directly for Ø10.
+            kg_m = float(mass if diameter == 10 and mass == Decimal("0.623") else mass / Decimal(str(length)))
+        else:
+            kg_m = GOST_REBAR_KG_PER_M.get(diameter)
+        if kg_m is None:
+            continue
+
+        mark, pos, total = row["element_mark"], row["pos"], qty
+        if parent := row["parent_pos"]:
+            pos = f"{parent}/{pos}"
+            matches = parents[sheet, scope_key(parent)]
+            total = None
+            if len(matches) == 1:
+                mark = mark or matches[0]["element_mark"]
+                total = normalized_quantity(qty * Decimal(matches[0]["qty"]))
+        construct = mark or "Арматурные детали"
+        if len(pos) > 32 or len(construct) > 255 or len(grade) > 16:
+            continue
+        # A specification with the same dimensions and unit mass is one catalogue option.
+        key = (construct, mark, pos, diameter, grade, length, round(kg_m, 6))
+        if key not in result:
+            result[key] = {"construct": construct, "element": mark, "position_no": pos,
+                           "diameter": diameter, "grade": grade, "length": length,
+                           "weight_per_meter": key[-1], "total_count": float(total) if total is not None else None}
+        else:
+            current = result[key]["total_count"]
+            if total is not None and current is not None:
+                result[key]["total_count"] = current + float(total)
+            else:
+                result[key]["total_count"] = None
+    return list(result.values())
+
+
+def bind_shop_positions(db, album, positions):
+    def identity(row):
+        return tuple(row[field] for field in fields)
+
+    fields = ("construct", "element", "position_no", "diameter", "grade", "length", "weight_per_meter")
+    existing = {}
+    for position in db.scalars(select(RebarPosition).where(
+            RebarPosition.album_id == album.id, RebarPosition.source == SHOP_POSITION_SOURCE).order_by(RebarPosition.id)):
+        position.is_active = False
+        existing.setdefault(tuple(getattr(position, field) for field in fields), position)
+    types = {}
+    for row in positions:
+        position = existing.get(identity(row))
+        if position is None:
+            position = RebarPosition(album_id=album.id, source=SHOP_POSITION_SOURCE, **row)
+            db.add(position)
+        key = (row["diameter"], row["grade"])
+        if key not in types:
+            types[key] = ensure_rebar_material(db, *key, row["weight_per_meter"]).id
+        position.album_code = album.code
+        position.section_id = album.section_id
+        position.material_type_id = types[key]
+        position.total_count = row["total_count"]
+        position.is_active = True
 
 
 def source_rows(source):
@@ -516,6 +600,8 @@ def prepare(db, album, record, source, options):
     bindings = normalized_bindings(options, publication, record)
     manual = normalized_manual(options, publication, record)
     construction, proposals, excluded = source_rows(source)
+    fabrication = shop_positions(source)
+    shop_refresh = bool(fabrication and publication and not publication.options.get("shop_positions_synced"))
     specs = work_sources(record, source, proposals, construction)
     add_manual_quantities(specs, manual)
     if any(not bindings.get(table_id) for table_id in manual):
@@ -526,7 +612,7 @@ def prepare(db, album, record, source, options):
             and publication.options.get("manual_quantities", {}) == manual_json(manual)
             and publication.file_sha256 == record["file_sha256"]
             and (not options.replace_existing or publication.options.get("replace_existing")))
-    if same_publication and not bindings and "pdf_plan_rows" in publication.options:
+    if same_publication and not shop_refresh and not bindings and "pdf_plan_rows" in publication.options:
         return {"already_applied": True, "rows": [], "excluded": {}, "issues": [],
                 "can_apply": False, "counts": {}, "token": None}
 
@@ -755,17 +841,18 @@ def prepare(db, album, record, source, options):
         })
 
     counts = dict(Counter(r["action"] for r in rows))
-    if (same_publication and "pdf_plan_rows" in publication.options and not issues and not work_warnings
+    if (same_publication and not shop_refresh and "pdf_plan_rows" in publication.options and not issues and not work_warnings
             and not any(row["kind"] in PLAN_MODEL and row["action"] != "skip" for row in rows)):
         return {"already_applied": True, "rows": [], "excluded": {}, "issues": [],
                 "can_apply": False, "counts": {}, "token": None}
     return {
         "already_applied": False, "rows": rows, "excluded": excluded, "issues": issues,
-        "counts": counts, "work_warnings": work_warnings, "can_apply": bool(rows) and not issues,
+        "counts": counts, "work_warnings": work_warnings, "can_apply": bool(rows or fabrication) and not issues,
+        "shop_positions": fabrication,
         "token": digest([album.id, album.site_id, album.section_id, album.code, album.former_codes,
                          record["file_sha256"], options.model_dump() | {
                              "work_bindings": bindings, "manual_quantities": manual_json(manual)},
-                         rows, issues, work_warnings, publication.file_sha256 if publication else None]),
+                         rows, issues, work_warnings, fabrication, publication.file_sha256 if publication else None]),
     }
 
 
@@ -852,11 +939,12 @@ def apply(db, album, record, options, preview):
     if not publication:
         publication = AlbumRdPublication(album_id=album.id, cipher_norm=record["cipher_norm"])
         db.add(publication)
+    bind_shop_positions(db, album, preview["shop_positions"])
     publication.file_sha256 = record["file_sha256"]
     publication.revision = record["revision"]
     removed = [] if options.restore_removed_works else sorted(removed_work_scopes(publication))
     publication.options = options.model_dump(mode="json", exclude={"restore_removed_works"}) | {
-        "removed_work_scopes": removed, "pdf_plan_rows": pdf_plan,
+        "removed_work_scopes": removed, "pdf_plan_rows": pdf_plan, "shop_positions_synced": True,
         "work_bindings": {str(k): v for k, v in bindings.items()}, "manual_quantities": manual_json(manual)}
     publication.managed = [{"kind": k, "id": i, "hash": h} for (k, i), h in managed.items()]
     db.flush()

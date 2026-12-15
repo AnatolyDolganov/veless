@@ -22,10 +22,10 @@ from app.models import (
 from app.rd import repository as staging
 from app.rd.pipeline import parse_document
 from app.rd.router import router as rd_router
-from app.rd.schemas import DetailSketch
+from app.rd.schemas import DetailSketch, SpecRow, Table
 from app.rd.worker import render_sketch
 from app.routers import concrete as concrete_router
-from app.routers import excel_history, work_places
+from app.routers import excel_history, shop, work_places
 from app.security import current_user
 from app.services.concrete import concrete_fact_buckets, concrete_view
 from app.services.rebar import native_install_events, rebar_view
@@ -75,6 +75,7 @@ def env(tmp_path, monkeypatch):
     app.include_router(rd_router, prefix="/api")
     app.include_router(excel_history.router, prefix="/api")
     app.include_router(concrete_router.router, prefix="/api")
+    app.include_router(shop.router, prefix="/api")
     app.dependency_overrides[get_db] = local_db
     app.dependency_overrides[current_user] = lambda: role
     with TestClient(app) as api:
@@ -996,3 +997,74 @@ def test_reimport_keeps_pdf_work_when_material_was_edited(env, parsed):
     with Session(engine) as db:
         assert {"kind": "works", "id": work_id} in db.get(AlbumRdPublication, 1).options["pdf_plan_rows"]
     assert api.get("/api/work-places/albums/1").json()["progress"]["work_rows"]
+
+
+def test_pdf_shop_catalog_uses_published_piece_specifications(env, parsed):
+    api, engine, role = env
+    with Session(engine) as db:
+        db.add(Section(id=1, site_id=1, name="Секция"))
+        db.flush()
+        db.get(DrawingAlbum, 1).section_id = 1
+        db.commit()
+    doc = parsed.model_copy(deep=True)
+    sheet = next(sheet for sheet in doc.sheets if sheet.sheet_no > 0)
+    doc.sheets = [sheet]
+    source = sheet.stamp.prov
+    piece = SpecRow(pos="Д77", name="Ø12 А500С L=2250", element_mark="Б99",
+                    diameter_mm=12, steel_class="А500С", length_mm=2250,
+                    qty=8, unit="шт", mass_unit_kg=Decimal("1.998"),
+                    mass_total_kg=Decimal("15.984"), prov=source, verified=True)
+    sheet.tables = [Table(kind="spec_rebar", title_raw="Арматурные детали", prov=source, rows=[
+        piece, piece.model_copy(update={"pos": "Д78", "length_variable": True}),
+        piece.model_copy(update={"pos": "Д79", "verified": False}),
+    ])]
+    revision = save_revision(doc, "committed")
+    pending = api.post(route(revision, "preview"), json={}).raise_for_status().json()
+    assert [row["position_no"] for row in pending["shop_positions"]] == ["Д77"]
+    api.post(route(revision, "apply"), json={"token": pending["token"]}).raise_for_status()
+
+    def catalog():
+        previous_role = role.effective_role
+        role.effective_role = "foreman"
+        try:
+            return api.get("/api/rebar/shop/positions-search", params={"album_id": 1}).raise_for_status().json()["items"]
+        finally:
+            role.effective_role = previous_role
+
+    selected, = catalog()
+    assert (selected["album_id"], selected["position_no"], selected["total_count"]) == (1, "Д77", 8)
+    assert (selected["length"], selected["diameter"], selected["grade"], selected["weight_per_meter"]) == (2.25, 12, "А500С", 0.888)
+    with Session(engine) as db:
+        assert sum(row.planned_weight or 0 for row in rebar_view(db)) == pytest.approx(15.984)
+
+    # Reapplying an older publication fills in the details without adding the mass twice.
+    with Session(engine) as db:
+        publication = db.get(AlbumRdPublication, 1)
+        publication.options = {k: v for k, v in publication.options.items() if k != "shop_positions_synced"}
+        db.commit()
+    pending = api.post(route(revision, "preview"), json={}).raise_for_status().json()
+    api.post(route(revision, "apply"), json={"token": pending["token"]}).raise_for_status()
+    assert catalog()[0]["id"] == selected["id"]
+    with Session(engine) as db:
+        assert sum(row.planned_weight or 0 for row in rebar_view(db)) == pytest.approx(15.984)
+
+    doc.revision = "01"
+    sheet.tables[0].rows = [piece.model_copy(update={"pos": "Д80", "qty": Decimal("9"),
+                                                     "mass_total_kg": Decimal("17.982")})]
+    revision = save_revision(doc, "committed", sha="f" * 64)
+    pending = api.post(route(revision, "preview"), json={}).raise_for_status().json()
+    api.post(route(revision, "apply"), json={"token": pending["token"]}).raise_for_status()
+    current, = catalog()
+    assert (current["position_no"], current["total_count"]) == ("Д80", 9)
+    assert current["id"] != selected["id"]
+
+    # A foreman can record production directly from the PDF catalog. The old
+    # position stays in the database for historical records but cannot be used for new ones.
+    role.effective_role = "foreman"
+    journal = "/api/rebar/shop/records"
+    assert api.post(journal, json={"position_id": selected["id"], "count": 1}).status_code == 422
+    record = api.post(journal, json={"position_id": current["id"], "count": 3}).raise_for_status().json()
+    assert (record["position_id"], record["position_no"], record["album_code"], record["count"]) == (
+        current["id"], "Д80", "КЖ-44", 3,
+    )
+    assert record["weight"] == pytest.approx(5.994)

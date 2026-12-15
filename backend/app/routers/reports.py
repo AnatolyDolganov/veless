@@ -102,7 +102,9 @@ from ..services.rollcall_guard import ensure_present_workers
 from ..services.concrete import recalc_poured
 from ..services.work_location import PLACE_FIELDS, place_ids, place_input, place_path, resolve_place, set_place
 from ..services.rebar import position_weight, position_weight_per_meter, recalc_position_totals
-from ..services.shop_autofact import day_frozen, is_shop_work, report_shop_records, sync_auto_fact
+from ..services.shop_autofact import (
+    group_shop_records, is_shop_work, reconcile_legacy_shop_day, report_shop_records, report_work_allocations, sync_auto_fact,
+)
 from ..services.shift_xlsx import shift_report_bytes
 
 router = APIRouter(tags=["reports"])
@@ -218,7 +220,10 @@ def report_dict(db: Session, r: ShiftReport, *, full: bool = True) -> dict:
 
     items = []
     shop_records = report_shop_records(db, r)
+    shop_albums = group_shop_records(shop_records)
+    allocations = report_work_allocations(r)
     for no, it in enumerate(sorted(r.work_items or [], key=lambda x: (x.sort_order or 0, x.id)), 1):
+        stored_ids = {w.worker_id: w.id for w in it.workers}
         items.append({
             "no": no, "id": it.id, "sort_order": it.sort_order,
             "work_type_id": it.work_type_id,
@@ -243,15 +248,17 @@ def report_dict(db: Session, r: ShiftReport, *, full: bool = True) -> dict:
             "status": it.status, "hours": it.hours,
             "deviation_reason": it.deviation_reason, "description": it.description,
             "shop_records": shop_records if is_shop_work(it) else [],
+            "shop_albums": shop_albums if is_shop_work(it) else [],
             "rebar_items": [rebar_item_brief(x) for x in (it.rebar_items or [])],
             "rebar_total_kg": round(sum(float(x.weight or 0) for x in (it.rebar_items or [])), 1),
             "workers": [{
-                "id": w.id, "worker_id": w.worker_id,
-                "full_name": w.worker.full_name if w.worker else f"#{w.worker_id}",
-                "speciality": w.worker.speciality.name if w.worker and w.worker.speciality else None,
-                "hours": w.hours,
-            } for w in (it.workers or [])],
-            "hours_total": round(sum(float(w.hours or 0) for w in (it.workers or [])), 1),
+                "id": stored_ids.get(worker_id),
+                "worker_id": worker_id,
+                "full_name": worker.full_name if worker else f"#{worker_id}",
+                "speciality": worker.speciality.name if worker and worker.speciality else None,
+                "hours": hours,
+            } for worker_id, worker, hours in allocations[it.id]],
+            "hours_total": round(sum(float(hours or 0) for _, _, hours in allocations[it.id]), 1),
         })
     d["work_items"] = items
 
@@ -352,16 +359,13 @@ def get_or_create_report(db: Session, user: User, day: _date, shift: str) -> Shi
         status="draft", started_at=utcnow(),
     )
     db.add(r)
+    db.flush()
+    # Выпуск может быть внесён в журнал до создания отчёта.
+    sync_auto_fact(db, user.id, day, shift)
     db.commit()
     db.refresh(r)
     write_audit(db, action="report_create", user=user, entity="shift_report", entity_id=r.id,
                 detail={"date": day.isoformat(), "shift": shift})
-    if shift == "day":
-        # цех: выпуск за день должен попасть в только что созданный отчёт авто-позицией
-        try:
-            sync_auto_fact(db, user.id, day)
-        except Exception:  # noqa: BLE001 - авто-факт не должен ломать создание отчёта
-            db.rollback()
     return r
 
 
@@ -692,16 +696,17 @@ def copy_yesterday_rollcall(rid: int, request: Request, db: DbDep, user=Depends(
 
 @router.post("/reports/{rid}/rollcall/confirm")
 def confirm_rollcall(rid: int, request: Request, db: DbDep, user=Depends(current_user),
-                     front: str = Body("", embed=True, max_length=4000)):
+                     front: str | None = Body(None, embed=True, max_length=4000)):
     r = get_report_or_404(db, rid)
     ensure_report_access(db, user, r, write=True)
-    front = front.strip()
-    if any(x.present for x in r.rollcall) and not front:
+    front = front.strip() if front is not None else None
+    if r.foreman.role != "reinforcement" and any(x.present for x in r.rollcall) and not front:
         raise HTTPException(422, "Укажите фронт работ")
     if any(not x.present and (not x.absence_reason or x.absence_reason == "не вышел")
            for x in r.rollcall):
         raise HTTPException(422, "Укажите причины отсутствия")
-    r.rollcall_front = front or None
+    if front is not None or r.foreman.role != "reinforcement":
+        r.rollcall_front = front or None
     if r.rollcall_at:
         r.rollcall_updated_at = utcnow()
     else:
@@ -916,14 +921,34 @@ def _sync_fact_workers(db: Session, fact: WorkFact, workers) -> None:
                         for w in distinct.values())
 
 
+def _check_workshop_hours(report, workers, replacing_id=None):
+    if report.foreman.role != "reinforcement":
+        return
+    totals = {}
+    for worker in workers:
+        totals.setdefault(worker.worker_id, worker.hours)
+    for item in report.work_items:
+        if item.id == replacing_id or (item.is_auto and item.work_type and item.work_type.is_shop):
+            continue
+        for worker in item.workers:
+            if worker.worker_id in totals:
+                totals[worker.worker_id] += worker.hours or 0
+    for row in report.rollcall:
+        limit = 10.0 if row.automatic_hours else max(10.0, row.hours or 0)
+        if totals.get(row.worker_id, 0) > limit + 1e-8:
+            raise HTTPException(422, "Часы по работам превышают длительность смены. "
+                                "Скорректируйте часы работ или задайте длительность вручную в табеле.")
+
+
 @router.post("/reports/{rid}/work-items", status_code=status.HTTP_201_CREATED)
 def add_work_item(rid: int, payload: WorkItemIn, request: Request, db: DbDep,
                   user=Depends(current_user)):
-    r = get_report_or_404(db, rid)
+    r = get_report_or_404(db, rid, lock=True)
     ensure_report_access(db, user, r, write=True)
     wt = _validate_item_payload(db, payload, r.site_id)
     # исполнители работы — только сотрудники с явкой в перекличке
     _ensure_present_workers(db, rid, [w.worker_id for w in payload.workers])
+    _check_workshop_hours(r, payload.workers)
 
     selected = place_input(payload)
     inherits = payload.inherits_place if payload.inherits_place is not None else not any(
@@ -1017,6 +1042,7 @@ def update_work_item(rid: int, iid: int, payload: WorkItemIn, request: Request, 
     # исполнители работы — только сотрудники с явкой в перекличке
     if payload.workers is not None:
         _ensure_present_workers(db, rid, [w.worker_id for w in payload.workers])
+        _check_workshop_hours(r, payload.workers, replacing_id=iid)
     if not wt and item.work_type_id is not None:
         raise HTTPException(409, "Добавьте новую ручную строку отдельно от учтённой работы")
     manual = None if wt else payload.manual_name.strip()
@@ -1673,6 +1699,8 @@ def return_report(rid: int, payload: ReturnIn, request: Request, db: DbDep,
     r.return_reason = payload.reason.strip()
     r.return_count = (r.return_count or 0) + 1
     r.submitted_at = None
+    db.flush()
+    reconcile_legacy_shop_day(db, r.foreman_id, r.report_date)
     db.commit()
     notify(db, [r.foreman_id], kind="report_returned",
            title=f"Отчёт за {r.report_date:%d.%m.%Y} возвращён на доработку",

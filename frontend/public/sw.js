@@ -51,7 +51,7 @@ self.addEventListener('fetch', (event) => {
 
   if (url.pathname.startsWith('/api/')) {
     // A daily headcount for another date must never be shown as the selected date.
-    const exactQuery = /^\/api\/(?:v1\/)?headcount\/daily-dashboard$/.test(url.pathname);
+    const exactQuery = /^\/api\/(?:v1\/)?(?:headcount\/daily-dashboard|daily-report|rebar\/shop\/(?:my-day|positions-search))$/.test(url.pathname);
     event.respondWith(networkFirst(req, API_CACHE, exactQuery));
     return;
   }

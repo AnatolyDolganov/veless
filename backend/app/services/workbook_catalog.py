@@ -39,7 +39,7 @@ def bind_rows(db):
     def poskey(aid, construct, element, pos, diameter, grade, length):
         return (aid, normalize(construct), normalize(element), normalize(pos), diameter,
                 steel_class(grade), length)
-    for p in db.scalars(select(RebarPosition)):
+    for p in db.scalars(select(RebarPosition).where(RebarPosition.source != "rd_pdf")):
         positions[poskey(p.album_id, p.construct, p.element, p.position_no, p.diameter, p.grade, p.length)].append(p)
 
     def add(obj):

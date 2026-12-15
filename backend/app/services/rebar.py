@@ -340,7 +340,12 @@ def rebar_view(db, installs=None, *, position_catalog=False):
     from .album_specialty_plan import plan_rows
     from .site_catalog import normalize
 
-    rows = list(db.scalars(select(RebarPosition).where(RebarPosition.is_active.is_(True))))
+    available = RebarPosition.is_active.is_(True)
+    if not position_catalog:
+        # Keep historical workshop production after the detail leaves the current RD revision.
+        available |= (RebarPosition.source == "rd_pdf") & RebarPosition.id.in_(
+            select(ShopRecord.position_id).where(ShopRecord.position_id.is_not(None)))
+    rows = list(db.scalars(select(RebarPosition).where(available)))
     originals = {p.id: p for p in rows}
     published = rows_by_album(db)
     excel_plan, excel_count, historical = {}, {}, {}
@@ -353,7 +358,7 @@ def rebar_view(db, installs=None, *, position_catalog=False):
     excel_execution = []
     for album, entry in workbook_entries(db, ("rebar_plan", "rebar_install", "rebar_shop")):
         v = entry.details
-        if album.id in published and entry.stream == "rebar_plan":
+        if album.id in published and entry.stream == "rebar_plan" and not position_catalog:
             continue
         pid = entry.catalog.position_id if entry.catalog else None
         if pid not in originals:
@@ -363,13 +368,13 @@ def rebar_view(db, installs=None, *, position_catalog=False):
                 historical[pid] = RebarPosition(id=pid, album_id=album.id, album=album, album_code=album.code,
                         construct=v["construct"], element=v["element"], position_no=v["position"],
                         diameter=v["diameter"], grade=v["grade"], length=v["length"], source="Excel")
-        if album.id in published:
-            excel_execution.append((album.id, entry, pid))
-        elif entry.stream == "rebar_plan":
+        if entry.stream == "rebar_plan":
             excel_albums.add(album.id)
             excel_plan[pid] = (excel_plan.get(pid) or 0) + entry.amount if v["plan"] is not None else excel_plan.get(pid)
             if v.get("bar_count") is not None and v.get("assembly_count") is not None:
                 excel_count[pid] = excel_count.get(pid, 0) + v["bar_count"] * v["assembly_count"]
+        elif album.id in published:
+            excel_execution.append((album.id, entry, pid))
         elif entry.stream == "rebar_shop":
             manufactured[pid] += entry.amount
             made_count[pid] += v.get("quantity") or 0
@@ -465,6 +470,8 @@ def rebar_view(db, installs=None, *, position_catalog=False):
     for row in rows:
         pid = row.id
         plan = row.planned_weight
+        if position_catalog and row.source == "workbook" and pid not in excel_plan:
+            continue
         if row.album_id in published and not (isinstance(pid, str) and pid.startswith("rd:")):
             if not (position_catalog or manufactured[pid] or totals[pid] or excel_install[pid]):
                 continue

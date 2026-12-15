@@ -1,7 +1,6 @@
 import { ActionSteps, useMobileWorkflow } from '../components/mobileWorkflow';
 /* «Цех: мой день» — ежедневный ввод мастера арматурного цеха.
- * Записи журнала автоматически создают работу «Изготовление арматурных деталей»
- * в ежедневном отчёте; после отправки отчёта день заморожен. */
+ * Выпуск каждой смены автоматически добавляется в её отчёт. */
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { del, download, get, nf, post, patch, todayIso, errText } from '../api';
@@ -12,19 +11,27 @@ import {
   PageHeader, Select, Table,
 } from '../components/ui';
 
+const SHIFTS = [{ id: 'day', title: 'День' }, { id: 'night', title: 'Ночь' }];
+
 export default function ShopMyDay() {
   const [date, setDate] = useState(todayIso());
-  return <ShopDayPanel date={date} setDate={setDate} />;
+  const [shift, setShift] = useState('day');
+  return <ShopDayPanel key={`${date}:${shift}`} date={date} setDate={setDate} shift={shift} setShift={setShift} />;
 }
 
-export function ShopDayPanel({ date, setDate, shift, onChanged, view }) {
+export function ShopDayPanel({ date, setDate, shift = 'day', setShift, onChanged, view }) {
   const { toast } = useToast();
   const [form, setForm] = useState(null);
   const { can, role } = useApp();
   const mobile = useMobileWorkflow();
-  const { data, loading, error, reload } = useLoad(() => get('/api/rebar/shop/my-day', { on_date: date }), [date]);
+  const { data, loading, error, reload } = useLoad(() => get('/api/rebar/shop/my-day', { on_date: date, shift }), [date, shift]);
 
-  const afterChange = onChanged || reload;
+  const afterChange = () => { reload(); onChanged?.(); };
+  const shiftTitle = shift === 'night' ? 'Ночная смена' : 'Дневная смена';
+  const periodFields = <>
+    {setDate && <DateInput value={date} max={todayIso()} onChange={(e) => setDate(e.target.value)} />}
+    {setShift && <Select aria-label="Смена" value={shift} options={SHIFTS} onChange={(e) => setShift(e.target.value)} />}
+  </>;
 
   const remove = async (id) => {
     if (!window.confirm('Удалить запись? Изготовленный вес будет пересчитан.')) return;
@@ -32,17 +39,19 @@ export function ShopDayPanel({ date, setDate, shift, onChanged, view }) {
     catch (e) { toast(errText(e), 'err', 8000); }
   };
 
-  if (loading) return <Loading />;
-  if (error) return <Notice kind="err">{errText(error)}</Notice>;
+  if (loading || error) return <div>
+    {(setDate || setShift) && <div className="btn-row">{periodFields}</div>}
+    {loading ? <Loading /> : <Notice kind="err">{errText(error)} <Btn onClick={reload}>Повторить</Btn></Notice>}
+  </div>;
   if (!data) return null;
 
   return (
     <div>
       <ActionSteps active={view === 'production' ? 0 : view === 'records' ? 1 : undefined}>
-      {!mobile && <PageHeader title="Цех: мой день" subtitle={`Выпуск арматурных изделий · ${data.date}`}
+      {!mobile && <PageHeader title="Цех: мой день" subtitle={`${shiftTitle} · ${data.date}`}
         right={(
           <>
-            {setDate && <DateInput value={date} max={todayIso()} onChange={(e) => setDate(e.target.value)} />}
+            {periodFields}
             <Btn kind="ghost" icon="⟳" onClick={reload}>Обновить</Btn>
             <Btn kind="ghost" icon="⬇" onClick={() => download('/api/rebar/shop/progress.xlsx', {}, 'progress-ceh.xlsx')
               .then((n) => toast(`Сохранено: ${n}`, 'ok')).catch((e) => toast(errText(e), 'err'))}>
@@ -54,19 +63,19 @@ export function ShopDayPanel({ date, setDate, shift, onChanged, view }) {
         )} />}
       <div key="production">
       {mobile && <div className="btn-row">
-        {setDate && <DateInput value={date} max={todayIso()} onChange={(e) => setDate(e.target.value)} />}
+        {periodFields}
         {(can.admin || can.foreman) && !data.frozen && <Btn kind="primary" icon="+" onClick={() => setForm({})}>Запись изготовления</Btn>}
         {setDate && <Link className="btn" to="/daily-report">Ежедневный отчёт</Link>}
       </div>}
       {(!mobile || data.frozen) && <Notice kind={data.frozen ? 'err' : 'info'}>{data.banner}</Notice>}
 
       <div className="grid cols-4 workflow-metrics" style={{ marginBottom: 12 }}>
-        <Kpi label="Изготовлено за день" value={`${nf(data.totals.weight, 1)} кг`} kind="ok" />
+        <Kpi label="Изготовлено за смену" value={`${nf(data.totals.weight, 3)} кг`} kind="ok" />
         <Kpi label="Записей" value={data.totals.records} />
-        <Kpi label="Авто-факт в отчёте" value={data.auto_fact ? `${nf(data.auto_fact.volume, 1)} кг` : 'не создан'}
+        <Kpi label="Авто-факт в отчёте" value={data.auto_fact ? `${nf(data.auto_fact.volume, 3)} кг` : 'не создан'}
           sub={!mobile ? (data.auto_fact ? `#${data.auto_fact.id} · ${data.auto_fact.work_type}` : data.work_type) : undefined}
           kind={data.auto_fact ? 'ok' : 'warn'} />
-        <Kpi label="Отчёт за день" value={data.frozen ? 'отправлен (заморожен)' : 'черновик'}
+        <Kpi label="Отчёт за смену" value={data.frozen ? 'отправлен (заморожен)' : 'черновик'}
           kind={data.frozen ? 'err' : 'warn'}
           sub={data.frozen_report_id ? `#${data.frozen_report_id}` : undefined} />
       </div>
@@ -77,9 +86,9 @@ export function ShopDayPanel({ date, setDate, shift, onChanged, view }) {
           .then((n) => toast(`Сохранено: ${n}`, 'ok')).catch((e) => toast(errText(e), 'err'))}>Прогресс цеха (XLSX)</Btn>
       </div>}
       </div>
-      <Card key="records" title={`Записи журнала за ${data.date}`}
+      <Card key="records" title={`Записи журнала · ${shiftTitle} · ${data.date}`}
         right={(can.admin || can.foreman) && !data.frozen && <Btn sm kind="primary" icon="+" onClick={() => setForm({})}>Добавить</Btn>}>
-        <Table compact rows={data.records} empty="Записей за этот день нет" columns={[
+        <Table compact rows={data.records} empty="Записей за эту смену нет" columns={[
           { key: 'work_place_path', title: 'Место работ', render: (r) => r.work_place_path || '—' },
           { key: 'album_code', title: 'Альбом РД' },
           { key: 'construct', title: 'Конструкция' },
@@ -90,7 +99,7 @@ export function ShopDayPanel({ date, setDate, shift, onChanged, view }) {
           { key: 'count', title: 'Шт', num: true, render: (r) => nf(r.count, 0) },
           { key: 'length', title: 'Длина, м', num: true, render: (r) => nf(r.length, 2) },
           { key: 'weight_per_meter', title: 'кг/м', num: true, render: (r) => nf(r.weight_per_meter, 3) },
-          { key: 'weight', title: 'Вес, кг', num: true, render: (r) => <b>{nf(r.weight, 1)}</b> },
+          { key: 'weight', title: 'Вес, кг', num: true, render: (r) => <b>{nf(r.weight, 3)}</b> },
           { key: 'brigade', title: 'Бригада', render: (r) => r.brigade || '—' },
           { key: 'shift', title: 'Смена', render: (r) => r.shift || '—' },
           { key: 'linked', title: 'Свод', render: (r) => (r.linked ? <Badge kind="ok">привязана</Badge> : <Badge kind="warn">нет</Badge>) },
@@ -101,7 +110,7 @@ export function ShopDayPanel({ date, setDate, shift, onChanged, view }) {
             </span>
           ) },
         ].filter(Boolean)}
-          total={{ album_code: 'Итого', weight: nf(data.totals.weight, 1) }} />
+          total={{ album_code: 'Итого', weight: nf(data.totals.weight, 3) }} />
         {!mobile && <div className="tiny muted" style={{ marginTop: 8 }}>
           Работу «{data.work_type}» править вручную нельзя: она создаётся из журнала и попадает
           в форму «Отчёт за смену» автоматически. Офис видит журнал во вкладке «Арматура → Цех».
@@ -142,7 +151,7 @@ function RecordForm({ open, onClose, onSaved, item, date, shift, requirePlace })
     record_date: item?.record_date || date,
     count: item?.count || '', length: item?.length ?? '',
     weight_per_meter: item?.weight_per_meter ?? '', brigade: item?.brigade || '',
-    shift: item?.shift || shift || 'day', note: item?.note || '',
+    shift: item?.shift || shift, note: item?.note || '',
   });
   const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
 
@@ -230,6 +239,7 @@ function RecordForm({ open, onClose, onSaved, item, date, shift, requirePlace })
             { key: 'grade', title: 'Класс' },
             { key: 'length', title: 'Длина', num: true },
             { key: 'weight_per_meter', title: 'кг/м', num: true },
+            { key: 'total_count', title: 'По РД, шт', num: true, render: (p) => p.total_count == null ? '—' : nf(p.total_count, 3) },
             { key: 'act', title: '', render: (p) => (
               <Btn sm aria-label={`Выбрать: ${positionLabel(p)}`} onClick={() => {
                 setSelected(p);
@@ -240,19 +250,23 @@ function RecordForm({ open, onClose, onSaved, item, date, shift, requirePlace })
         )
       )}
       </div>
+      {selected && <div className="small muted">
+        {[selected.material_type, selected.total_count != null ? `По РД: ${nf(selected.total_count, 3)} шт` : null]
+          .filter(Boolean).join(' · ')}
+      </div>}
       <div className="grid cols-3">
         <div className="workflow-field-group">
-        <Field label="Штук *"><Num value={f.count} min="0" onChange={(e) => set('count', e.target.value)} /></Field>
+        <Field label="Изготовлено, шт *"><Num value={f.count} min="0" onChange={(e) => set('count', e.target.value)} /></Field>
         <Field label="Длина, м"><Num value={f.length} onChange={(e) => set('length', e.target.value)} /></Field>
         <Field label="кг/м"><Num value={f.weight_per_meter} onChange={(e) => set('weight_per_meter', e.target.value)} /></Field>
-        <Field label="Вес (расчёт сервера)"><Input value={`${nf(weight, 1)} кг`} disabled /></Field>
+        <Field label="Вес (расчёт сервера)"><Input value={`${nf(weight, 3)} кг`} disabled /></Field>
         </div>
         <div className="workflow-field-group">
         <Field label="Дата"><DateInput value={f.record_date} disabled={!!shift} onChange={(e) => set('record_date', e.target.value)} /></Field>
         <Field label="Бригада"><Input value={f.brigade} onChange={(e) => set('brigade', e.target.value)} placeholder="Цех-1" /></Field>
         <Field label="Смена">
           <Select value={f.shift} disabled={!!shift && !item} onChange={(e) => set('shift', e.target.value)}
-            options={[{ id: 'day', title: 'День' }, { id: 'night', title: 'Ночь' }]} />
+            options={SHIFTS} />
         </Field>
         <Field label="Примечание"><Input value={f.note} onChange={(e) => set('note', e.target.value)} /></Field>
         </div>

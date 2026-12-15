@@ -11,6 +11,7 @@ from openpyxl.styles import Alignment
 from sqlalchemy.orm import Session
 
 from ..models import ShiftReport
+from .shop_autofact import report_work_allocations
 from .shift_xlsx import build_shift_report
 from .xlsx import (
     ALT_FILL,
@@ -144,9 +145,10 @@ def timesheet_export(db: Session, report: ShiftReport) -> bytes:
                              "Явка", "Часы", "Работы (номера)"],
                      [6, 30, 12, 22, 24, 12, 9, 22])
     works_by_worker: dict[int, list[int]] = {}
-    for no, item in enumerate(list(report.work_items or []), start=1):
-        for ww in (item.workers or []):
-            works_by_worker.setdefault(ww.worker_id, []).append(no)
+    allocations = report_work_allocations(report)
+    for no, item in enumerate(sorted(report.work_items, key=lambda x: (x.sort_order or 0, x.id)), start=1):
+        for worker_id, _, _ in allocations[item.id]:
+            works_by_worker.setdefault(worker_id, []).append(no)
     total = 0.0
     for i, rc in enumerate(list(report.rollcall or []), start=1):
         w = rc.worker

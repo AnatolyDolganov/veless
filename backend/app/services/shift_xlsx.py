@@ -44,7 +44,7 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..models import ShiftReport, User
-from .shop_autofact import is_shop_work, report_shop_records
+from .shop_autofact import group_shop_records, is_shop_work, report_shop_records, report_work_allocations
 from .xlsx import (
     BODY_BOLD,
     BODY_FONT,
@@ -240,6 +240,8 @@ def _shop_detail_text(record: dict) -> str:
         f"Ø{fmt_num(record['diameter'], 2)}" if record["diameter"] else "",
         record["grade"] or "",
         f"{fmt_num(record['count'], 3)} шт",
+        f"{fmt_num(record['length'], 3)} м" if record["length"] is not None else "",
+        f"{fmt_num(record['weight_per_meter'], 3)} кг/м" if record["weight_per_meter"] is not None else "",
         f"{fmt_num(record['weight'], 3)} кг",
     ]
     return " · ".join(p for p in parts if p)
@@ -277,7 +279,8 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
     set_landscape_a4(ws)
 
     items = list(report.work_items)
-    shop_records = report_shop_records(db, report)
+    allocations = report_work_allocations(report)
+    shop_albums = group_shop_records(report_shop_records(db, report))
     present = [rc for rc in (report.rollcall or []) if rc.present]
     # Работы A:E, рабочие F:G, справа — номера работ и итог.
     total_col = 8 + len(items)
@@ -360,6 +363,7 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
         wt = item.work_type
         unit = item.manual_unit.name if item.manual_unit else (wt.unit.name if wt and wt.unit else "")
         details = list(item.rebar_items or [])
+        shop_work = is_shop_work(item)
         if details:
             unit = "кг"
         volume = (round(sum(float(d.weight or 0) for d in details), 3)
@@ -372,7 +376,7 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
         _style(ws.cell(row=r, column=1, value=no), align=CENTER)
         put(r, 2, 3, title, font=BODY_BOLD, fill=WARN_FILL if item.is_hidden else None)
         put(r, 4, 4, unit, align=CENTER)
-        put(r, 5, 5, fmt_num(volume, 2), align=RIGHT)
+        put(r, 5, 5, fmt_num(volume, 3 if shop_work else 2), align=RIGHT)
         r += 1
         if item.deviation_reason:
             detail(r, None, f"Причина отклонения: {item.deviation_reason}", fill=WARN_FILL)
@@ -380,17 +384,27 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
         for k, entry in enumerate(details, start=1):
             detail(r, f"{no}.{k}", _detail_text(entry))
             r += 1
-        if is_shop_work(item):
-            for k, record in enumerate(shop_records, start=1):
-                detail(r, f"{no}.{len(details) + k}", _shop_detail_text(record))
+        if shop_work:
+            for k, album in enumerate(shop_albums, start=1):
+                label = f"{no}.{len(details) + k}"
+                title = f"Альбом РД {album['album_code']}" if album["album_code"] else "Без альбома РД"
+                if album["album_name"]:
+                    title += f" · {album['album_name']}"
+                _style(ws.cell(row=r, column=1, value=label), font=SMALL_FONT, align=CENTER)
+                put(r, 2, 3, title, font=BODY_BOLD)
+                put(r, 4, 4, "кг", align=CENTER)
+                put(r, 5, 5, fmt_num(album["weight"], 3), align=RIGHT)
                 r += 1
+                for j, record in enumerate(album["records"], start=1):
+                    detail(r, f"{label}.{j}", _shop_detail_text(record))
+                    r += 1
         for k, material in enumerate(_materials_of(item), start=1):
             detail(r, f"м.{no}.{k}", "Материал: " + _material_text(material))
             r += 1
-        for ww in item.workers or []:
-            worker_names.setdefault(ww.worker_id, ww.worker.full_name if ww.worker else f"#{ww.worker_id}")
-            per = hours_by_worker.setdefault(ww.worker_id, {})
-            per[no] = per.get(no, 0.0) + float(ww.hours or 0)
+        for worker_id, worker, hours in allocations[item.id]:
+            worker_names.setdefault(worker_id, worker.full_name if worker else f"#{worker_id}")
+            per = hours_by_worker.setdefault(worker_id, {})
+            per[no] = per.get(no, 0.0) + float(hours or 0)
 
     for k, material in enumerate(loose_materials, start=1):
         detail(r, f"м.{k}", "Материал (без привязки к работе): " + _material_text(material))
