@@ -112,30 +112,35 @@ export function Notice({ kind, title, children }) {
 }
 
 /* --- таблица ------------------------------------------------------------- */
-export function Table({ columns, rows, rowKey = 'id', onRow, foot, compact, empty, className, total }) {
+export function Table({ columns, rows, rowKey = 'id', onRow, foot, compact, empty, className, total, mobileList = false }) {
   const cols = (columns || []).filter((c) => !c.hidden);
   const items = rows || [];
   const mobile = useMobileWorkflow();
   if (mobile) {
     const visible = cols.filter((c) => !c.cls?.split(' ').includes('detailed'));
+    const itemKey = (r, i) => typeof rowKey === 'function' ? rowKey(r) : (r[rowKey] ?? i);
+    const render = (r, i) => {
+      const cells = visible.map((c) => (
+        <div key={c.key} className={cx((mobileList ? c.mobileFull ?? !c.title : !c.title) && 'workflow-full', mobileList && c.mobileClass)}>
+          {c.title && <div className="tiny muted">{c.title}</div>}
+          {c.render ? c.render(r, i) : (r[c.key] ?? '—')}
+        </div>
+      ));
+      return <>
+        {onRow && <Btn onClick={() => onRow(r)}>Открыть</Btn>}
+        {!mobileList && cells.length > 8 ? <ActionSteps>
+          <div key="first" className="workflow-cells">{cells.slice(0, 7)}</div>
+          <div key="rest" className="workflow-cells">{cells.slice(7)}</div>
+        </ActionSteps> : <div className="workflow-cells">{cells}</div>}
+      </>;
+    };
     return (
       <div>
-        {items.length ? <RecordPages items={items} itemKey={(r) => typeof rowKey === 'function' ? rowKey(r) : r[rowKey]}
-          render={(r, i) => {
-            const cells = visible.map((c) => (
-              <div key={c.key} className={c.title ? undefined : 'workflow-full'}>
-                {c.title && <div className="tiny muted">{c.title}</div>}
-                {c.render ? c.render(r, i) : (r[c.key] ?? '—')}
-              </div>
-            ));
-            return <>
-              {onRow && <Btn onClick={() => onRow(r)}>Открыть</Btn>}
-              {cells.length > 8 ? <ActionSteps>
-                <div key="first" className="workflow-cells">{cells.slice(0, 7)}</div>
-                <div key="rest" className="workflow-cells">{cells.slice(7)}</div>
-              </ActionSteps> : <div className="workflow-cells">{cells}</div>}
-            </>;
-          }} /> : <Empty>{empty}</Empty>}
+        {items.length ? (mobileList ? (
+          <ul className="daily-record-list">
+            {items.map((r, i) => <li key={itemKey(r, i)}>{render(r, i)}</li>)}
+          </ul>
+        ) : <RecordPages items={items} itemKey={itemKey} render={render} />) : <Empty>{empty}</Empty>}
         {total && <div className="tiny muted">{visible.filter((c) => total[c.key] !== undefined)
           .map((c) => total[c.key]).join(' · ')}</div>}
       </div>
@@ -200,8 +205,10 @@ export function Tabs({ items, value, onChange }) {
 }
 
 /* --- модальное окно ------------------------------------------------------ */
-export function Modal({ open, title, onClose, children, footer, wide, narrow, steps = false, closeLabel = "Закрыть" }) {
-  const workflow = useMobileWorkflow() && steps;
+export function Modal({ open, title, onClose, children, footer, wide, narrow, steps = false, mobileScroll = false, closeLabel = "Закрыть" }) {
+  const mobile = useMobileWorkflow();
+  const scroll = mobile && mobileScroll;
+  const workflow = mobile && (steps || scroll);
   const titleId = useId();
   const dialogRef = useRef(null);
   useEffect(() => {
@@ -239,16 +246,16 @@ export function Modal({ open, title, onClose, children, footer, wide, narrow, st
   }, [open, onClose]);
   if (!open) return null;
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose && onClose(); }}>
+    <div className={cx("modal-backdrop", scroll && "daily-modal-backdrop")} onMouseDown={(e) => { if (e.target === e.currentTarget) onClose && onClose(); }}>
       <div className={cx('modal', wide && 'wide', narrow && 'narrow', workflow && 'workflow-modal')} ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={workflow ? -1 : undefined}>
         <header>
           <h2 id={titleId}>{title}</h2>
           <button type="button" className="btn sm ghost x" onClick={onClose} aria-label={closeLabel}>✕</button>
         </header>
-        <div className="body">{workflow
+        <div className="body">{workflow && !scroll
           ? <ActionSteps splitGrids final={footer && <div className="btn-row">{footer}</div>}>{children}</ActionSteps>
           : children}</div>
-        {!workflow && footer && <footer>{footer}</footer>}
+        {(!workflow || scroll) && footer && <footer>{footer}</footer>}
       </div>
     </div>
   );

@@ -433,14 +433,10 @@ body.ui-simple .detailed { display: none !important; }
   .workflow-shell .card > header .btn-row { margin-left: 0; }
   .workflow-shell .filters { display: grid; grid-template-columns: minmax(0, 1fr); }
   .workflow-report-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 8px; }
-  .workflow-jump { display: flex; align-items: center; gap: 9px; margin: 6px 0 8px; }
-  .workflow-jump span { flex-shrink: 0; }
   .workflow-panel, .workflow-cells, .workflow-modal .body { min-width: 0; overflow-wrap: anywhere; }
   .workflow-panel:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
   .workflow-nav { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 6px; margin-block: 8px 0; }
   .workflow-nav .btn { justify-content: center; min-height: 42px; padding-inline: 4px; font-size: 13px; }
-  .workflow-stage-nav { padding: 7px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
-  .workflow-stage-nav .btn { min-height: 44px; }
   .workflow-cells { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 8px; font-size: 13px; }
   .workflow-cells > div { min-width: 0; }
   .workflow-cells .workflow-full { grid-column: 1 / -1; }
@@ -485,3 +481,64 @@ body.ui-simple .detailed { display: none !important; }
   gap: 2px 8px;
 }
 .report-weather-main strong { font-size: 15px; }
+
+/* Foreman daily report: sections and lists share the page scroll. */
+.daily-record-list { list-style: none; margin: 0; padding: 0; }
+.daily-picker-results { max-height: 340px; overflow: auto; }
+.daily-picker-result {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere;
+}
+.daily-picker-result > div { min-width: 0; }
+.daily-picker-result > .btn { flex-shrink: 0; }
+
+@media (max-width: 640px) {
+  .daily-section-select {
+    position: sticky; top: var(--head-h); z-index: 20;
+    padding: 6px 0; margin-bottom: 4px; background: var(--bg);
+  }
+  .daily-section-select select { width: 100%; min-height: 44px; }
+  .workflow-report .btn { min-height: 44px; }
+  .daily-period { margin-bottom: 8px; }
+  .daily-rollcall-summary { display: grid; gap: 4px; margin: 10px 0; }
+  .daily-rollcall-summary p { margin: 0; }
+  .daily-rollcall-confirm { margin-top: 12px; }
+  .daily-record-list { display: grid; gap: 6px; }
+  .daily-record-list > li {
+    min-width: 0; padding: 8px;
+    border: 1px solid var(--line); border-radius: var(--radius-sm);
+  }
+  .daily-record-list .workflow-cells:has(.daily-record-remove) {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .daily-record-list .workflow-cells:has(.daily-record-remove) .daily-record-name {
+    grid-column: 1;
+    align-self: center;
+  }
+  .daily-record-remove { grid-area: 1 / 2; }
+  .daily-record-remove .btn { min-width: 44px; }
+  html:has(.daily-modal-backdrop) { overflow: hidden; }
+  .daily-modal-backdrop {
+    padding: max(4px, env(safe-area-inset-top)) 6px max(4px, env(safe-area-inset-bottom));
+    overflow: hidden; overscroll-behavior: contain;
+  }
+  .daily-modal-backdrop > .modal { display: flex; flex-direction: column; max-height: 100%; }
+  .daily-modal-backdrop .modal > header,
+  .daily-modal-backdrop .modal > footer { flex: none; padding: 6px 10px; }
+  .daily-modal-backdrop .modal > .body {
+    min-height: 0; max-height: none; overflow: auto; overscroll-behavior: contain;
+  }
+  .daily-modal-backdrop .modal > header .btn,
+  .daily-modal-backdrop .modal > footer .btn,
+  .daily-picker-result .btn { min-height: 44px; }
+  .daily-modal-backdrop .daily-picker-results { max-height: none; overflow: visible; }
+  .daily-picker-result {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+  }
+  .daily-picker-result > .btn { white-space: normal; max-width: 112px; }
+  .daily-picker-search {
+    position: sticky; top: -10px; z-index: 1; padding: 8px 0;
+    background: var(--panel);
+  }
+}

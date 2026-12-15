@@ -1,6 +1,6 @@
 /* Общий хаб справочных данных: грузим один раз на сессию, кэшируем в памяти.
  * Плюс хуки-обёртки, чтобы страницы не дублировали fetch-логику. */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { get } from './api';
 
 let refsPromise = null;
@@ -91,18 +91,22 @@ export function useWorkerSearch(minChars = 2) {
   const [q, setQ] = useState('');
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(false);
-  const timer = useRef(null);
   useEffect(() => {
-    clearTimeout(timer.current);
-    if (q.trim().length < minChars) { setItems([]); return; }
-    setLoading(true);
-    timer.current = setTimeout(() => {
-      get('/api/workers/search', { q: q.trim(), limit: 25 })
-        .then((d) => setItems(d.items || []))
-        .catch(() => setItems([]))
-        .finally(() => setLoading(false));
+    const term = q.trim();
+    setItems([]);
+    setLoading(term.length >= minChars);
+    if (term.length < minChars) return undefined;
+    let current = true;
+    const timer = setTimeout(() => {
+      get('/api/workers/search', { q: term, limit: 25 })
+        .then((d) => { if (current) setItems(d.items || []); })
+        .catch(() => { if (current) setItems([]); })
+        .finally(() => { if (current) setLoading(false); });
     }, 260);
-    return () => clearTimeout(timer.current);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
   }, [q, minChars]);
   return { q, setQ, items, loading };
 }

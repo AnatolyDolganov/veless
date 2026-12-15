@@ -87,10 +87,10 @@ export function ActionSteps({ children, splitGrids = false, final, label, active
   );
 }
 
-export function RecordPages({ items, itemKey = (item) => item.id, render, label }) {
+export function RecordPages({ items, itemKey = (item) => item.id, render, label, list = false }) {
   const mobile = useMobileWorkflow();
   const [selected, setSelected] = useState(0);
-  if (!mobile) return items.map(render);
+  if (!mobile || list) return items.map(render);
   const index = Math.min(selected, Math.max(0, items.length - 1));
   return (
     <div className="workflow-records">
