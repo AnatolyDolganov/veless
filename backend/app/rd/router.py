@@ -1,6 +1,8 @@
 from decimal import Decimal
 import json
 from pathlib import Path
+import logging
+import sqlite3
 from typing import Annotated, Literal
 from urllib.parse import quote
 
@@ -90,11 +92,14 @@ def drop_upload(token: str, path: DBPath, actor: Reviewer):
 
 
 @router.get("/documents")
-def documents(path: DBPath):
+def documents(path: DBPath, archived: bool = False):
     with rd.connection(path) as db:
         return [dict(row) for row in db.execute("""
-            SELECT r.id,r.filename,r.revision,r.status,d.cipher_norm FROM rd_revision r
-            LEFT JOIN rd_document d ON d.id=r.document_id ORDER BY r.id DESC LIMIT 100""")]
+            SELECT r.id,r.filename,r.revision,r.status,d.cipher_norm,
+                   a.revision_id IS NOT NULL AS archived
+            FROM rd_revision r LEFT JOIN rd_document d ON d.id=r.document_id
+            LEFT JOIN rd_archived_revision a ON a.revision_id=r.id
+            WHERE (a.revision_id IS NOT NULL)=? ORDER BY r.id DESC LIMIT 100""", (archived,))]
 
 
 @router.get("/revisions/{revision_id}")
@@ -110,6 +115,71 @@ def get_revision(revision_id: int, path: DBPath):
         return {**dict(r), "issue_counts": counts(db, revision_id), "sheets_unaccepted": remaining, "related": other,
                 "comparison": {"status": comparison["status"], "failure": comparison["failure"],
                                "report": json.loads(comparison["report_json"] or "null")} if comparison else None}
+
+
+@router.post("/revisions/{revision_id}/archive")
+def archive_revision(revision_id: int, path: DBPath, actor: Reviewer):
+    with rd.connection(path, write=True) as db:
+        record = found(rd.revision(db, revision_id), "Ревизия")
+        if record["status"] != "committed":
+            raise HTTPException(409, "В архив можно убрать только опубликованную ревизию.")
+        if db.execute("SELECT 1 FROM rd_comparison WHERE revision_id=? AND status IN ('queued','parsing')",
+                      (revision_id,)).fetchone():
+            raise HTTPException(409, "Дождитесь завершения сравнения.")
+        if not record["archived"]:
+            db.execute("INSERT INTO rd_archived_revision(revision_id,actor_id) VALUES(?,?)", (revision_id, actor.id))
+            rd.audit(db, revision_id, actor.id, "archive_revision", revision_id, False, True)
+        return {"archived": True}
+
+
+@router.post("/revisions/{revision_id}/unarchive")
+def unarchive_revision(revision_id: int, path: DBPath, actor: Reviewer):
+    with rd.connection(path, write=True) as db:
+        record = found(rd.revision(db, revision_id), "Ревизия")
+        if record["archived"]:
+            db.execute("DELETE FROM rd_archived_revision WHERE revision_id=?", (revision_id,))
+            rd.audit(db, revision_id, actor.id, "unarchive_revision", revision_id, True, False)
+        return {"archived": False}
+
+
+@router.delete("/revisions/{revision_id}")
+def delete_revision(revision_id: int, path: DBPath, actor: Reviewer):
+    with rd.connection(path, write=True) as db:
+        record = found(rd.revision(db, revision_id), "Ревизия")
+        if record["status"] == "committed":
+            raise HTTPException(409, "Опубликованную ревизию удалить нельзя.")
+        if record["status"] not in ("review", "failed"):
+            raise HTTPException(409, "Дождитесь завершения обработки ревизии.")
+        if db.execute("SELECT 1 FROM rd_comparison WHERE revision_id=? AND status IN ('queued','parsing')",
+                      (revision_id,)).fetchone():
+            raise HTTPException(409, "Дождитесь завершения сравнения.")
+        history = [dict(r) for r in db.execute("SELECT * FROM rd_audit WHERE revision_id=? ORDER BY id",
+                                              (revision_id,))]
+        db.execute("""INSERT INTO rd_deleted_revision
+            (revision_id,filename,file_sha256,cipher_norm,revision,deleted_by,audit_json)
+            VALUES(?,?,?,?,?,?,?)""", (revision_id, record["filename"], record["file_sha256"],
+            record["cipher_norm"], record["revision"], actor.id, rd.dumps(history)))
+        # Stale URLs must never target a later revision or its child records.
+        db.executemany("""INSERT INTO rd_id_floor(table_name,last_id) VALUES (?,?)
+            ON CONFLICT(table_name) DO UPDATE SET last_id=excluded.last_id""",
+            ((table, rd.next_review_id(db, table) - 1) for table in rd.REVIEW_ID_TABLES))
+        db.execute("DELETE FROM rd_audit WHERE revision_id=?", (revision_id,))
+        db.execute("DELETE FROM rd_upload WHERE revision_id=?", (revision_id,))
+        db.execute("DELETE FROM rd_revision WHERE id=?", (revision_id,))
+        digest = record["file_sha256"]
+
+    # Recheck under the writer lock, so a concurrent upload cannot lose its PDF.
+    removed = True
+    try:
+        with rd.connection(path, write=True) as db:
+            if not db.execute("SELECT 1 FROM rd_revision WHERE file_sha256=?", (digest,)).fetchone():
+                pdf = rd.pdf_path(digest)
+                for file in [pdf, *pdf.parent.glob(f"{digest}.*.webp")]:
+                    file.unlink(missing_ok=True)
+    except (OSError, sqlite3.Error):
+        removed = False
+        logging.getLogger(__name__).exception("Could not remove RD files for deleted revision")
+    return {"deleted": True, "files_removed": removed}
 
 
 @router.post("/revisions/{revision_id}/reparse", status_code=202)
@@ -459,7 +529,7 @@ def commit_revision(revision_id: int, path: DBPath, actor: Reviewer):
 def export(revision_id: int, path: DBPath, order_only: bool = False):
     with rd.connection(path) as db:
         row = found(rd.revision(db, revision_id), "Ревизия")
-        if row["status"] not in ("review", "committed") or order_only and row["status"] != "committed":
+        if row["status"] not in ("review", "committed") or order_only and (row["status"] != "committed" or row["archived"]):
             raise HTTPException(409, "Выгрузка пока недоступна.")
         # Take a single consistent snapshot across sheets, items and issues.
         db.execute("BEGIN")

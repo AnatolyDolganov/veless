@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
-from .repository import connection, pdf_path, root
+from .repository import connection, next_review_id, pdf_path, root
 
 MIB = 1024 * 1024
 DIRECT_LIMIT = 50 * MIB
@@ -29,8 +29,12 @@ def enqueue(db, path, filename, *, compare=False):
             raise HTTPException(422, "Файл не является PDF.")
         f.seek(0)
         digest = file_digest(f, "sha256").hexdigest()
-    old = db.execute("SELECT id,status FROM rd_revision WHERE file_sha256=?", (digest,)).fetchone()
+    old = db.execute("""SELECT r.id,r.status,a.revision_id IS NOT NULL AS archived
+        FROM rd_revision r LEFT JOIN rd_archived_revision a ON a.revision_id=r.id
+        WHERE r.file_sha256=?""", (digest,)).fetchone()
     if old:
+        if old["archived"]:
+            raise HTTPException(409, "Этот PDF уже в архиве РД. Верните ревизию из архива или загрузите новую версию PDF.")
         if compare and old["status"] in ("review", "committed"):
             db.execute("""
                 INSERT INTO rd_comparison(revision_id,status) VALUES (?,'queued')
@@ -44,7 +48,8 @@ def enqueue(db, path, filename, *, compare=False):
         os.link(path, target)
     except FileExistsError:
         pass  # An interrupted transaction may have stored the same content.
-    rid = db.execute("INSERT INTO rd_revision(filename,file_sha256) VALUES (?,?)", (filename, digest)).lastrowid
+    rid = db.execute("INSERT INTO rd_revision(id,filename,file_sha256) VALUES (?,?,?)",
+                     (next_review_id(db, "rd_revision"), filename, digest)).lastrowid
     return {"revision_id": rid, "status": "queued"}
 
 

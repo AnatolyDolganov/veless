@@ -233,6 +233,7 @@ function EditSchedule({ kind, row, busy, onSave, onCancel, onError }) {
 
 export default function RdReview({ album, workTypes = [], onApplied }) {
   const [list, setList] = useState([]);
+  const [showArchive, setShowArchive] = useState(false);
   const [revisionId, setRevisionId] = useState('');
   const [meta, setMeta] = useState(null);
   const [sheets, setSheets] = useState([]);
@@ -251,6 +252,7 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
   const [progress, setProgress] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [pollVersion, setPollVersion] = useState(0);
   const revision = revisionId ? `${BASE}/revisions/${revisionId}` : null;
   const sheet = sheets.find((s) => s.id === sheetId);
@@ -276,8 +278,8 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
     if (albumId) {
       const { revisions } = await get(`/api/work-places/albums/${albumId}/rd-import`);
       setList(revisions);
-    } else setList(await get(`${BASE}/documents`));
-  }, [albumId]);
+    } else setList(await get(`${BASE}/documents`, { archived: showArchive }));
+  }, [albumId, showArchive]);
   useEffect(() => { loadList().catch((e) => setError(e.message)); }, [loadList]);
 
   useEffect(() => {
@@ -321,6 +323,7 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
   }, [sheetId]);
 
   function selectRevision(id) {
+    setNotice('');
     setMeta(null); setSheets([]); setData(null); setIssues([]); setFocus(null);
     setSheetId(null); setTableId(null); setEditing(null); setResolving(null); setDiff(null); setRevisionId(id);
   }
@@ -378,7 +381,7 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
         <p>Загрузите векторный PDF и сверьте извлечённые позиции с чертежами.</p></div>
     </div>}
     <div className="rd-panel rd-import">
-      <form onSubmit={(e) => {
+      {!showArchive && <form onSubmit={(e) => {
         e.preventDefault();
         task(async () => {
           const result = await uploadPdf(file, setProgress);
@@ -393,20 +396,52 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
         <input id="rd-file" type="file" accept="application/pdf,.pdf" onChange={(e) => { setFile(e.target.files[0]); setProgress(null); }} />
         <button className="rd-primary" disabled={!file || busy} type="submit">
           {progress !== null && busy ? `Загрузка ${progress}%` : 'Загрузить PDF'}</button>
-      </form>
-      <label className="rd-list">Ранее загруженные комплекты
-        <select value={revisionId} onChange={(e) => selectRevision(e.target.value)} disabled={busy}>
-          <option value="">Выберите комплект</option>
-          {list.map((r) => <option key={r.id} value={r.id}>{r.filename} · {STATUS[r.status]}</option>)}
-        </select>
-      </label>
+      </form>}
+      <div className="rd-list">
+        <label className="rd-list">{showArchive ? 'Архивные комплекты' : 'Ранее загруженные комплекты'}
+          <select value={revisionId} onChange={(e) => selectRevision(e.target.value)} disabled={busy}>
+            <option value="">Выберите комплект</option>
+            {list.map((r) => <option key={r.id} value={r.id}>{r.filename} · {r.archived ? 'В архиве' : STATUS[r.status]}</option>)}
+          </select>
+        </label>
+        {!album && <label><input type="checkbox" checked={showArchive} disabled={busy} onChange={(e) => {
+          selectRevision(''); setList([]); setShowArchive(e.target.checked);
+        }} /> Показать архив</label>}
+      </div>
     </div>
     {error && <div className="rd-alert" role="alert">{error}</div>}
+    {notice && <div className="rd-panel" role="status">{notice}</div>}
     {meta && <div className="rd-panel rd-status" aria-live="polite">
       <div><strong>{meta.cipher_norm || meta.filename}</strong>
-        <small>{meta.revision && `Ревизия ${meta.revision} · `}{STATUS[meta.status]}
+        <small>{meta.revision && `Ревизия ${meta.revision} · `}{meta.archived ? 'В архиве' : STATUS[meta.status]}
           {meta.pages > 0 && ` · ${meta.pages_done}/${meta.pages} страниц`}</small></div>
       {meta.failure && <p>{meta.failure}</p>}
+      {meta.status !== 'committed' && <button disabled={busy || !['review', 'failed'].includes(meta.status)
+        || ['queued', 'parsing'].includes(meta.comparison?.status)} onClick={() => {
+        if (!window.confirm(`Удалить ревизию «${meta.filename}»? Все позиции, правки и отметки проверки этой ревизии будут удалены. Файл можно будет загрузить заново.`)) return;
+        task(async () => {
+          const result = await del(revision);
+          selectRevision('');
+          await loadList();
+          setNotice(result.files_removed ? 'Ревизия удалена.' : 'Ревизия удалена, но не удалось удалить её файлы с сервера. Обратитесь к администратору.');
+        });
+      }}>Удалить ревизию</button>}
+      {meta.status === 'committed' && !meta.archived && <button
+        disabled={busy || ['queued', 'parsing'].includes(meta.comparison?.status)} onClick={() => {
+          if (!window.confirm(`Убрать ревизию «${meta.filename}» в архив? Уже перенесённые работы и материалы останутся в альбоме. Ревизию нельзя будет перенести заново, пока она в архиве.`)) return;
+          task(async () => {
+            await post(`${revision}/archive`);
+            selectRevision('');
+            await loadList();
+            setNotice('Ревизия в архиве. Данные альбома сохранены.');
+          });
+        }}>Убрать в архив</button>}
+      {!album && !!meta.archived && <button disabled={busy} onClick={() => task(async () => {
+        await post(`${revision}/unarchive`);
+        selectRevision('');
+        await loadList();
+        setNotice('Ревизия возвращена из архива.');
+      })}>Вернуть из архива</button>}
       {ready && <div className="rd-actions">
         <span className={errors ? 'rd-pill rd-error' : 'rd-pill'}>Ошибки: {errors}</span>
         <button onClick={() => task(() => download(`${revision}/export.xlsx`))} disabled={busy}>XLSX</button>
@@ -420,7 +455,7 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
         {reviewing && <button className="rd-primary" disabled={busy || meta.sheets_unaccepted > 0}
           title={meta.sheets_unaccepted ? 'Примите все листы' : undefined}
           onClick={() => task(async () => { await post(`${revision}/commit`); await refresh(); })}>{album ? 'Завершить проверку' : 'Опубликовать'}</button>}
-        {!reviewing && <button onClick={() => task(() => download(`${revision}/export.xlsx`, { order_only: true }))} disabled={busy || errors > 0}
+        {!reviewing && !meta.archived && <button onClick={() => task(() => download(`${revision}/export.xlsx`, { order_only: true }))} disabled={busy || errors > 0}
           title={errors ? 'Закройте ошибки в комментариях альбома' : undefined}>XLSX для заказа</button>}
       </div>}
     </div>}
@@ -433,14 +468,14 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
           title={s.title || undefined} onClick={() => openPendingSheet(s.id)}>{sheetLabel(s)}</button>)}
       </div>}
     </section>}
-    {!album && meta?.status === 'committed' && <section className="rd-panel rd-publish-check" aria-label="Перенос данных РД">
+    {!album && meta?.status === 'committed' && !meta.archived && <section className="rd-panel rd-publish-check" aria-label="Перенос данных РД">
       <strong>Опубликованная ревизия готова к переносу в альбом</strong>
       <p>Чтобы перенести объёмы по бетону и арматуре, откройте нужный альбом → «Импорт РД (PDF)»,
         выберите эту ревизию, нажмите «Проверить перенос» и подтвердите сохранение.</p>
       <Link to="/structure">Открыть «Древо объекта»</Link>
     </section>}
     <ComparisonReport comparison={meta?.comparison} />
-    {album && meta?.status === 'committed' && <RdAlbumApply key={meta.id}
+    {album && meta?.status === 'committed' && !meta.archived && <RdAlbumApply key={meta.id}
       album={album} revision={meta} workTypes={workTypes} onApplied={onApplied} />}
     {ready && <>
       <div className="rd-selects">

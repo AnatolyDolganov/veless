@@ -83,9 +83,24 @@ CREATE TABLE IF NOT EXISTS rd_audit (
     actor_id INTEGER NOT NULL, action TEXT NOT NULL, entity_id INTEGER NOT NULL,
     before_json TEXT, after_json TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS rd_deleted_revision (
+    revision_id INTEGER PRIMARY KEY,
+    filename TEXT NOT NULL,
+    file_sha256 TEXT NOT NULL,
+    cipher_norm TEXT,
+    revision TEXT,
+    deleted_by INTEGER NOT NULL,
+    deleted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    audit_json TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS rd_published_revision (
     revision_id INTEGER PRIMARY KEY REFERENCES rd_revision(id),
     actor_id INTEGER NOT NULL, committed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS rd_archived_revision (
+    revision_id INTEGER PRIMARY KEY REFERENCES rd_revision(id) ON DELETE CASCADE,
+    actor_id INTEGER NOT NULL,
+    archived_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS rd_fts USING fts5(name, note, content='rd_item', content_rowid='id');
 CREATE TRIGGER IF NOT EXISTS rd_item_ai AFTER INSERT ON rd_item BEGIN

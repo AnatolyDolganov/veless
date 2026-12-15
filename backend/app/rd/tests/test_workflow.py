@@ -321,3 +321,104 @@ def test_restore_empty_rebar_preserves_review_and_requires_new_acceptance(client
         assert db.execute("SELECT count(*) FROM rd_audit WHERE action='restore_rebar'").fetchone()[0] == 1
         assert db.execute("SELECT resolution_note FROM rd_issue WHERE id=?", (old_issue,)).fetchone()[0] == "Согласовано"
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_delete_review_revision_allows_reupload_and_preserves_audit(client, tmp_path):
+    api, app = client
+    original = Path(__file__).resolve().parents[4] / "АГА02-03226-001-КЖ-41-РД.pdf"
+    part = tmp_path / "sheet.pdf"
+    with pymupdf.open(original) as pdf, pymupdf.open() as single:
+        single.insert_pdf(pdf, from_page=5, to_page=5)
+        single.save(part)
+    content = part.read_bytes()
+    rid = api.post("documents", files={"file": (part.name, content)}).json()["revision_id"]
+    endpoint = f"revisions/{rid}"
+    assert api.delete(endpoint).status_code == 409  # queued
+    run_worker()
+    sheet = api.get(f"{endpoint}/sheets").json()[0]["id"]
+    table = next(t for t in api.get(f"sheets/{sheet}/items").json()["tables"] if t["kind"] == "spec_rebar")
+    item = table["rows"][0]["id"]
+    assert api.patch(f"items/{item}", json={"note": "Правка до удаления"}).status_code == 200
+    assert api.post(f"sheets/{sheet}/accept").status_code == 200
+    digest = api.get(endpoint).json()["file_sha256"]
+    pdf = pdf_path(digest)
+    preview = pdf.with_suffix(".42.webp")
+    preview.write_bytes(b"cached preview")
+    with connection(write=True) as db:
+        db.execute("INSERT INTO rd_upload(token,actor_id,filename,size,received,revision_id) VALUES('completed',42,?,?,?,?)",
+                   (part.name, len(content), len(content), rid))
+        db.execute("INSERT INTO rd_comparison(revision_id,status) VALUES(?,'queued')", (rid,))
+    assert api.delete(endpoint).status_code == 409
+    with connection(write=True) as db:
+        db.execute("UPDATE rd_comparison SET status='ready',report_json='{}' WHERE revision_id=?", (rid,))
+        db.execute("UPDATE rd_revision SET status='committed' WHERE id=?", (rid,))
+    assert api.delete(endpoint).status_code == 409
+    with connection(write=True) as db:
+        db.execute("UPDATE rd_revision SET status='review' WHERE id=?", (rid,))
+    app.dependency_overrides[current_user] = lambda: SimpleNamespace(id=44, effective_role="foreman")
+    assert api.delete(endpoint).status_code == 403
+    app.dependency_overrides[current_user] = lambda: SimpleNamespace(id=42, effective_role="engineer")
+    assert api.delete(endpoint).json() == {"deleted": True, "files_removed": True}
+    assert api.get(endpoint).status_code == 404
+    assert not pdf.exists() and not preview.exists()
+    with connection() as db:
+        import json
+        archived = db.execute("SELECT * FROM rd_deleted_revision WHERE revision_id=?", (rid,)).fetchone()
+        assert archived["deleted_by"] == 42 and archived["file_sha256"] == digest
+        assert {event["action"] for event in json.loads(archived["audit_json"])} >= {"edit_item", "accept_sheet"}
+        assert db.execute("SELECT count(*) FROM rd_upload WHERE token='completed'").fetchone()[0] == 0
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+        db.execute("INSERT INTO rd_fts(rd_fts) VALUES('integrity-check')")
+    new_id = api.post("documents", files={"file": (part.name, content)}).json()["revision_id"]
+    assert new_id > rid and pdf.exists()
+    run_worker()
+    assert api.get(f"sheets/{sheet}/items").status_code == 404
+    assert api.patch(f"items/{item}", json={"note": "Старый запрос"}).status_code == 404
+    assert api.get(f"revisions/{new_id}").json()["status"] == "review"
+
+
+def test_delete_reports_file_cleanup_failure(client, tmp_path, monkeypatch):
+    api, _ = client
+    payload = b"%PDF-1.4\n"
+    rid = api.post("documents", files={"file": ("incomplete.pdf", payload)}).json()["revision_id"]
+    with connection(write=True) as db:
+        db.execute("UPDATE rd_revision SET status='failed' WHERE id=?", (rid,))
+    unlink = Path.unlink
+
+    def reject_pdf(self, *args, **kwargs):
+        if self.suffix == ".pdf":
+            raise PermissionError("injected")
+        return unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", reject_pdf)
+    assert api.delete(f"revisions/{rid}").json() == {"deleted": True, "files_removed": False}
+    assert api.get(f"revisions/{rid}").status_code == 404
+
+
+def test_delete_does_not_remove_pdf_if_reuploaded_during_cleanup(client, monkeypatch):
+    from contextlib import contextmanager
+    from app.rd import repository as rd
+
+    api, _ = client
+    content = b"%PDF-1.4\n"
+    rid = api.post("documents", files={"file": ("test.pdf", content)}).json()["revision_id"]
+    digest = api.get(f"revisions/{rid}").json()["file_sha256"]
+    with connection(write=True) as db:
+        db.execute("UPDATE rd_revision SET status='failed' WHERE id=?", (rid,))
+    original = rd.connection
+    calls = 0
+    new_ids = []
+
+    @contextmanager
+    def interleave(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            new_ids.append(api.post("documents", files={"file": ("test.pdf", content)}).json()["revision_id"])
+        with original(*args, **kwargs) as db:
+            yield db
+
+    monkeypatch.setattr(rd, "connection", interleave)
+    assert api.delete(f"revisions/{rid}").json()["deleted"]
+    assert new_ids[0] > rid
+    assert pdf_path(digest).read_bytes() == content
