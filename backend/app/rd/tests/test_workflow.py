@@ -263,3 +263,61 @@ def test_chunk_upload_and_revision_diff(client, tmp_path):
     assert api.patch(f"items/{item['id']}", json={"volume_m3": "9.05"}).status_code == 200
     result = api.get(diff, params={"base_id": base}).json()
     assert len(result) == 1 and result[0]["after"][0]["volume_m3"] == "9.05"
+
+
+def test_restore_empty_rebar_preserves_review_and_requires_new_acceptance(client, tmp_path):
+    api, app = client
+    original = Path(__file__).resolve().parents[4] / "АГА02-03226-001-КЖ-41-РД.pdf"
+    part = tmp_path / original.name
+    with pymupdf.open(original) as pdf, pymupdf.open() as single:
+        single.insert_pdf(pdf, from_page=5, to_page=5)
+        single.save(part)
+    content = part.read_bytes()
+    rid = api.post("documents", files={"file": (part.name, content)}).json()["revision_id"]
+    run_worker()
+    sheet_id = api.get(f"revisions/{rid}/sheets").json()[0]["id"]
+    tables = api.get(f"sheets/{sheet_id}/items").json()["tables"]
+    rebar = next(t for t in tables if t["kind"] == "spec_rebar")
+    coupler = next(t for t in tables if t["kind"] == "spec_coupler")
+    with connection(write=True) as db:
+        db.execute("DELETE FROM rd_item WHERE table_id=?", (rebar["id"],))
+    manual_id = coupler["rows"][0]["id"]
+    assert api.patch(f"items/{manual_id}", json={"note": "Сохранить правку"}).status_code == 200
+    assert api.post(f"sheets/{sheet_id}/accept").status_code == 200
+    with connection(write=True) as db:
+        old_issue = db.execute("""INSERT INTO rd_issue
+            (revision_id,sheet_no,code,severity,message,payload_json,resolved,generated,resolution_note)
+            VALUES(?,3,'E102','error','Ранее проверено','{}',1,1,'Согласовано')""", (rid,)).lastrowid
+    assert api.post(f"revisions/{rid}/reparse").status_code == 409
+    assert api.post("documents", params={"compare": True}, files={"file": (part.name, content)}).status_code == 202
+    run_worker()
+    info = api.get(f"revisions/{rid}").json()
+    candidates = info["comparison"]["report"]["restore_candidates"]
+    assert [(c["table_id"], len(c["rows"])) for c in candidates] == [(rebar["id"], 15)]
+    endpoint = f"tables/{rebar['id']}/restore-rebar"
+    # Reject a stale comparison if someone has since entered a position.
+    with connection(write=True) as db:
+        from app.rd.schemas import SpecRow
+        from app.rd.repository import save_item
+        item = SpecRow.model_validate(candidates[0]["rows"][0])
+        stale_id = save_item(db, rebar["id"], 1, item)
+    assert api.post(endpoint).status_code == 409
+    with connection(write=True) as db:
+        db.execute("DELETE FROM rd_item WHERE id=?", (stale_id,))
+    app.dependency_overrides[current_user] = lambda: SimpleNamespace(id=44, effective_role="foreman")
+    assert api.post(endpoint).status_code == 403
+    app.dependency_overrides[current_user] = lambda: SimpleNamespace(id=42, effective_role="engineer")
+    assert api.post(endpoint).json()["count"] == 15
+    assert api.post(endpoint).status_code == 409
+    result = api.get(f"sheets/{sheet_id}/items").json()["tables"]
+    recovered = next(t for t in result if t["id"] == rebar["id"])
+    assert len(recovered["rows"]) == 15
+    assert not any(row["verified"] for row in recovered["rows"])
+    assert next(r for r in recovered["rows"] if r["pos"] == "П1")["qty"] == "33626.42"
+    other = next(t for t in result if t["id"] == coupler["id"])["rows"][0]
+    assert other["id"] == manual_id and other["note"] == "Сохранить правку" and other["verified"]
+    assert not api.get(f"revisions/{rid}/sheets").json()[0]["accepted"]
+    with connection() as db:
+        assert db.execute("SELECT count(*) FROM rd_audit WHERE action='restore_rebar'").fetchone()[0] == 1
+        assert db.execute("SELECT resolution_note FROM rd_issue WHERE id=?", (old_issue,)).fetchone()[0] == "Согласовано"
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []

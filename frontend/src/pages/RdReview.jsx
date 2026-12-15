@@ -257,6 +257,8 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
   const reviewing = meta?.status === 'review';
   const ready = reviewing || meta?.status === 'committed';
   const table = data?.tables.find((t) => t.id === tableId) || data?.tables[0];
+  const restoreCandidate = reviewing && table && meta?.comparison?.status === 'ready'
+    && meta.comparison.report?.restore_candidates?.find((candidate) => candidate.table_id === table.id);
   const sheetTables = data?.tables || [];
   const tables = sheetTables.map((t) => {
     const sameKind = sheetTables.filter((item) => item.kind === t.kind);
@@ -524,6 +526,13 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
           </div>}
           {table && !(table.rows.length || table.vrs.length || table.details.length) &&
             <p className="rd-empty">Нет извлечённых строк. Проверьте источник и замечания.</p>}
+          {restoreCandidate && !table.rows.length && <div className="rd-table-footer">
+            <span>Найдено позиций: {restoreCandidate.rows.length}. После заполнения лист потребуется принять заново.</span>
+            <button disabled={busy} onClick={() => task(async () => {
+              await post(`${BASE}/tables/${table.id}/restore-rebar`);
+              await refresh();
+            })}>Заполнить из повторного разбора</button>
+          </div>}
           {table && <div className="rd-table-footer">
             {totals !== null && <span>{table.rows.length} поз. · {table.kind === 'spec_concrete'
               ? `${totals.toLocaleString('ru-RU')} м³` : 'по данным чертежа'}</span>}

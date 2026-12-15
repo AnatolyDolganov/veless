@@ -220,6 +220,50 @@ def update_item(item_id: int, changes: Annotated[dict, Body()], path: DBPath, ac
         return {"id": item_id, **item.model_dump(mode="json")}
 
 
+@router.post("/tables/{table_id}/restore-rebar")
+def restore_rebar(table_id: int, path: DBPath, actor: Reviewer):
+    with rd.connection(path, write=True) as db:
+        table = found(db.execute("SELECT * FROM rd_table WHERE id=?", (table_id,)).fetchone(), "Таблица")
+        sheet = sheet_context(db, table["sheet_id"])
+        review(sheet)
+        comp = db.execute("SELECT status,report_json FROM rd_comparison WHERE revision_id=?",
+                          (sheet["revision_id"],)).fetchone()
+        if not comp or comp["status"] != "ready":
+            raise HTTPException(409, "Загрузите PDF заново и дождитесь результата сравнения.")
+        report = json.loads(comp["report_json"] or "{}")
+        matches = [c for c in report.get("restore_candidates", []) if c["table_id"] == table_id]
+        if (len(matches) != 1 or table["kind"] != "spec_rebar"
+                or matches[0]["sheet_id"] != sheet["id"]
+                or matches[0]["sheet_no"] != sheet["sheet_no"]
+                or matches[0]["title"] != table["title_raw"]
+                or matches[0]["bbox"] != json.loads(table["bbox"] or "null")
+                or db.execute("SELECT 1 FROM rd_item WHERE table_id=? LIMIT 1", (table_id,)).fetchone()):
+            raise HTTPException(409, "Таблица изменилась. Загрузите PDF заново и проверьте результат.")
+        rows = [SpecRow.model_validate(data) for data in matches[0]["rows"]]
+        if not rows or any(r.prov.page != sheet["page_index"] or r.verified for r in rows):
+            raise HTTPException(409, "Результат сравнения недействителен. Загрузите PDF заново.")
+        for index, row in enumerate(rows, 1):
+            rd.save_item(db, table_id, index, row)
+        db.execute("UPDATE rd_sheet SET accepted=0 WHERE id=?", (sheet["id"],))
+        rd.audit(db, sheet["revision_id"], actor.id, "restore_rebar", table_id,
+                 after={"count": len(rows), "previously_accepted": bool(sheet["accepted"])})
+        # Retain acknowledged findings even if recalculation no longer produces them.
+        resolved = db.execute("SELECT * FROM rd_issue WHERE revision_id=? AND resolved=1 AND generated=1",
+                              (sheet["revision_id"],)).fetchall()
+        rd.revalidate(db, sheet["revision_id"])
+        for old in resolved:
+            if not db.execute("SELECT 1 FROM rd_issue WHERE id=?", (old["id"],)).fetchone():
+                db.execute("""INSERT INTO rd_issue
+                    (id,revision_id,sheet_no,pos,code,severity,message,payload_json,resolved,generated,resolution_note)
+                    VALUES(?,?,?,?,?,?,?,?,1,0,?)""",
+                    (old["id"], old["revision_id"], old["sheet_no"], old["pos"], old["code"], old["severity"],
+                     old["message"], old["payload_json"], old["resolution_note"]))
+        report["restore_candidates"] = [c for c in report["restore_candidates"] if c["table_id"] != table_id]
+        db.execute("UPDATE rd_comparison SET report_json=? WHERE revision_id=?",
+                   (rd.dumps(report), sheet["revision_id"]))
+        return {"count": len(rows)}
+
+
 @router.post("/tables/{table_id}/items", status_code=201)
 def add_item(table_id: int, changes: Annotated[dict, Body()], path: DBPath, actor: Reviewer):
     with rd.connection(path, write=True) as db:

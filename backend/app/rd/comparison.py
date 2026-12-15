@@ -21,6 +21,7 @@ def table_entries(sheet_no, kind, rows, vrs, details):
 
 def report(db, revision_id, doc):
     before, after = {}, {}
+    candidates = []
 
     def collect(target, sheet_no, kind, rows, vrs, details):
         for key, values in table_entries(sheet_no, kind, rows, vrs, details):
@@ -29,8 +30,22 @@ def report(db, revision_id, doc):
     for sheet in rd.sheets(db, revision_id):
         for table in rd.sheet_tables(db, sheet["id"]):
             collect(before, sheet["sheet_no"], table["kind"], table["rows"], table["vrs"], table["details"])
+    saved_sheets = {s["page_index"]: s for s in rd.sheets(db, revision_id)}
     for sheet in doc.sheets:
+        saved = saved_sheets.get(sheet.page_index)
+        saved_tables = rd.sheet_tables(db, saved["id"]) if saved and saved["sheet_no"] == sheet.sheet_no else []
         for table in sheet.tables:
+            # Only recover a completely empty rebar table with an unambiguous match.
+            matches = [t for t in saved_tables if t["kind"] == table.kind == "spec_rebar"
+                       and t["title_raw"] == table.title_raw and t["bbox"] == list(table.prov.bbox or ())]
+            parsed_matches = [t for t in sheet.tables if t.kind == table.kind and t.title_raw == table.title_raw
+                              and t.prov.bbox == table.prov.bbox]
+            if len(matches) == len(parsed_matches) == 1 and not matches[0]["rows"] and table.rows:
+                candidates.append({
+                    "table_id": matches[0]["id"], "sheet_id": saved["id"],
+                    "sheet_no": sheet.sheet_no, "title": table.title_raw,
+                    "bbox": list(table.prov.bbox), "rows": [r.model_dump(mode="json") for r in table.rows],
+                })
             collect(after, sheet.sheet_no, table.kind,
                     [r.model_dump(mode="json") for r in table.rows],
                     [r.model_dump(mode="json") for r in table.vrs],
@@ -44,7 +59,7 @@ def report(db, revision_id, doc):
                             "change": "changed" if a and b else "added" if b else "removed",
                             "before": [json.loads(row) for row in (a - b).elements()],
                             "after": [json.loads(row) for row in (b - a).elements()]})
-    return {"changes": changes, "errors": [
+    return {"changes": changes, "restore_candidates": candidates, "errors": [
         {"code": issue.code, "message": issue.message, "sheet_no": issue.sheet_no, "pos": issue.pos}
         for issue in doc.issues if issue.severity == "error"
     ]}
