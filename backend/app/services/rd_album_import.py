@@ -103,7 +103,9 @@ def list_revisions(db, album):
         rows = store.execute("""
             SELECT r.id, r.filename, r.revision, r.status, d.cipher_norm
             FROM rd_revision r JOIN rd_document d ON d.id=r.document_id
-            WHERE r.status IN ('review','committed') ORDER BY r.id DESC
+            WHERE r.status IN ('review','committed')
+                AND NOT EXISTS (SELECT 1 FROM rd_archived_revision a WHERE a.revision_id=r.id)
+            ORDER BY r.id DESC
         """).fetchall()
     allowed = {cipher for cipher in {row["cipher_norm"] for row in rows}
                if {a.id for a in candidates(db, album.site_id, cipher)} == {album.id}}
@@ -159,8 +161,10 @@ def approved_album_revisions(catalog, album, store):
             (SELECT s.stamp_json FROM rd_sheet s WHERE s.revision_id=r.id AND s.sheet_no>0
              ORDER BY s.page_index LIMIT 1) AS stamp_json
         FROM rd_revision r JOIN rd_document d ON d.id=r.document_id
-        WHERE r.status='committed' ORDER BY r.id DESC
-        """).fetchall()
+        WHERE r.status='committed' AND (r.file_sha256=? OR NOT EXISTS (
+            SELECT 1 FROM rd_archived_revision a WHERE a.revision_id=r.id))
+        ORDER BY r.id DESC
+        """, (publication.file_sha256 if publication else None,)).fetchall()
     allowed = {}
     target = NUMBERED_SECTION.fullmatch(normalize(album.section.name)) if album.section else None
     for row in rows:
@@ -212,7 +216,7 @@ def album_sketches(db, album):
     return []
 
 
-def source_snapshot(revision_id):
+def source_snapshot(revision_id, *, allow_archived=False):
     # The archive is immutable after review. No PDF extraction runs in this request.
     with rd.connection(initialized_rd()) as store:
         record = rd.revision(store, revision_id)
@@ -220,6 +224,8 @@ def source_snapshot(revision_id):
             raise HTTPException(404, "Ревизия РД не найдена")
         if record["status"] != "committed":
             raise HTTPException(409, "Сначала примите все листы и завершите проверку РД")
+        if record["archived"] and not allow_archived:
+            raise HTTPException(409, "Ревизия в архиве. Верните её из архива перед переносом.")
         source = []
         tables = []
         stamp_section = None
@@ -373,7 +379,7 @@ def backfill_published_shop_positions(db):
                 """, (publication.file_sha256, publication.cipher_norm)).fetchone()
             if archived is None:
                 continue
-            _, source = source_snapshot(archived["id"])
+            _, source = source_snapshot(archived["id"], allow_archived=True)
             positions = shop_positions(source)
         except (sqlite3.Error, HTTPException, ValueError):
             logging.getLogger(__name__).warning(

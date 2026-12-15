@@ -1130,3 +1130,53 @@ def test_pdf_shop_catalog_uses_published_piece_specifications(env, parsed):
         current["id"], "Д80", "КЖ-44", 3,
     )
     assert record["weight"] == pytest.approx(5.994)
+
+
+def test_archive_published_pdf_keeps_applied_album_and_its_source(env):
+    api, engine, role = env
+    doc = parse_document(PLATE_SAMPLE)
+    with Session(engine) as db:
+        album = db.get(DrawingAlbum, 1)
+        album.code = "КЖ-41"
+        db.commit()
+    for sheet in doc.sheets:
+        for table in sheet.tables:
+            for row in table.rows:
+                row.verified = True
+    rid = save_revision(doc, "committed")
+    rd_url = f"/api/rd/revisions/{rid}"
+    album_url = "/api/work-places/albums/1"
+    sources = album_url + "/rd-import"
+    assert api.get(sources).json()["revisions"][0]["id"] == rid
+    opts = {"concrete_work_id": 1}
+    preview = api.post(route(rid, "preview"), json=opts).json()
+    assert preview["can_apply"], preview
+    assert api.post(route(rid, "apply"), json=dict(opts, token=preview["token"])).status_code == 200
+    before = api.get(album_url).json()
+    sketches = api.get(album_url + "/rd-sketches").json()
+    comments = api.get(album_url + "/rd-comments").json()
+    assert before["boq"] and before["materials"] and before["rebar_positions"] and sketches
+
+    role.effective_role = "foreman"
+    assert api.post(rd_url + "/archive").status_code == 403
+    role.effective_role = "engineer"
+    assert api.post(rd_url + "/archive").json() == {"archived": True}
+    assert api.post(rd_url + "/archive").json() == {"archived": True}
+    assert api.get("/api/rd/documents").json() == []
+    assert api.get("/api/rd/documents", params={"archived": True}).json()[0]["id"] == rid
+    assert api.get(sources).json()["revisions"] == []
+    assert api.post(route(rid, "preview"), json=opts).status_code == 409
+    assert api.post(route(rid, "apply"), json=dict(opts, token=preview["token"])).status_code == 409
+    assert api.get(rd_url + "/export.xlsx").status_code == 200
+    assert api.get(rd_url + "/export.xlsx", params={"order_only": True}).status_code == 409
+    assert api.get(album_url).json() == before
+    assert api.get(album_url + "/rd-sketches").json() == sketches
+    assert api.get(album_url + "/rd-comments").json() == comments
+    assert api.post("/api/rd/documents", files={"file": (PLATE_SAMPLE.name, PLATE_SAMPLE.read_bytes())}).status_code == 409
+    with staging.connection() as store:
+        assert store.execute("SELECT count(*) FROM rd_audit WHERE action='archive_revision'").fetchone()[0] == 1
+        assert store.execute("PRAGMA foreign_key_check").fetchall() == []
+
+    assert api.post(rd_url + "/unarchive").json() == {"archived": False}
+    assert api.get(sources).json()["revisions"][0]["id"] == rid
+    assert api.post(route(rid, "preview"), json=opts).json()["already_applied"] is True

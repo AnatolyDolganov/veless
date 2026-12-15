@@ -11,7 +11,7 @@ from .schemas import Document, Sheet, Stamp, SpecRow, VrsRow, DetailSketch, Prov
 from .validate import document_issues
 
 SCHEMA = Path(__file__).with_name("db.sql")
-REVIEW_ID_TABLES = ("rd_sheet", "rd_table", "rd_item", "rd_vrs", "rd_detail", "rd_issue")
+REVIEW_ID_TABLES = ("rd_revision", "rd_sheet", "rd_table", "rd_item", "rd_vrs", "rd_detail", "rd_issue")
 
 
 def root():
@@ -143,8 +143,9 @@ def persist(db, revision_id, doc, sketches=None):
 
 def revision(db, revision_id):
     return db.execute("""
-        SELECT r.*, d.cipher_norm FROM rd_revision r LEFT JOIN rd_document d ON r.document_id=d.id
-        WHERE r.id=?""", (revision_id,)).fetchone()
+        SELECT r.*, d.cipher_norm, a.revision_id IS NOT NULL AS archived
+        FROM rd_revision r LEFT JOIN rd_document d ON r.document_id=d.id
+        LEFT JOIN rd_archived_revision a ON a.revision_id=r.id WHERE r.id=?""", (revision_id,)).fetchone()
 
 
 def link_sketch(db, sheet_id, detail_id, bbox, image):
