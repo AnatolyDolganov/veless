@@ -28,8 +28,10 @@ from __future__ import annotations
 
 import base64
 from datetime import date as _date
+from datetime import datetime
 from io import BytesIO
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from openpyxl import Workbook
 from openpyxl.drawing.image import Image as XLImage
@@ -39,6 +41,7 @@ from openpyxl.worksheet.worksheet import Worksheet
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..config import settings
 from ..models import ShiftReport, User
 from .shop_autofact import is_shop_work, report_shop_records
 from .xlsx import (
@@ -96,6 +99,21 @@ def weather_line(report) -> str:
     if report.wind is not None:
         parts.append(f"ветер {_f(report.wind)} км/ч")
     return ", ".join(parts)
+
+
+def met_weather_line(report) -> str | None:
+    data = report.met_weather
+    if not data:
+        return None
+    instant = datetime.fromisoformat(data["updated_at"].replace("Z", "+00:00"))
+    timezone_name = settings.rollcall_timezone
+    time = instant.astimezone(ZoneInfo(timezone_name)).strftime("%d.%m.%Y %H:%M")
+    period = data.get("precipitation_period_hours", 1)
+    return (f'MET Norway · {time} ({timezone_name}){" · устарели" if data.get("stale") else ""}; '
+            f'{data["text_ru"]}; {_f(data["temp_c"])} °C, ощущается {_f(data["feels_like_c"])} °C; '
+            f'ветер {_f(data["wind_ms"])} м/с, направление {_f(data["wind_dir"], 0)}°; '
+            f'влажность {_f(data["humidity"], 0)}%; '
+            f'осадки {_f(data["precipitation_mm"], 1)} мм за {period} ч')
 
 
 def _ru_date(d) -> str:
@@ -319,6 +337,8 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
          "Статус отчёта", {"draft": "черновик", "submitted": "отправлен",
                            "verified": "проверен", "returned": "возвращён"}.get(report.status, report.status)),
     ]
+    if met_line := met_weather_line(report):
+        head_rows.append(("MET Norway", met_line, "", ""))
     for left_label, left_val, right_label, right_val in head_rows:
         put(r, 1, 2, left_label, font=BODY_BOLD, fill=TOTAL_FILL)
         put(r, 3, 6, left_val, align=CENTER)

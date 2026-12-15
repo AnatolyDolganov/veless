@@ -877,6 +877,7 @@ class ShiftReport(Base):
     album_id: Mapped[int | None] = mapped_column(ForeignKey("drawing_albums.id"), index=True)
     zone_id: Mapped[int | None] = mapped_column(ForeignKey("zones.id"))
     weather: Mapped[str | None] = mapped_column(String(32))
+    met_weather: Mapped[dict | None] = mapped_column(JSON)
     temperature_min: Mapped[float | None] = mapped_column(Float)
     temperature_max: Mapped[float | None] = mapped_column(Float)
     wind: Mapped[float | None] = mapped_column(Float)

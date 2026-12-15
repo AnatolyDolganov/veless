@@ -1,3 +1,4 @@
+import CurrentWeather, { useCaptureReportWeather } from '../components/CurrentWeather';
 import { ActionSteps, RecordPages, StepNav, useMobileScreen, useMobileWorkflow } from '../components/mobileWorkflow';
 /* Ежедневный отчёт прораба — главный экран этапа 1.
  *
@@ -20,6 +21,7 @@ import { enqueue, listQueue } from '../offline/queue';
 import { ShopDayPanel } from './ShopMyDay';
 import ShopProductionDetails from '../components/ShopProductionDetails';
 import { normalizePagePath } from '../pageAccess';
+import { weatherDisplay, weatherOptions, weatherSource } from '../weatherLocale';
 import {
   Area, Badge, Bar, Btn, Card, Check, DateInput, Empty, Field, Input, Loading,
   Modal, Notice, Num, PageHeader, Select, Table, cx,
@@ -521,7 +523,7 @@ export default function DailyReport({ shopWorkflow = false }) {
   const mobile = useMobileWorkflow();
   const mobileScreen = useMobileScreen();
   const { toast } = useToast();
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const { refs: refsRaw, loading: refsLoading } = useRefs();
   const [sp, setSp] = useSearchParams();
   const navigate = useNavigate();
@@ -539,6 +541,10 @@ export default function DailyReport({ shopWorkflow = false }) {
     setSp(params);
   };
   const [data, setData] = useState(null);
+  const onWeatherCaptured = useCallback((id, met_weather) => {
+    setData((previous) => previous?.id === id ? { ...previous, met_weather } : previous);
+  }, []);
+  useCaptureReportWeather(data, app.can.foreman && !data?.office_view, onWeatherCaptured);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -743,6 +749,28 @@ export default function DailyReport({ shopWorkflow = false }) {
         title: t('fact.place'), okText: t('daily.savedPlace'),
       })} />
   );
+  // Previously saved report conditions belong to the shift, separate from live MET conditions.
+  const savedWeather = <>
+    <Input list="report-weather-list" aria-label={t('weather.saved')}
+      key={`saved-weather-${data.id}-${lang}-${data.weather || ''}`}
+      defaultValue={weatherDisplay(data.weather, lang)} disabled={!canEdit || busy}
+      style={{ width: 150 }} placeholder={t('weather.saved')}
+      onBlur={(e) => {
+        const value = weatherSource(e.target.value, lang, data.weather);
+        if (value !== (data.weather || '')) send({
+          method: 'PATCH', path: `/api/reports/${rid}`, body: { weather: value },
+          title: t('fact.weather'), silent: true,
+        });
+      }} />
+    <datalist id="report-weather-list">
+      {weatherOptions.map((value) => <option key={value} value={weatherDisplay(value, lang)} />)}
+    </datalist>
+    {(data.temperature_min != null || data.temperature_max != null || data.wind != null) &&
+      <span className="small muted" title={t('weather.saved')}>
+        🌡 {data.temperature_min ?? '—'}…{data.temperature_max ?? '—'} °C
+        {' · '}💨 {data.wind ?? '—'} {t('weather.windUnit')}
+      </span>}
+  </>;
   const reportActions = <>
     <Btn kind="ghost" onClick={load} icon="⟳">{t('common.refresh')}</Btn>
     <Btn onClick={() => exportFile('shift.xlsx', 'otchet-za-smenu.xlsx')} icon="⬇">
@@ -888,7 +916,7 @@ export default function DailyReport({ shopWorkflow = false }) {
             options={steps.map(([id, title]) => ({ id, title }))}
             onChange={(e) => changeStep(steps.findIndex(([id]) => id === e.target.value))} />
         </label>
-        {mobileStep === 'place' && <Card title={t('fact.place')}>{location}</Card>}
+        {mobileStep === 'place' && <Card title={t('fact.place')}>{location}<CurrentWeather /></Card>}
         {mobileStep === 'shift' && <div className="btn-row">{period}</div>}
         {mobileStep === 'status' && <>
           {reportStatus}
@@ -900,7 +928,7 @@ export default function DailyReport({ shopWorkflow = false }) {
         subtitle={`${localize('site', data.site_id, data.site) || ''} · ${data.foreman ? data.foreman.full_name : ''}${data.foreman && data.foreman.code ? ` (${data.foreman.code})` : ''}`}
         right={(
           <>
-            {period}{location}{reportActions}
+            {period}{location}{savedWeather}<CurrentWeather />{reportActions}
           </>
         )}
       />

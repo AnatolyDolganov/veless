@@ -224,6 +224,7 @@ from .routers import telemetry as telemetry_router  # noqa: E402
 from .routers import (  # noqa: E402
     auth,
     concrete,
+    current_weather,
     dashboard,
     excel_history,
     facts,
@@ -252,6 +253,7 @@ api.include_router(concrete.router)
 api.include_router(refs.router)
 api.include_router(facts.router)
 api.include_router(reports.router)
+api.include_router(current_weather.router)
 api.include_router(headcount.router)
 api.include_router(rebar.router)
 api.include_router(shop.router)

@@ -62,7 +62,31 @@
 
 <!-- coderabbit-ai-generated-section:v1:4f3726534a89c85b2c2ec1bfe68821bdfc0b34ba4261dc1ba0b0f12332ac8c2b -->
 
-* В веб-интерфейсе выбирают дату и смену. Поля погоды скрыты, а запрос отчёта отправляется с `auto_weather=false`. Ранее сохранённые данные остаются в отчёте и выгрузках; клиенты API без параметра сохраняют прежнее автозаполнение.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:17e9e4e425170f38564125f56dc7e35f9dd027554671c16f4e2e6cca5030d902 -->
+
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:c6ce1aad1b4ee28dd03e08cdcc72169f70277d5179397c7ad31bdab01fbbfad3 -->
+
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:22ac21ae6bc6ecf3463b9b071e5917443db6a4e08ccc028e8862a0fbdaaf014e -->
+
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:fbdc5da28f67e5d91c926513c19b7dedcfc990a4aaf27e36ab43f1eee121e544 -->
+
+* Текущая погода стройплощадки в ежедневном отчёте загружается через `GET /api/weather` из MET Norway. На телефоне она показана при выборе места, на ПК — в шапке. На ПК также можно редактировать сохранённое описание погоды в отчёте и видеть сохранённые температуры и ветер смены. При открытии неподписанного черновика или возвращённого отчёта доступные показания MET Norway один раз сохраняются в отчёте, если время получения данных относится к выбранной смене. Эти данные с отметкой времени и признаком устаревания доступны в API, Excel и печатной форме. Показания MET Norway не подменяют исторические показатели смены. Запрос отчёта использует `auto_weather=false`.
+
+<!-- /coderabbit-ai-generated:v1 -->
+
+<!-- /coderabbit-ai-generated:v1 -->
+
+<!-- /coderabbit-ai-generated:v1 -->
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 * Бригада набирается **поиском по ФИО из базы сотрудников** (652 человека в демо):
