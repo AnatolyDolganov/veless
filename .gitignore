@@ -1,2 +1,41 @@
+# Секреты
+.env
+*.key
+*.pem
+
+# Python
+venv/
+.venv/
 __pycache__/
 *.pyc
+*.pyo
+*.pyd
+.Python
+
+# База данных и данные
+*.db
+*.sqlite3
+backend/data/
+data/
+backups/
+
+# Node.js
+node_modules/
+.npm/
+.cache/
+frontend/dist/
+
+# Логи и отчёты
+*.log
+loadtest/reports/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
