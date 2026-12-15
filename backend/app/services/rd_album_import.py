@@ -89,7 +89,9 @@ def matching_codes(code):
 def candidates(db, site_id, cipher):
     full = canon_cipher(cipher)
     suffix = CODE_TAIL.search(full)
-    aliases = {full, suffix[1]} if suffix else {full}
+    aliases = matching_codes(cipher)
+    if suffix:
+        aliases.add(suffix[1])
     return [
         album for album in db.scalars(select(DrawingAlbum).where(DrawingAlbum.site_id == site_id))
         if any(matching_codes(code) & aliases for code in [album.code, *(album.former_codes or [])])

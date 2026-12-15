@@ -5,6 +5,7 @@ import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from decimal import Decimal
+from functools import cache
 
 from rapidfuzz.fuzz import ratio
 
@@ -87,7 +88,7 @@ def number(parts: list[Text]) -> Decimal | None:
     pieces = [re.sub(r"\s+", "", clean(s)) for s in value(visible).splitlines()]
     if len(pieces) == 1 and NUMBER.fullmatch(pieces[0]):
         return num(pieces[0])
-    if (len(pieces) == 2 and re.fullmatch(r"[+-]?\d+[.,]\d", pieces[0])
+    if (len(pieces) == 2 and re.fullmatch(r"[+-]?\d+[.,]\d?", pieces[0])
             and re.fullmatch(r"\d{1,2}", pieces[1])):
         return join_split_number(pieces)
     return None
@@ -163,6 +164,15 @@ def find_grid(title, horizontal, vertical, kind, words):
             if not extended:
                 break
             bottom = max(extended)
+        if kind == TableKind.details:
+            # A continuation can start at the same horizontal rule with slightly shifted sides.
+            while True:
+                ends = [[bb for x, tt, bb in vertical if abs(x - edge) < EDGE_TOL
+                         and abs(tt - bottom) <= EDGE_TOL and bb > bottom + 8]
+                        for edge in (left, right)]
+                if not all(ends):
+                    break
+                bottom = min(map(max, ends))
         span_match = lambda l, r: (abs(l - left) <= tolerance and abs(r - right) <= tolerance)
         ys = sorted({yy for yy, l, r in horizontal if y <= yy <= bottom + 4
                      and (span_match(l, r) or (kind == TableKind.spec_anchor
@@ -439,7 +449,36 @@ def extract_spec(table, grid, words, lines):
     return bool(outcomes)
 
 
-def extract_vrs(table, grid, words):
+def vrs_cell(parts, overlay_layers):
+    if len(parts) == 2 and all(NUMBER.fullmatch(clean(p.text)) or p.text == "-" for p in parts):
+        # PDF edits can paint an opaque patch and replacement over the old value.
+        # Require paint order and a patch covering both words before discarding either.
+        patches, spans = overlay_layers()
+        for rect, seq in patches:
+            if not all(rect.x0 - 1 <= p.box[0] and p.box[2] <= rect.x1 + 1
+                       and rect.y0 <= p.y <= rect.y1 for p in parts):
+                continue
+
+            def starts_at(span, word):
+                return any(char == ord(word.text[0]) and abs(x - word.box[0]) < 0.1
+                           and word.box[1] <= y <= word.box[3]
+                           for char, _, (x, y), _ in span["chars"])
+
+            replacement = spans.get(seq + 1)
+            if replacement is None:
+                continue
+            visible = [p for p in parts if starts_at(replacement, p)]
+            if len(visible) != 1:
+                continue
+            stale = next(p for p in parts if p != visible[0])
+            if any(start < seq and bbox[0] <= stale.x <= bbox[2]
+                   and bbox[1] <= stale.y <= bbox[3] and starts_at(span, stale)
+                   for start, span in spans.items() for bbox in (span["bbox"],)):
+                return visible
+    return parts
+
+
+def extract_vrs(table, grid, words, overlay_layers):
     scope = "opening" if table.kind == TableKind.vrs_opening else "main"
     header = grid.cells(words, grid.ys[0], grid.ys[1])
     classes = sorted((p.x, p.text) for c in header for p in c if CLASS_RE.fullmatch(p.text))
@@ -464,8 +503,9 @@ def extract_vrs(table, grid, words):
             continue
         if not element:
             return False
-        numbers = {n: number(cells[n]) for n in cols}
-        if any(numbers[n] is None and cells[n] for n in cols):
+        visible = {n: vrs_cell(cells[n], overlay_layers) for n in cols}
+        numbers = {n: number(visible[n]) for n in cols}
+        if any(numbers[n] is None and visible[n] and value(visible[n]) != "-" for n in cols):
             return False
         declared = next((numbers[n] for n, (_, _, label) in cols.items() if label == "Всего"), None)
         for n, (diameter, steel, label) in cols.items():
@@ -549,6 +589,15 @@ def read_tables(page, words, lines, index):
     if not anchors:
         return [], []
     horizontal, vertical = vector_edges(page)
+
+    @cache
+    def overlay_layers():
+        patches = [(d["rect"], d["seqno"]) for d in page.get_drawings()
+                   if d["type"] == "f" and d["fill_opacity"] == 1 and len(d["items"]) == 1
+                   and d["items"][0][0] == "re"]
+        spans = {s["seqno"]: s for s in page.get_texttrace()} if patches else {}
+        return patches, spans
+
     tables, failed = [], []
     variants = Counter()
     for title, kind in anchors:
@@ -564,7 +613,7 @@ def read_tables(page, words, lines, index):
         if kind == TableKind.details:
             success = extract_details(table, grid, inside, variants)
         elif kind in (TableKind.vrs, TableKind.vrs_opening):
-            success = extract_vrs(table, grid, inside)
+            success = extract_vrs(table, grid, inside, overlay_layers)
         else:
             success = extract_spec(table, grid, inside, lines)
             if kind == TableKind.spec_embedded and any("Наименоваание" in p.text for p in inside):

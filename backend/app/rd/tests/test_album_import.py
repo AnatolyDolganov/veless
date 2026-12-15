@@ -32,7 +32,7 @@ from app.services.concrete import concrete_fact_buckets, concrete_view
 from app.services.rebar import native_install_events, rebar_view
 from app.services.workbook_catalog import bind_rows
 
-from test_golden import SAMPLE
+from test_golden import PLATE_SAMPLE, SAMPLE
 
 
 @pytest.fixture(scope="module")
@@ -244,6 +244,22 @@ def test_revision_keeps_ids_and_checks_changed_preview(env, parsed):
         assert db.scalar(select(func.count(AlbumConstruction.id))) == old_constructions
         assert db.scalar(select(func.count(AlbumWorkItem.id))) == 1
     assert api.post(route(first, "preview"), json=opts).status_code == 409
+
+
+def test_full_pdf_cipher_matches_album_created_in_tree(env):
+    api, engine, _ = env
+    parsed = parse_document(PLATE_SAMPLE)
+    album = api.post("/api/work-places/albums", json={"code": parsed.cipher_norm, "kind": "КЖ"})
+    assert album.status_code == 201
+    album_id = album.json()["id"]
+    assert album.json()["code"] != parsed.cipher_norm
+    revision = save_revision(parsed, "committed")
+    assert api.post(route(revision, "preview", album=album_id), json={}).status_code == 200
+
+    with Session(engine) as db:
+        db.get(DrawingAlbum, 1).code = "КЖ-41"
+        db.commit()
+    assert api.post(route(revision, "preview", album=album_id), json={}).status_code == 409
 
 
 def test_duplicate_album_cipher_requires_one_target(env, parsed):
