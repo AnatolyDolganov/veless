@@ -1,3 +1,4 @@
+import { ActionSteps } from '../components/mobileWorkflow';
 /* Карточка факта (п. 5.6): всё, что ввёл прораб, + признаки заморозки и доступа. */
 import React, { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
@@ -40,6 +41,7 @@ export default function FactDetail() {
             {f.can_edit && <Btn kind="danger" onClick={remove}>Удалить</Btn>}
           </>
         )} />
+      <ActionSteps splitGrids>
 
       {f.frozen && (
         <Notice kind="warn" title="День заморожен">
@@ -53,7 +55,7 @@ export default function FactDetail() {
         </Notice>
       )}
 
-      <div className="grid cols-4" style={{ marginBottom: 12 }}>
+      <div className="grid cols-4 workflow-metrics" data-workflow-group style={{ marginBottom: 12 }}>
         <Kpi label="Объём" value={`${nf(f.volume, 2)} ${f.unit || ''}`} sub={f.planned_volume ? `план ${nf(f.planned_volume, 2)}` : 'план не задан'} />
         <Kpi label="% выполнения" value={`${nf(f.percent, 0)} %`} kind={f.percent >= 100 ? 'ok' : 'warn'} />
         <Kpi label="Статус" value={f.status} sub={f.is_hidden ? 'скрытые работы' : 'обычные работы'} />
@@ -68,7 +70,6 @@ export default function FactDetail() {
           <span className="chip">Альбом: {f.album || '—'}</span>
           <span className="chip">Зона: {f.zone || '—'}</span>
           <span className="chip">Проект: {f.project || '—'}</span>
-          <span className="chip">Погода: {f.weather || '—'} {f.temperature !== null && f.temperature !== undefined ? `· ${f.temperature} °C` : ''}</span>
           <span className="chip">Источник: {f.source === 'auto' ? 'авто' : 'ручной ввод'}</span>
           <span className="chip">Создан: {dt(f.created_at)}</span>
           {f.client_uid && <span className="chip detailed">client_uid: {f.client_uid}</span>}
@@ -137,6 +138,7 @@ export default function FactDetail() {
         </Notice>
       </Card>
 
+      </ActionSteps>
       {edit && refs && (
         <FactForm open fact={f} refs={refs} onClose={() => setEdit(false)} onSaved={reload} />
       )}

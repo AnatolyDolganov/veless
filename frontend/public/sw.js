@@ -46,6 +46,9 @@ self.addEventListener('fetch', (event) => {
   if (/^\/api\/(?:v1\/)?(?:access\/|admin\/|pages\/)/.test(url.pathname)) return;
   if (url.pathname.startsWith('/api/') && url.searchParams.has('token')) return;
 
+  // The weather widget manages its own last known value.
+  if (/^\/api\/(?:v1\/)?weather$/.test(url.pathname)) return;
+
   if (url.pathname.startsWith('/api/')) {
     // A daily headcount for another date must never be shown as the selected date.
     const exactQuery = /^\/api\/(?:v1\/)?headcount\/daily-dashboard$/.test(url.pathname);

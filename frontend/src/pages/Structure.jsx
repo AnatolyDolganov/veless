@@ -7,6 +7,7 @@ import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { del, get, nf, patch, post, put, errText, dmy } from '../api';
 import { useApp, useLoad, useToast } from '../store';
+import { ActionSteps, RecordPages, useMobileWorkflow } from '../components/mobileWorkflow';
 import {
   Area, Badge, Btn, Card, Check, DateInput, Field, Input, Kpi, Loading, Modal, Notice, Num,
   PageHeader, Select, Table,
@@ -126,6 +127,7 @@ function collect(nodes, acc) {
 
 export default function Structure() {
   const app = useApp();
+  const mobile = useMobileWorkflow();
   const { toast } = useToast();
   const [expanded, setExpanded] = useState({});
   const [zoneForm, setZoneForm] = useState(null);     // null | {zone?, parent_id?}
@@ -162,7 +164,7 @@ export default function Structure() {
   const isOpen = (n) => expanded[nodeKey(n)] !== false;
 
   /* --- рендер узла дерева ------------------------------------------------ */
-  const renderNode = (n) => {
+  const renderNode = (n, nested = true) => {
     const kids = n.children || [];
     const hasKids = kids.length > 0;
     const open = isOpen(n);
@@ -241,12 +243,21 @@ export default function Structure() {
           )}
         </div>);
     }
-    if (hasKids && open) {
-      row.push(<ul key={nodeKey(n) + '-kids'}>{kids.map(renderNode)}</ul>);
+    if (nested && hasKids && open) {
+      row.push(<ul key={nodeKey(n) + '-kids'}>{kids.map((child) => renderNode(child))}</ul>);
     }
     return <li key={nodeKey(n)}>{row}</li>;
   };
 
+  const visibleNodes = (nodes, parents = []) => nodes.flatMap((node) => [
+    { node, parents },
+    ...(isOpen(node) ? visibleNodes(node.children || [], [...parents, node.name || node.code]) : []),
+  ]);
+
+  const mobileNodes = mobile ? [
+    ...visibleNodes(data.tree || []),
+    ...visibleNodes(data.unattached || [], ['Без привязки к зоне']),
+  ] : [];
   return (
     <div>
       <PageHeader title="Древо объекта"
@@ -258,6 +269,7 @@ export default function Structure() {
           </>
         )} />
 
+      <ActionSteps>
       {site && (
         <Card title="Площадка" flat
           right={app.can.admin && (
@@ -280,16 +292,25 @@ export default function Structure() {
 
       <Card title="Древо объекта"
         subtitle="Объект → блоки/зоны → секции → альбомы РД. Альбом — конечный листик ветки: клик открывает ведомость объёмов работ.">
-        {data.tree && data.tree.length
-          ? <ul className="object-tree">{data.tree.map(renderNode)}</ul>
+        {mobile ? (mobileNodes.length ? <RecordPages label="Древо объекта"
+          items={mobileNodes}
+          itemKey={({ node }) => nodeKey(node)} render={({ node, parents }) => (
+            <>
+              {parents.length > 0 && <div className="small muted">{parents.join(' → ')}</div>}
+              <ul className="object-tree">{renderNode(node, false)}</ul>
+            </>
+          )} /> : <Notice kind="warn">Древо пусто.</Notice>) : data.tree && data.tree.length
+          ? <ul className="object-tree">{data.tree.map((node) => renderNode(node))}</ul>
           : <Notice kind="warn">Древо пусто. Добавьте корневую зону.</Notice>}
-        {data.unattached && data.unattached.length > 0 && (
+        {!mobile && data.unattached && data.unattached.length > 0 && (
           <div style={{ marginTop: 10 }}>
             <div className="tiny muted" style={{ marginBottom: 4 }}>Без привязки к зоне:</div>
-            <ul className="object-tree">{data.unattached.map(renderNode)}</ul>
+            <ul className="object-tree">{data.unattached.map((node) => renderNode(node))}</ul>
           </div>
         )}
       </Card>
+
+      </ActionSteps>
 
       {zoneForm && (
         <ZoneForm open zone={zoneForm.zone} parentId={zoneForm.parent_id} zones={zones}
@@ -342,6 +363,7 @@ export function AlbumPage() {
 
 function AlbumContent({ albumId }) {
   const app = useApp();
+  const mobile = useMobileWorkflow();
   const { toast } = useToast();
   const [d, setD] = useState(null);
   const [loadError, setLoadError] = useState('');
@@ -422,7 +444,7 @@ function AlbumContent({ albumId }) {
     <div className="album-page stack">
       <Link className="album-back" to="/structure">← Древо объекта</Link>
       <PageHeader title={`Альбом ${d.code}`} subtitle={d.name || undefined} />
-      <nav className="album-page-nav" aria-label="Разделы альбома">
+      {!mobile && <nav className="album-page-nav" aria-label="Разделы альбома">
         <a href="#album-progress">Прогресс</a>
         <a href="#album-works">Работы</a>
         <a href="#album-materials">Материалы</a>
@@ -430,7 +452,8 @@ function AlbumContent({ albumId }) {
         {canEdit && d.is_active && <a href="#album-rd" onClick={openImport}>Импорт РД</a>}
         {canEdit && <a href="#album-sketches" onClick={() => setOpenSketches(true)}>Эскизы</a>}
         {canEdit && <a href="#album-comments" onClick={() => setOpenComments(true)}>Комментарии</a>}
-      </nav>
+      </nav>}
+      <ActionSteps>
       <div className="pill-list" style={{ marginBottom: 8 }}>
         {d.kind && <span className="chip">Раздел: {d.kind}</span>}
         {d.section && <span className="chip">Секция: {d.section}</span>}
@@ -568,6 +591,7 @@ function AlbumContent({ albumId }) {
         <summary>Комментарии</summary>
         {openComments && <RdAlbumComments key={albumId} albumId={albumId} />}
       </details>}
+      </ActionSteps>
       {progressOpen && <AlbumProgressSettings albumId={albumId} progress={d.progress}
         onClose={() => setProgressOpen(false)} onSave={(columns) => {
           setD((prev) => ({ ...prev, progress: { ...prev.progress, columns } }));

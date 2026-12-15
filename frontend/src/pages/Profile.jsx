@@ -1,3 +1,4 @@
+import { ActionSteps, RecordPages } from '../components/mobileWorkflow';
 /* Профиль и настройки: данные пользователя, интерфейс (язык/режим/тема),
  * смена пароля, уведомления, PWA (установка, офлайн-очередь), сведения о системе. */
 import React, { useEffect, useState } from 'react';
@@ -83,8 +84,9 @@ export default function Profile() {
     <div>
       <PageHeader title={t('nav.profile')} subtitle={`${u.full_name || ''} · ${u.role_title || ''}`}
         right={<Btn kind="ghost" onClick={app.logout}>{t('nav.logout')}</Btn>} />
+      <ActionSteps splitGrids>
 
-      <div className="grid cols-4" style={{ marginBottom: 12 }}>
+      <div className="grid cols-4 workflow-metrics" data-workflow-group style={{ marginBottom: 12 }}>
         <Kpi label="Роль" value={u.role_title || u.role} sub={u.code ? `шифр: ${u.code}` : 'шифр не задан'} />
         <Kpi label="Организация" value={u.organization || '—'} sub={u.section ? `участок: ${u.section}` : ''} />
         <Kpi label="Язык интерфейса" value={(LANGS.find((l) => l.code === lang) || {}).title || lang} sub="6 языков: ru, sr, kk, uz, tg, ky" />
@@ -162,7 +164,7 @@ export default function Profile() {
           </div>
           {!!queue.length && (
             <div style={{ marginTop: 10 }}>
-              {queue.map((q) => (
+              <RecordPages items={queue} render={(q) => (
                 <div className="queue-item" key={q.id}>
                   <div style={{ flex: 1 }}>
                     <div className="small">{q.title}</div>
@@ -171,7 +173,7 @@ export default function Profile() {
                   </div>
                   <Btn sm kind="ghost" onClick={async () => { await removeItem(q.id); setQueue(await listQueue()); app.refreshQueue(); }}>✕</Btn>
                 </div>
-              ))}
+              )} />
             </div>
           )}
         </Card>
@@ -253,6 +255,7 @@ export default function Profile() {
           схема — <a href="/api/openapi.json" target="_blank" rel="noreferrer">/api/openapi.json</a>.
         </Notice>
       </Card>
+      </ActionSteps>
     </div>
   );
 }

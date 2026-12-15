@@ -17,6 +17,7 @@
 """
 from __future__ import annotations
 
+from dataclasses import asdict
 from datetime import date as _date
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -26,7 +27,7 @@ from pydantic import BaseModel, Field
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse, Response
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import String, cast, delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from ..catalog_translations import published as published_catalog_translations
@@ -162,6 +163,7 @@ def report_dict(db: Session, r: ShiftReport, *, full: bool = True) -> dict:
     d["contract"] = r.contract.number if r.contract else None
     d["contract_id"] = r.contract_id
     d["wind"] = r.wind
+    d["met_weather"] = r.met_weather
     d["work_place"] = work_place(r.section, r.album) or None
     d["site_id"] = r.site_id
     d["zone_id"] = r.zone_id
@@ -368,7 +370,7 @@ def get_or_create_report(db: Session, user: User, day: _date, shift: str) -> Shi
 # --------------------------------------------------------------------------- #
 @router.get("/daily-report")
 def daily_report(db: DbDep, user=Depends(current_user), on_date: str | None = None,
-                 shift: str = "day"):
+                 shift: str = "day", auto_weather: bool = True):
     day = parse_date(on_date) or datetime.now(ZoneInfo(settings.rollcall_timezone)).date()
     if not is_foreman(user):
         return {"office_view": True, "date": day.isoformat(),
@@ -380,7 +382,7 @@ def daily_report(db: DbDep, user=Depends(current_user), on_date: str | None = No
     # автозаполнение погоды из открытого источника (Open-Meteo):
     # место выполнения работ — Аэропорт Горно-Алтайск, с. Майма.
     # Только для черновиков и только если поле пустое — ручной ввод приоритетнее.
-    if settings.weather_auto and report.status == "draft" and not report.weather:
+    if auto_weather and settings.weather_auto and report.status == "draft" and not report.weather:
         try:
             from ..services.weather import fetch_weather
             # температура и ветер — по времени смены (день/ночь) и дате смены
@@ -726,6 +728,64 @@ def remove_rollcall(rid: int, rcid: int, request: Request, db: DbDep, user=Depen
     write_audit(db, action="rollcall_remove", user=user, request=request, entity="shift_report",
                 entity_id=rid, detail={"rollcall": rcid})
     return report_dict(db, r)
+
+
+def _weather_in_shift(report: ShiftReport, observed: datetime) -> bool:
+    # Shift date is the starting date; a night shift ends the following morning.
+    local = observed.astimezone(ZoneInfo(settings.rollcall_timezone))
+    day = report.report_date
+    if report.shift == "night":
+        return (local.date() == day and local.hour >= 20) or (
+            local.date() == day + timedelta(days=1) and local.hour < 8)
+    return local.date() == day and 8 <= local.hour < 20
+
+
+@router.post("/reports/{rid}/met-weather")
+def save_met_weather(rid: int, request: Request, db: DbDep, user=Depends(current_user)):
+    """Capture a single observation in an unsigned, editable shift report."""
+    from ..services.current_weather import WeatherUnavailable, current_weather
+
+    report = get_report_or_404(db, rid)
+    ensure_report_access(db, user, report, write=True)
+    if report.status not in ("draft", "returned") or report.signature:
+        raise HTTPException(409, "Подписанный или отправленный отчёт нельзя изменить")
+    if report.met_weather:
+        return {"met_weather": report.met_weather}
+    try:
+        weather = current_weather.get()
+    except WeatherUnavailable as exc:
+        raise HTTPException(502, "Нет доступных данных MET Norway") from exc
+    if not _weather_in_shift(report, weather.updated_at):
+        raise HTTPException(409, "Время данных MET Norway не относится к выбранной смене")
+    snapshot = asdict(weather)
+    snapshot["updated_at"] = weather.updated_at.isoformat()
+    # JSON NULL may be stored as either SQL NULL or the JSON literal null.
+    def json_empty(column):
+        return or_(column.is_(None), cast(column, String) == "null")
+
+    # The conditional write also protects SQLite, where SELECT FOR UPDATE is ignored.
+    saved = db.execute(update(ShiftReport).where(
+        ShiftReport.id == rid,
+        ShiftReport.status.in_(("draft", "returned")),
+        ShiftReport.report_date == report.report_date,
+        ShiftReport.shift == report.shift,
+        json_empty(ShiftReport.signature),
+        json_empty(ShiftReport.met_weather),
+    ).values(met_weather=snapshot).execution_options(synchronize_session=False))
+    if saved.rowcount:
+        write_audit(db, action="report_met_weather_capture", user=user, request=request,
+                    entity="shift_report", entity_id=rid,
+                    detail={"updated_at": snapshot["updated_at"], "stale": snapshot["stale"]}, commit=False)
+        db.commit()
+        return {"met_weather": snapshot}
+    db.expire_all()
+    report = get_report_or_404(db, rid)
+    ensure_report_access(db, user, report, write=True)
+    if report.status not in ("draft", "returned") or report.signature:
+        raise HTTPException(409, "Подписанный или отправленный отчёт нельзя изменить")
+    if report.met_weather:
+        return {"met_weather": report.met_weather}
+    raise HTTPException(409, "Параметры смены изменились, повторите попытку")
 
 
 @router.patch("/reports/{rid}")

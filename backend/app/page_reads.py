@@ -54,7 +54,7 @@ def has_page_read(rules, request, path):
 FOREMAN_REPORT_EDITS = {
     "POST": ("/reports/rollcall", "/reports/{rid}/rollcall", "/reports/{rid}/rollcall/copy-yesterday",
              "/reports/{rid}/rollcall/confirm", "/reports/{rid}/work-items", "/reports/{rid}/machinery",
-             "/reports/{rid}/materials", "/reports/{rid}/sign", "/reports/{rid}/submit"),
+             "/reports/{rid}/materials", "/reports/{rid}/met-weather", "/reports/{rid}/sign", "/reports/{rid}/submit"),
     "PATCH": ("/reports/{rid}", "/reports/{rid}/rollcall/{rcid}", "/reports/{rid}/work-items/{iid}",
               "/reports/{rid}/machinery/{mid}", "/reports/{rid}/timesheet"),
     "DELETE": ("/reports/{rid}/rollcall/{rcid}", "/reports/{rid}/work-items/{iid}",

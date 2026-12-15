@@ -1,3 +1,4 @@
+import { ActionSteps } from '../components/mobileWorkflow';
 /* Журнал фактов выполнения (п. 5.5): фильтры, итоги, карточка факта, выгрузка. */
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -67,9 +68,10 @@ export default function FactsJournal() {
           </>
         )} />
 
+      <ActionSteps>
       {error && <Notice kind="err">{errText(error)}</Notice>}
 
-      <div className="grid cols-4" style={{ marginBottom: 12 }}>
+      <div className="grid cols-4 workflow-metrics" data-workflow-group style={{ marginBottom: 12 }}>
         <Kpi label="Фактов" value={data ? data.total : '—'} sub={`на странице: ${items.length}`} />
         <Kpi label="Скрытые работы" value={totals.hidden || 0} kind={(totals.hidden || 0) ? 'info' : undefined} />
         <Kpi label="С отклонением" value={totals.deviations || 0} kind={(totals.deviations || 0) ? 'warn' : 'ok'}
@@ -81,6 +83,7 @@ export default function FactsJournal() {
 
       <Card title="Фильтры" flat>
         <div className="filters">
+          <ActionSteps>
           <Field label="Период с"><DateInput value={from} onChange={(e) => { setFrom(e.target.value); setOffset(0); }} /></Field>
           <Field label="по"><DateInput value={to} onChange={(e) => { setTo(e.target.value); setOffset(0); }} /></Field>
           <Field label="Вид работ">
@@ -110,6 +113,7 @@ export default function FactsJournal() {
             <Input value={search} placeholder="Вид работ, место, прораб, описание"
               onChange={(e) => { setSearch(e.target.value); setOffset(0); }} />
           </Field>
+          </ActionSteps>
         </div>
         <div className="row">
           <Check label="Только с отклонением от плана" checked={deviation}
@@ -120,7 +124,7 @@ export default function FactsJournal() {
         </div>
       </Card>
 
-      {loading ? <Loading /> : (
+      <div key="results">{loading ? <Loading /> : (
         <>
           <Table compact rows={items} empty="Фактов по фильтрам нет" columns={[
             { key: 'id', title: '№', render: (r) => r.source === "Excel" ? <Badge>Excel</Badge> : <Link to={`/facts/${r.id}`}>#{r.id}</Link> },
@@ -146,7 +150,9 @@ export default function FactsJournal() {
           <Pager page={page} pages={pages} total={data && data.total}
             onPage={(p) => setOffset((p - 1) * PAGE)} />
         </>
-      )}
+      )}</div>
+
+      </ActionSteps>
 
       {formOpen && refs && (
         <FactForm open onClose={() => setFormOpen(false)} onSaved={reload} refs={refs}
