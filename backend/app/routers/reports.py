@@ -1493,6 +1493,18 @@ def construction_rebar(rid: int, cid: int, db: DbDep, user=Depends(current_user)
         WorkbookCatalogLink.construction_id == cid, ExcelHistoryRow.album_id == album.id,
         ExcelHistoryRow.is_excluded.is_not(True), ExcelHistoryRow.stream == "rebar_plan", RebarPosition.album_id == album.id,
         RebarPosition.is_active.is_(True)).distinct().order_by(RebarPosition.position_no, RebarPosition.id)))
+    # PDF positions carry the verified element mark; workbook links exist only for Excel imports.
+    from ..services.album_pdf_plan import scope_key
+    mark = scope_key(node.designation)
+    matching_nodes = [n for n in db.scalars(select(AlbumConstruction).where(
+        AlbumConstruction.album_id == album.id, AlbumConstruction.is_group.is_(False)))
+        if mark and scope_key(n.designation) == mark]
+    if len(matching_nodes) == 1:
+        positions.extend(p for p in db.scalars(select(RebarPosition).where(
+            RebarPosition.album_id == album.id, RebarPosition.source == "rd_pdf",
+            RebarPosition.is_active.is_(True)).order_by(RebarPosition.position_no, RebarPosition.id))
+            if p.element and scope_key(p.element) == mark)
+    positions = sorted({p.id: p for p in positions}.values(), key=lambda p: (p.position_no or "", p.id))
     scope_ids = [cid, *db.scalars(select(AlbumConstructionMember.group_id).where(
         AlbumConstructionMember.member_id == cid))]
     plans = db.scalars(select(AlbumMaterialItem).where(
