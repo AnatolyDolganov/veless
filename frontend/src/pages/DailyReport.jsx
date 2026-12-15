@@ -1,5 +1,5 @@
 import CurrentWeather, { useCaptureReportWeather } from '../components/CurrentWeather';
-import { ActionSteps, RecordPages, StepNav, useMobileScreen, useMobileWorkflow } from '../components/mobileWorkflow';
+import { RecordPages, useMobileScreen, useMobileWorkflow } from '../components/mobileWorkflow';
 /* Ежедневный отчёт прораба — главный экран этапа 1.
  *
  * Цикл: перекличка → работы за смену → техника → материалы → табель →
@@ -55,9 +55,10 @@ const STAGE_KEYS = {
 };
 
 /* ------------------------------------------------------------------ работа */
-export function WorkItemModal({ open, onClose, onSave, saving = false, item, refs, brigade, reportId, locationTree, reportAlbumId, entries, catalogState, constructions, selectedRebar }) {
+export function WorkItemModal({ open, onClose, onSave, saving = false, item, refs, brigade, reportId, locationTree, reportAlbumId, entries, catalogState, constructions, selectedRebar, mobileScroll = false }) {
   const { t, lang } = useI18n();
   const localize = useCatalogText();
+  const scrollForm = useMobileWorkflow() && mobileScroll;
   const format = (value, digits) => new Intl.NumberFormat(lang, { maximumFractionDigits: digits }).format(value);
   const workName = item?.manual_name || localize('work', item?.work_type_id, item?.work_type);
   const empty = {
@@ -176,8 +177,21 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
     };
   };
 
+  const measures = (
+    <div className="workflow-field-group">
+      <Field label={`${t('fact.volume')}${showRebar && f.rebar_items.length ? ', кг' : wt?.unit ? `, ${localize('unit', wt.unit_id, wt.unit)}` : ''}`}>
+        <Num value={f.volume} min="0" onChange={(e) => set('volume', e.target.value)} />
+      </Field>
+      {/* План, статус и часы задаются сервером или рассчитываются из матрицы. */}
+      <Field>
+        <Check label={t('fact.hidden')} checked={!!f.is_hidden}
+          onChange={(e) => set('is_hidden', e.target.checked)} />
+      </Field>
+    </div>
+  );
+
   return (
-    <Modal steps open={open} onClose={onClose} wide
+    <Modal steps={!mobileScroll} mobileScroll={mobileScroll} open={open} onClose={onClose} wide
       title={item ? t('daily.editWork', { no: item.no, name: workName }) : t('daily.newWork')}
       footer={(
         <>
@@ -201,18 +215,7 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
             onChange={(place, key) => setF((p) => ({ ...p, ...place, inherits_place: !key, construction_id:
               Number(p.inherits_place ? reportAlbumId : p.album_id) === Number(key ? place.album_id : reportAlbumId) ? p.construction_id : "" }))} />
         </Field>
-        <div className="workflow-field-group">
-        <Field label={`${t('fact.volume')}${showRebar && f.rebar_items.length ? ', кг' : wt?.unit ? `, ${localize('unit', wt.unit_id, wt.unit)}` : ''}`}>
-          <Num value={f.volume} min="0" onChange={(e) => set('volume', e.target.value)} />
-        </Field>
-        {/* Поля «Зона», «Плановый объём», «Статус», «Часы на работу (нормо-часы)»
-            из формы убраны: статус — по умолчанию «В работе», зона/план/часы
-            задаются сервером; фактические часы берутся из матрицы «люди × работы». */}
-        <Field label=" ">
-          <Check label={t('fact.hidden')} checked={!!f.is_hidden}
-            onChange={(e) => set('is_hidden', e.target.checked)} />
-        </Field>
-        </div>
+        {!scrollForm && measures}
       </div>
       {scopes.length > 0 && <ConstructionSelect label={t('daily.construction')} rows={scopes} value={f.construction_id}
         onChange={(value) => set('construction_id', value)} allowEmpty={!!item && !item.construction_id} />}
@@ -226,6 +229,7 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
         <Notice>{t('daily.reviewWork')}</Notice>
       </div> : <CatalogSelect entries={entries} albumId={albumId} scopeId={f.construction_id}
         value={f.work_type_id} currentLabel={workName} translationKind="work" onChange={(e) => set('work_type_id', e.target.value)} />}
+      {scrollForm && measures}
       {needDeviation && (
         <Notice kind="warn">
           {t('daily.deviationRequired')}
@@ -292,7 +296,7 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
           {f.construction_id && !scopeRebar.loading && !scopeRebar.error && f.rebar_items.some(
             (r) => r.position_id && !scopeRebar.positions.some((p) => p.id === Number(r.position_id))) &&
             <Notice kind="warn">{t('daily.outsideRebar')}</Notice>}
-          <RecordPages items={f.rebar_items} itemKey={(r) => r.position_id} label={t('daily.rebarHeading')} render={(r, i) => (
+          <RecordPages list={mobileScroll} items={f.rebar_items} itemKey={(r) => r.position_id} label={t('daily.rebarHeading')} render={(r, i) => (
             <div className="row tight" key={`${r.position_id}-${i}`}>
               <div style={{ flex: 1, minWidth: 160 }} className="small">
                 {r.title || (r.position_id ? `${t('daily.pos')} #${r.position_id}` : t('daily.weightOnly'))}
@@ -333,7 +337,7 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
       <div className="card flat">
         <h4 style={{ marginBottom: 6 }}>{t('fact.workers')}</h4>
         {!brigade.length && <div className="muted small">{t('daily.noBrigade')}</div>}
-        <RecordPages items={brigade} label={t('fact.workers')} render={(b) => {
+        <RecordPages list={mobileScroll} items={brigade} label={t('fact.workers')} render={(b) => {
           const w = f.workers.find((x) => Number(x.worker_id) === Number(b.worker_id));
           return (
             <div className="row tight" key={b.id}>
@@ -365,7 +369,7 @@ function MachineryModal({ open, onClose, onSave, saving, item, refs }) {
     // eslint-disable-next-line
   }, [open, item]);
   return (
-    <Modal steps open={open} onClose={onClose} title={item ? 'Техника: правка' : 'Техника на смене'} narrow
+    <Modal mobileScroll open={open} onClose={onClose} title={item ? 'Техника: правка' : 'Техника на смене'} narrow
       footer={(
         <>
           <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
@@ -455,7 +459,7 @@ function MaterialModal({ open, onClose, onSave, saving, refs, items, entries, re
   const manualName = f.manual_name.trim();
   const canSave = (!scopes.length || !!scope) && (f.mode === 'db' ? !!f.material_id : !!manualName && !!f.unit_id);
   return (
-    <Modal steps open={open} onClose={onClose} title="Материал за смену" narrow
+    <Modal mobileScroll open={open} onClose={onClose} title="Материал за смену" narrow
       footer={(
         <>
           <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
@@ -567,10 +571,10 @@ export default function DailyReport({ shopWorkflow = false }) {
     ? requested : 'rollcall';
   const [localTab, setLocalTab] = useState(initialTab);
   const tab = shopWorkflow ? (normalizePagePath(pathname) === '/shop/my-day' ? 'works' : initialTab) : localTab;
-  const [localStep, setLocalStep] = useState(() => requested || normalizePagePath(pathname) === '/shop/my-day' ? null : 'place');
+  const [localStep, setLocalStep] = useState(() => (tab === 'works' || requested === initialTab) ? null : 'place');
   const mobileStep = mobile && localStep ? localStep : tab;
   useEffect(() => {
-    if (!requested || !TABS.includes(requested)) return;
+    if (!requested || requested !== initialTab) return;
     setLocalStep(null);
     if (!shopWorkflow) setLocalTab(initialTab);
   }, [requested, initialTab, shopWorkflow]);
@@ -837,11 +841,12 @@ export default function DailyReport({ shopWorkflow = false }) {
           const done = !!st[s];
           const isNext = next.includes(s);
           return (
-            <span key={s} className={cx('chip')} style={{
-              borderColor: done ? 'rgba(31,122,77,.5)' : (isNext ? 'rgba(184,134,11,.6)' : undefined),
-              background: done ? 'rgba(31,122,77,.10)' : (isNext ? 'rgba(184,134,11,.10)' : undefined),
-              fontWeight: isNext ? 650 : 400,
-            }}>
+            <span key={s} className="chip"
+              style={{
+                borderColor: done ? 'rgba(31,122,77,.5)' : (isNext ? 'rgba(184,134,11,.6)' : undefined),
+                background: done ? 'rgba(31,122,77,.10)' : (isNext ? 'rgba(184,134,11,.10)' : undefined),
+                fontWeight: isNext ? 650 : 400,
+              }}>
               {done ? '✓' : isNext ? '→' : '·'} {t(STAGE_KEYS[s] || s)}
             </span>
           );
@@ -885,23 +890,19 @@ export default function DailyReport({ shopWorkflow = false }) {
     </div>
   );
   const steps = [
-    ['place', t('fact.place')], ['shift', t('shift.period')], ['status', t('report.next')],
-    ['rollcall', t('report.rollcall')], ['attendance', t('rollcall.attendance')],
-    ['front', t('rollcall.front')], ['works', worksTitle],
+    ['place', t('shift.period')], ['rollcall', t('report.rollcall')], ['works', worksTitle],
     ...(shopWorkflow ? [['shop-records', t('workflow.shopRecords')], ['work-list', t('report.works')]] : []),
     ['machinery', t('report.machinery')],
     ...(!isReinforcement ? [['materials', t('report.materials')]] : []),
     ['timesheet', t('report.timesheet')], ['sign', t('report.sign')], ['exports', t('workflow.exports')],
   ];
-  const mobileIndex = steps.findIndex(([id]) => id === mobileStep);
-  const changeStep = (index) => {
-    const id = steps[index]?.[0];
-    if (!id) return;
+  const changeStep = (id) => {
     if (!TABS.includes(id)) setLocalStep(id);
     else {
       setLocalStep(null);
       setTab(id);
     }
+    window.scrollTo({ top: 0 });
   };
   return (
     <CatalogTranslations value={pack}><div className={mobile ? 'workflow-report' : undefined}>
@@ -910,17 +911,19 @@ export default function DailyReport({ shopWorkflow = false }) {
           <b>{t('nav.daily')}</b>
           <span className="small muted">{data.report_date} · {t(`shift.${shift}`)}</span>
         </header>
-        <label className="workflow-jump">
-          <span className="tiny muted">{mobileIndex + 1} / {steps.length}</span>
-          <Select aria-label={t('report.next')} value={mobileStep} disabled={busy}
+        <div className="daily-section-select">
+          <Select aria-label={t('nav.daily')} value={mobileStep} disabled={busy}
             options={steps.map(([id, title]) => ({ id, title }))}
-            onChange={(e) => changeStep(steps.findIndex(([id]) => id === e.target.value))} />
-        </label>
-        {mobileStep === 'place' && <Card title={t('fact.place')}>{location}<CurrentWeather /></Card>}
-        {mobileStep === 'shift' && <div className="btn-row">{period}</div>}
-        {mobileStep === 'status' && <>
-          {reportStatus}
-          {progress}
+            onChange={(e) => changeStep(e.target.value)} />
+        </div>
+        {reportStatus}
+        {mobileStep === 'place' && <>
+          <Card title={t('fact.place')}>
+            <div className="btn-row daily-period">{period}</div>
+            {location}
+            {savedWeather}
+            <CurrentWeather />
+          </Card>
         </>}
       </> : <>
       <PageHeader
@@ -933,7 +936,7 @@ export default function DailyReport({ shopWorkflow = false }) {
         )}
       />
         {reportStatus}
-      {progress}
+      {!mobileScreen && progress}
 
       {!mobileScreen && !frozen && (
         <div style={{ marginTop: 12 }}>
@@ -963,18 +966,16 @@ export default function DailyReport({ shopWorkflow = false }) {
       </div>
 
       </>}
-      {['rollcall', 'attendance', 'front'].includes(mobileStep) && (
+      {mobileStep === 'rollcall' && (
         <Card title={t('report.rollcall')}
           subtitle={t('rollcall.summary', { at: rollcallTime(data.rollcall_at), present: data.totals.brigade_present, total: data.totals.brigade_total })}
           right={!mobile && canEdit && (
             <>
               {crewActions}{confirmButton}
-
             </>
           )}>
-          {(!mobile || mobileStep === 'rollcall') && <>
           {mobile && canEdit && <div className="btn-row">{crewActions}</div>}
-          <div key="summary">
+          <div className={mobile ? "daily-rollcall-summary" : undefined}>
           {canEdit && <p className="muted small">{t('rollcall.copyHint')}</p>}
           {canEdit && data.rollcall_at && <p className="muted small">{t('rollcall.correctionHint')}</p>}
           <p>{t('rollcall.counts', { total: data.totals.brigade_total, present: data.totals.brigade_present, absent: data.totals.brigade_total - data.totals.brigade_present })}</p>
@@ -986,17 +987,19 @@ export default function DailyReport({ shopWorkflow = false }) {
               return `${i < 0 ? reason : t(`rollcall.reason${i}`)}: ${count}`;
             }).join(' · ')}
           </p>}
-          <p>{t('rollcall.deadline', { time: data.rollcall_deadline, zone: data.rollcall_timezone })} {data.rollcall_late ? t('rollcall.late') : ''}</p>
+          <p className={mobile ? 'small muted' : undefined}>{t('rollcall.deadline', { time: data.rollcall_deadline, zone: data.rollcall_timezone })} {data.rollcall_late ? t('rollcall.late') : ''}</p>
           {data.rollcall_updated_at && <p className="small muted">{t('rollcall.updated', { at: rollcallTime(data.rollcall_updated_at) })}</p>}
           </div>
-          </>}
           {!mobile && frontField}
-          {(!mobile || mobileStep === 'attendance') && (
-          <Table compact columns={[
-            { key: 'full_name', title: t('rollcall.worker') },
-            { key: 'speciality', title: t('rollcall.speciality') },
+          <Table compact mobileList columns={[
+            { key: 'full_name', mobileFull: true, mobileClass: 'daily-record-name', title: mobile ? '' : t('rollcall.worker'),
+              render: mobile ? (r) => <>
+                <strong>{r.full_name}</strong>
+                {r.speciality && <div className="small muted">{r.speciality}</div>}
+              </> : undefined },
+            !mobile && { key: 'speciality', title: t('rollcall.speciality') },
             { key: 'organization', title: t('rollcall.organization'), cls: 'detailed' },
-            { key: 'work_place_path', title: t('fact.place'), render: (r) => canEdit ? (
+            { key: 'work_place_path', mobileFull: true, title: t('fact.place'), render: (r) => canEdit ? (
               <WorkLocation hierarchical aria-label={t('rollcall.place')} sharedTree={locationTree} currentIds={r.inherits_place ? null : r}
                 value={r.inherits_place ? '' : placeValue(r)} currentPath={r.work_place_path}
                 disabled={busy} style={{ maxWidth: 'min(100%, 30ch)' }}
@@ -1007,10 +1010,10 @@ export default function DailyReport({ shopWorkflow = false }) {
                 })} />
             ) : r.work_place_path || '—' },
             {
-              key: 'present',
-              title: t('rollcall.attendance'),
+              key: 'present', mobileFull: true,
+              title: mobile ? '' : t('rollcall.attendance'),
               render: (r) => (canEdit ? (
-                <div><Check checked={!!r.present} label={r.present ? t('rollcall.present') : t('rollcall.absent')}
+                <div><Check disabled={busy} checked={!!r.present} label={r.present ? t('rollcall.present') : t('rollcall.absent')}
                   onChange={(e) => send({
                     method: 'PATCH', path: `/api/reports/${rid}/rollcall/${r.id}`,
                     body: { present: e.target.checked, absence_reason: e.target.checked ? null : 'неизвестно' },
@@ -1030,16 +1033,15 @@ export default function DailyReport({ shopWorkflow = false }) {
              * его в расчётах — табель, своды, выгрузки. Часы правятся на
              * вкладке «Табель», привязка людей к работам — в карточке работы. */
             canEdit && {
-              key: 'del', title: '', render: (r) => (
-                <Btn sm kind="ghost" onClick={() => send({
+              key: 'del', title: '', mobileFull: false, mobileClass: "daily-record-remove", render: (r) => (
+                <Btn sm kind="ghost" disabled={busy} aria-label={t('rollcall.remove', { name: r.full_name })} onClick={() => send({
                   method: 'DELETE', path: `/api/reports/${rid}/rollcall/${r.id}`,
                   title: t('rollcall.remove', { name: r.full_name }), okText: t('rollcall.removed'),
                 })}>✕</Btn>
               ),
             },
           ].filter(Boolean)} rows={data.rollcall} empty={t('rollcall.empty')} />
-          )}
-          {mobile && mobileStep === 'front' && <>{frontField}{confirmButton}</>}
+          {mobile && <div className="daily-rollcall-confirm">{frontField}{confirmButton}</div>}
         </Card>
       )}
 
@@ -1051,9 +1053,9 @@ export default function DailyReport({ shopWorkflow = false }) {
         <Card title={t('report.works')}
           subtitle={!mobile ? t('daily.worksHint') : undefined}
           right={canEdit && <Btn kind="primary" icon="+" onClick={() => setWorkModal({})}>{t('daily.addWork')}</Btn>}>
-          <Table compact columns={[
+          <Table compact mobileList columns={[
             { key: 'no', title: '№', num: true },
-            { key: 'work_type', title: t('fact.worktype'), render: (r) => (
+            { key: 'work_type', mobileFull: true, title: t('fact.worktype'), render: (r) => (
               <>
                 {r.manual_name || localize('work', r.work_type_id, r.work_type)} <CatalogReviewBadge item={r} />
                 {r.construction && <div className="tiny muted">{constructionLabel(r.construction, t('daily.group'))}</div>}
@@ -1099,7 +1101,7 @@ export default function DailyReport({ shopWorkflow = false }) {
         <Card title={t('report.machinery')}
           subtitle="Машино-часы и простой с причиной"
           right={canEdit && <Btn kind="primary" icon="+" onClick={() => setMachModal({})}>Добавить технику</Btn>}>
-          <Table compact columns={[
+          <Table compact mobileList columns={[
             { key: 'plate_number', title: 'Гос. номер' },
             { key: 'model', title: 'Марка' },
             { key: 'type', title: 'Тип' },
@@ -1125,9 +1127,8 @@ export default function DailyReport({ shopWorkflow = false }) {
         <Card title={t('report.materials')}
           subtitle="Расход за смену (включая арматурные позиции в кг)"
           right={canEdit && <Btn kind="primary" icon="+" onClick={() => setMatModal(true)}>Добавить материал</Btn>}>
-          <ActionSteps>
-          <Table compact columns={[
-            { key: 'material', title: 'Материал', render: (r) => (
+          <Table compact mobileList columns={[
+            { key: 'material', mobileFull: true, title: 'Материал', render: (r) => (
               <>
                 {r.material}
                 <CatalogReviewBadge item={r} />
@@ -1151,7 +1152,7 @@ export default function DailyReport({ shopWorkflow = false }) {
           ].filter(Boolean)} rows={data.material_items} empty="Материалы не указаны" />
           {data.work_items.some((item) => item.rebar_items.length) && <>
             <h4>Арматура и детали, учтённые в работах</h4>
-            <Table compact rows={data.work_items.flatMap((work) => work.rebar_items.map((row) => ({
+            <Table compact mobileList rows={data.work_items.flatMap((work) => work.rebar_items.map((row) => ({
               ...row, id: `${work.id}:${row.id}`, work,
             })))} columns={[
               { key: 'position', title: 'Позиция', render: (r) => rebarPositionLabel(r) || r.label },
@@ -1171,7 +1172,6 @@ export default function DailyReport({ shopWorkflow = false }) {
               </div>
             </div>
           )}
-          </ActionSteps>
         </Card>
       )}
 
@@ -1191,11 +1191,10 @@ export default function DailyReport({ shopWorkflow = false }) {
               if (saved) setHoursDraft({});
             }}>{t('common.save')}</Btn>
           )}>
-          <ActionSteps>
-          <Table compact columns={[
-            { key: 'full_name', title: 'Сотрудник' },
+          <Table compact mobileList columns={[
+            { key: 'full_name', mobileFull: true, title: 'Сотрудник' },
             { key: 'speciality', title: 'Специальность' },
-            { key: 'work_place_path', title: 'Место работ' },
+            { key: 'work_place_path', mobileFull: true, title: 'Место работ' },
             { key: 'present', title: 'Явка', render: (r) => (r.present ? <Badge kind="ok">на смене</Badge> : <Badge kind="err">{r.absence_reason || 'не вышел'}</Badge>) },
             { key: 'hours', title: 'Часы', num: true, render: (r) => (canEdit && r.present ? (
               <Num disabled={busy} style={{ width: 80 }} min="0" max="24"
@@ -1215,7 +1214,6 @@ export default function DailyReport({ shopWorkflow = false }) {
               <span style={{ color: 'var(--warn)' }}> — расхождение: привяжите людей к работам</span>
             )}
           </div>
-          </ActionSteps>
         </Card>
       )}
 
@@ -1273,12 +1271,9 @@ export default function DailyReport({ shopWorkflow = false }) {
 
       {mobileStep === 'exports' && <Card title={t('workflow.exports')}>{exports}</Card>}
 
-      {mobile && <StepNav className="workflow-stage-nav" index={mobileIndex} length={steps.length}
-        label={t('nav.daily')} disabled={busy} onStep={changeStep} />}
-
       {/* модалки */}
       {refs && workModal && (
-        <WorkItemModal open saving={busy} onClose={() => setWorkModal(null)} refs={refs} locationTree={locationTree}
+        <WorkItemModal open mobileScroll saving={busy} onClose={() => setWorkModal(null)} refs={refs} locationTree={locationTree}
           brigade={brigade} item={workModal.item} selectedRebar={workModal.selectedRebar} reportId={data && data.id}
           reportAlbumId={data.album_id}
           entries={forReport?.works || common(refs.workTypes)} catalogState={catalogState} constructions={forReport?.constructions || []}
@@ -1314,7 +1309,7 @@ export default function DailyReport({ shopWorkflow = false }) {
           }} />
       )}
 
-      <Modal steps open={signModal} onClose={() => setSignModal(false)} narrow title={t('report.signature')}
+      <Modal mobileScroll open={signModal} onClose={() => setSignModal(false)} narrow title={t('report.signature')}
         footer={(
           <>
             <Btn kind="ghost" onClick={() => setSignModal(false)}>Отмена</Btn>
@@ -1336,7 +1331,7 @@ export default function DailyReport({ shopWorkflow = false }) {
         <Field label="Примечание к подписи"><Area value={signNote} onChange={(e) => setSignNote(e.target.value)} /></Field>
       </Modal>
 
-      <Modal steps open={returnOpen} onClose={() => setReturnOpen(false)} narrow title={t('report.return')}
+      <Modal mobileScroll open={returnOpen} onClose={() => setReturnOpen(false)} narrow title={t('report.return')}
         footer={(
           <>
             <Btn kind="ghost" onClick={() => setReturnOpen(false)}>Отмена</Btn>
@@ -1354,26 +1349,34 @@ export default function DailyReport({ shopWorkflow = false }) {
         </Field>
       </Modal>
 
-      <Modal steps open={pickerOpen} onClose={() => setPickerOpen(false)} title={t('rollcall.picker')} closeLabel={t('common.close')} narrow
+      <Modal mobileScroll open={pickerOpen} onClose={() => setPickerOpen(false)} title={t('rollcall.picker')} closeLabel={t('common.close')} narrow
         footer={<Btn kind="ghost" onClick={() => setPickerOpen(false)}>{t('rollcall.done')}</Btn>}>
-        <div key="search">
-        <Field label={t('rollcall.search')}>
+        <Field label={t('rollcall.search')} className="daily-picker-search">
           <Input value={search.q} onChange={(e) => search.setQ(e.target.value)} autoFocus={!mobile}
             placeholder={t('rollcall.example')} />
         </Field>
         {search.loading && <Loading />}
-        {mobile ? <RecordPages items={search.items} label={t('rollcall.search')} render={(w) => {
-          const inBrigade = data.rollcall.some((r) => r.worker_id === w.id);
-          return <div className="stack">
-            <b>{w.full_name}</b>
-            <span className="small muted">{w.speciality || w.position || ''} · {w.organization || ''}</span>
-            <Btn disabled={inBrigade || busy} onClick={() => send({
-              method: 'POST', path: `/api/reports/${rid}/rollcall`,
-              body: { worker_id: w.id, present: true, draft_only: true },
-              title: `${t('report.rollcall')}: ${w.full_name}`, okText: `${w.full_name} · ${t('rollcall.inBrigade')}`,
-            })}>{inBrigade ? t('rollcall.inBrigade') : t('rollcall.addBrigade')}</Btn>
-          </div>;
-        }} /> : (
+        {mobile ? <>
+        {!!search.items.length && <ul className="daily-record-list daily-picker-results">
+          {search.items.map((w) => {
+            const inBrigade = data.rollcall.some((r) => r.worker_id === w.id);
+            return (
+              <li key={w.id} className="daily-picker-result">
+                <div>
+                  <b>{w.full_name}</b>
+                  <div className="small muted">{[w.speciality || w.position, w.organization].filter(Boolean).join(' · ')}</div>
+                </div>
+                <Btn disabled={inBrigade || busy} onClick={() => send({
+                  method: 'POST', path: `/api/reports/${rid}/rollcall`,
+                  body: { worker_id: w.id, present: true, draft_only: true },
+                  title: `${t('report.rollcall')}: ${w.full_name}`, okText: `${w.full_name} · ${t('rollcall.inBrigade')}`,
+                })}>{inBrigade ? t('rollcall.inBrigade') : t('rollcall.addBrigade')}</Btn>
+              </li>
+            );
+          })}
+        </ul>}
+        {search.q.trim().length >= 2 && !search.items.length && !search.loading && <Empty>{t('rollcall.noResults')}</Empty>}
+        </> : (
         <div className="table-wrap" style={{ maxHeight: 340 }}>
           <table className="data compact">
             <tbody>
@@ -1404,8 +1407,6 @@ export default function DailyReport({ shopWorkflow = false }) {
           </table>
         </div>
         )}
-        {mobile && !search.items.length && !search.loading && <Empty>{t('rollcall.noResults')}</Empty>}
-        </div>
       </Modal>
     </div></CatalogTranslations>
   );
