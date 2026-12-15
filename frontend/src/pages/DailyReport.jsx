@@ -1,5 +1,5 @@
 import CurrentWeather, { useCaptureReportWeather } from '../components/CurrentWeather';
-import { RecordPages, useMobileScreen, useMobileWorkflow } from '../components/mobileWorkflow';
+import { RecordPages, StepNav, useMobileScreen, useMobileWorkflow } from '../components/mobileWorkflow';
 /* Ежедневный отчёт прораба — главный экран этапа 1.
  *
  * Цикл: перекличка → работы за смену → техника → материалы → табель →
@@ -552,6 +552,8 @@ export default function DailyReport({ shopWorkflow = false }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [silentSaving, setSilentSaving] = useState(false);
+  const pendingSilentSave = useRef(null);
   const [workModal, setWorkModal] = useState(null);   // null | {item?}
   const [machModal, setMachModal] = useState(null);
   const [matModal, setMatModal] = useState(false);
@@ -621,7 +623,11 @@ export default function DailyReport({ shopWorkflow = false }) {
 
   const locationTree = useWorkLocations(data?.site_id, !data || data.office_view === true);
   const rid = data && data.id;
-  useEffect(() => { setFrontDraft(data?.rollcall_front || ''); }, [rid]);
+  useEffect(() => {
+    setFrontDraft(data?.rollcall_front || '');
+    pendingSilentSave.current = null;
+    setSilentSaving(false);
+  }, [rid]);
   const pack = useCatalogPack(rid);
   const localize = (kind, id, source) => catalogText(pack, kind, id, source);
   const reportCatalog = useLoad(() => get(`/api/reports/${rid}/catalog`), [rid], { skip: !rid });
@@ -669,6 +675,23 @@ export default function DailyReport({ shopWorkflow = false }) {
       return false;
     } finally { setBusy(false); }
   }, [app, load, t, toast]);
+
+  // Keep section navigation available while a field saves on blur, and wait
+  // for that save before leaving the section.
+  const saveSilently = (op) => {
+    setSilentSaving(true);
+    const save = { op, pending: send(op), failed: false };
+    pendingSilentSave.current = save;
+    save.pending.finally(() => {
+      if (pendingSilentSave.current === save) setSilentSaving(false);
+    });
+    return save;
+  };
+  const clearPendingField = (field) => {
+    if (pendingSilentSave.current?.op.body && field in pendingSilentSave.current.op.body) {
+      pendingSilentSave.current = null;
+    }
+  };
 
   const copyYesterday = async () => {
     if (isOffline()) { toast(t('rollcall.copyOnline'), 'warn'); return; }
@@ -761,10 +784,11 @@ export default function DailyReport({ shopWorkflow = false }) {
       style={{ width: 150 }} placeholder={t('weather.saved')}
       onBlur={(e) => {
         const value = weatherSource(e.target.value, lang, data.weather);
-        if (value !== (data.weather || '')) send({
+        if (value !== (data.weather || '')) saveSilently({
           method: 'PATCH', path: `/api/reports/${rid}`, body: { weather: value },
           title: t('fact.weather'), silent: true,
         });
+        else clearPendingField('weather');
       }} />
     <datalist id="report-weather-list">
       {weatherOptions.map((value) => <option key={value} value={weatherDisplay(value, lang)} />)}
@@ -874,10 +898,14 @@ export default function DailyReport({ shopWorkflow = false }) {
     <Field label={t('rollcall.front')}>
         <Area value={frontDraft} disabled={!canEdit || busy} maxLength={4000}
           onChange={(e) => setFrontDraft(e.target.value)}
-          onBlur={(e) => { if (!e.relatedTarget?.dataset?.rollcallConfirm && canEdit && frontDraft !== (data.rollcall_front || '')) send({
-            method: 'PATCH', path: `/api/reports/${rid}`, body: { rollcall_front: frontDraft },
-            title: t('rollcall.front'), silent: true,
-          }); }} />
+          onBlur={(e) => {
+            if (e.relatedTarget?.dataset?.rollcallConfirm || !canEdit) return;
+            if (frontDraft !== (data.rollcall_front || '')) saveSilently({
+              method: 'PATCH', path: `/api/reports/${rid}`, body: { rollcall_front: frontDraft },
+              title: t('rollcall.front'), silent: true,
+            });
+            else clearPendingField('rollcall_front');
+          }} />
       </Field>
   );
   const exports = (
@@ -896,7 +924,17 @@ export default function DailyReport({ shopWorkflow = false }) {
     ...(!isReinforcement ? [['materials', t('report.materials')]] : []),
     ['timesheet', t('report.timesheet')], ['sign', t('report.sign')], ['exports', t('workflow.exports')],
   ];
-  const changeStep = (id) => {
+  const mobileIndex = steps.findIndex(([id]) => id === mobileStep);
+  const changeStep = async (id) => {
+    let save = pendingSilentSave.current;
+    if (save) {
+      if (save.failed) save = saveSilently(save.op);
+      if (!(await save.pending)) {
+        save.failed = true;
+        return;
+      }
+      if (pendingSilentSave.current === save) pendingSilentSave.current = null;
+    }
     if (!TABS.includes(id)) setLocalStep(id);
     else {
       setLocalStep(null);
@@ -911,11 +949,18 @@ export default function DailyReport({ shopWorkflow = false }) {
           <b>{t('nav.daily')}</b>
           <span className="small muted">{data.report_date} · {t(`shift.${shift}`)}</span>
         </header>
-        <div className="daily-section-select">
-          <Select aria-label={t('nav.daily')} value={mobileStep} disabled={busy}
-            options={steps.map(([id, title]) => ({ id, title }))}
-            onChange={(e) => changeStep(e.target.value)} />
-        </div>
+        <nav className="daily-section-select" aria-label={t('workflow.sections')}>
+          <label className="daily-section-label">
+            <span>{t('workflow.sections')}</span>
+            <Select value={mobileStep} disabled={busy && !silentSaving}
+              options={steps.map(([id, title]) => ({ id, title }))}
+              onChange={(e) => changeStep(e.target.value)} />
+          </label>
+          <StepNav className="daily-section-nav" index={mobileIndex} length={steps.length}
+            label={t('workflow.sections')} disabled={busy && !silentSaving}
+            previousTitle={steps[mobileIndex - 1]?.[1]} nextTitle={steps[mobileIndex + 1]?.[1]}
+            onStep={(index) => changeStep(steps[index][0])} />
+        </nav>
         {reportStatus}
         {mobileStep === 'place' && <>
           <Card title={t('fact.place')}>

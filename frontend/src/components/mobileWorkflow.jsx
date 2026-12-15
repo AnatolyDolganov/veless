@@ -33,15 +33,15 @@ const directions = {
   uz: ['Orqaga', 'Oldinga'], tg: ['Ба қафо', 'Ба пеш'], ky: ['Артка', 'Алга'],
 };
 
-export function StepNav({ index, length, onStep, disabled, className = '', label }) {
+export function StepNav({ index, length, onStep, disabled, className = '', label, previousTitle, nextTitle }) {
   const { lang, t } = useI18n();
   const [back, next] = directions[lang] || directions.ru;
   if (length < 2) return null;
   return (
     <nav className={`workflow-nav ${className}`} aria-label={label || t('workflow.steps')}>
-      <button type="button" className="btn" disabled={disabled || index <= 0} onClick={() => onStep(index - 1)}>‹ {back}</button>
+      <button type="button" className="btn" disabled={disabled || index <= 0} onClick={() => onStep(index - 1)}><span>‹ {back}</span>{previousTitle && <small>{previousTitle}</small>}</button>
       <span className="small muted" aria-live="polite">{index + 1} / {length}</span>
-      <button type="button" className="btn primary" disabled={disabled || index >= length - 1} onClick={() => onStep(index + 1)}>{next} ›</button>
+      <button type="button" className="btn primary" disabled={disabled || index >= length - 1} onClick={() => onStep(index + 1)}><span>{next} ›</span>{nextTitle && <small>{nextTitle}</small>}</button>
     </nav>
   );
 }
