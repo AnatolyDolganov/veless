@@ -3,6 +3,8 @@ from collections import Counter, defaultdict
 from decimal import Decimal
 from hashlib import sha256
 import json
+import logging
+import sqlite3
 from typing import Annotated
 from math import isfinite
 import re
@@ -348,6 +350,36 @@ def bind_shop_positions(db, album, positions):
         position.material_type_id = types[key]
         position.total_count = row["total_count"]
         position.is_active = True
+
+
+def backfill_published_shop_positions(db):
+    """Restore positions from the exact published archive without altering the plan."""
+    path = rd.root()
+    if not (path / "rd.sqlite3").is_file():
+        return
+    publications = list(db.scalars(select(AlbumRdPublication).join(
+        DrawingAlbum, DrawingAlbum.id == AlbumRdPublication.album_id
+    ).where(DrawingAlbum.is_active.is_(True))))
+    for publication in publications:
+        if publication.options.get("shop_positions_synced"):
+            continue
+        try:
+            with rd.connection(path) as store:
+                archived = store.execute("""
+                    SELECT r.id FROM rd_revision r JOIN rd_document d ON d.id=r.document_id
+                    WHERE r.file_sha256=? AND d.cipher_norm=? AND r.status='committed'
+                """, (publication.file_sha256, publication.cipher_norm)).fetchone()
+            if archived is None:
+                continue
+            _, source = source_snapshot(archived["id"])
+            positions = shop_positions(source)
+        except (sqlite3.Error, HTTPException, ValueError):
+            logging.getLogger(__name__).warning(
+                "Не удалось восстановить детали РД для альбома %s", publication.album_id, exc_info=True)
+            continue
+        bind_shop_positions(db, db.get(DrawingAlbum, publication.album_id), positions)
+        publication.options = {**publication.options, "shop_positions_synced": True}
+        db.flush()
 
 
 def source_rows(source):
