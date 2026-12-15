@@ -13,8 +13,13 @@ VERTICAL_SAMPLE = SAMPLE.with_name("2026.10.30 АГА02-03226-001-КЖ-40-РД.p
 PLATE_SAMPLE = SAMPLE.with_name("АГА02-03226-001-КЖ-41-РД.pdf")
 
 
-def test_plate_41_sheet3_schedules():
-    doc = parse_document(PLATE_SAMPLE)
+@pytest.fixture(scope="module")
+def plate_doc():
+    return parse_document(PLATE_SAMPLE)
+
+
+def test_plate_41_sheet3_schedules(plate_doc):
+    doc = plate_doc
     rows = {r.pos: r for r in spec(doc, 3, "spec_rebar")}
     assert len(rows) == 15
     assert (rows["П1"].qty, rows["П1"].unit, rows["П1"].mass_total_kg) == (D("33626.42"), "м", D("53062.49"))
@@ -36,6 +41,47 @@ def test_plate_41_sheet3_schedules():
     issues = [i for i in doc.issues if i.sheet_no == 3]
     assert not any(i.code in ("E104", "E114") for i in issues)
     assert {i.pos for i in issues if i.code == "E102"} == {"Л1", "Кр1"}
+
+
+def test_plate_41_sheet6_beam_schedules(plate_doc):
+    left, right = sorted(tables(plate_doc, 6, "spec_rebar"), key=lambda t: t.prov.bbox[0])
+    assert left.title_raw == right.title_raw
+    assert Counter(r.element_mark for r in left.rows) == {
+        "Бм1.3": 4, "Бм1.4": 2, "Бм1.5": 1, "Бм2.3": 9, "Бм2.4": 8,
+        "Бм4.2": 6, "Бм5.1": 4, "Бм6": 8, "Бм7": 5,
+    }
+    assert Counter(r.element_mark for r in right.rows) == {
+        "Бм8.1": 3, "Бм9": 12, "Бм10": 3, "Бм11": 11, "Бм15.1": 5, "Бм12": 8, "Бм13": 9,
+    }
+    first = left.rows[0]
+    assert (first.element_mark, first.pos, first.qty, first.unit, first.mass_unit_kg, first.mass_total_kg) == (
+        "Бм1.3", "2", D("456.5"), "м", D("4.83"), D("2206.62"),
+    )
+    assert [(r.length_mm, r.qty) for r in right.rows if (r.element_mark, r.pos) == ("Бм9", "П21")] == [
+        (4885, 3), (4890, 2),
+    ]
+    assert sum(r.mass_total_kg for r in left.rows) == D("73304.90")
+    assert sum(r.mass_total_kg for r in right.rows) == D("43345.03")
+    assert not any(i.sheet_no == 6 and i.code in ("E104", "E114") for i in plate_doc.issues)
+
+
+def test_plate_41_sheet8_starter_bar_schedule(plate_doc):
+    schedule, = tables(plate_doc, 8, "spec_rebar")
+    assert [r.pos for r in schedule.rows] == ["Г1.1", "Г3", "Г4", "Г2.1", "Г5", "Г6"]
+    assert all(r.diameter_mm == 28 and r.unit == "шт" for r in schedule.rows)
+    assert sum(r.mass_total_kg for r in schedule.rows) == D("4214.92")
+    assert not tables(plate_doc, 8, "spec_concrete")
+    assert not any(i.sheet_no == 8 and i.code == "E114" for i in plate_doc.issues)
+
+
+def test_plate_41_sheet6_vrs_class_bands(plate_doc):
+    schedule, = tables(plate_doc, 6, "vrs")
+    assert len(schedule.vrs) == 105
+    assert {(r.diameter_mm, r.steel_class) for r in schedule.vrs if not r.is_subtotal} == {
+        (10, "А240С"), (12, "А500СЕ"), (16, "А500СЕ"), (28, "А500СЕ"),
+    }
+    assert sum(r.mass_kg for r in schedule.vrs if r.subtotal_label == "Всего") == D("116649.93")
+    assert not any(i.sheet_no == 6 and i.code == "W105" for i in plate_doc.issues)
 
 
 def test_vertical_construction_schedules():
