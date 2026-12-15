@@ -28,6 +28,9 @@ cp "$APP/.env" "/root/veles-env-$(date +%F-%H%M).bak"
 
 echo "==> 2. Pull"
 git pull --ff-only origin "$BRANCH"
+# The initial helper was loaded before pulling; use the installed revision for
+# the unit overrides and post-restart checks below. Keep the selected RD_DIR.
+source "$APP/scripts/rd-deploy.sh"
 CHANGED=$(git diff --name-only "$PREV" HEAD || true)
 printf '%s\n' "$CHANGED" | while read -r f; do
   [ -n "$f" ] && [ -e "$APP/$f" ] && chown veles:veles "$APP/$f" || true
@@ -62,13 +65,9 @@ systemctl restart veles veles-scheduler veles-rd-worker
 
 echo "==> 7. Проверка"
 systemctl is-active veles veles-scheduler veles-rd-worker
-# Check the running processes, not just their unit files. An additional drop-in
-# can override these values; fail deployment rather than report a false success.
-for i in 1 2 3; do
-  rd_verify_process veles "$RD_DIR" /proc
-  rd_verify_process veles-rd-worker "$RD_DIR" /proc
-  [ "$i" = 3 ] || sleep 1
-done
+# Allow processes to finish starting, then require three consecutive checks.
+# A persistent mismatch must still fail deployment.
+rd_wait_for_processes "$RD_DIR" /proc
 echo "API и воркер используют очередь РД: $RD_DIR"
 for i in $(seq 1 40); do
   curl -fsS http://127.0.0.1:8000/api/health >/dev/null 2>&1 && break
