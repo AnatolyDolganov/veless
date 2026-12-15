@@ -14,7 +14,7 @@ export default function ShopProductionDetails({ albums }) {
         <RecordPages items={album.records} render={(r) => (
           <div key={r.id}>
             {[
-              r.construct, r.element, `поз. ${r.position_no || '—'}`,
+              r.element, `поз. ${r.position_no || '—'}`,
               r.diameter ? `Ø${nf(r.diameter, 2)}` : null, r.grade,
               `${nf(r.count, 3)} шт`,
               r.length == null ? null : `${nf(r.length, 3)} м`,

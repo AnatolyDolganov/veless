@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from io import BytesIO
+import re
+from html import unescape
 
 from openpyxl import Workbook, load_workbook
 
@@ -115,9 +117,13 @@ def body(s: Suite) -> None:
             response = owner.get(f"/api/reports/{rid}/{kind}").raise_for_status()
             if kind == "print":
                 cells = response.text
+                rows = [unescape(re.sub(r"<[^>]+>", " ", row))
+                        for row in re.findall(r"<tr\b[^>]*>(.*?)</tr>", cells, flags=re.S)]
             else:
                 sheet = load_workbook(BytesIO(response.content), data_only=True).worksheets[0]
-                cells = [str(c) for row in sheet.iter_rows(values_only=True) for c in row if c is not None]
+                sheet_rows = list(sheet.iter_rows(values_only=True))
+                cells = [str(c) for row in sheet_rows for c in row if c is not None]
+                rows = [" ".join(str(c) for c in row if c is not None) for row in sheet_rows]
             s.check(f"{kind}: общий вес совпадает с суммой групп с точностью до грамма",
                     ("22.275" if missing else "49.38") in cells)
             for album in expected:
@@ -126,6 +132,12 @@ def body(s: Suite) -> None:
                         if isinstance(cells, list) else f"Альбом РД {album['code']}" in cells)
             s.check(f"{kind}: подпозиции под своими группами",
                     "1.1.1" in cells and (("1.2.1" in cells) == (missing is None)))
+            for label, diameter, count in ([('1.1.1', 12, 11)] if missing else
+                                           [('1.1.1', 12, 3), ('1.2.1', 16, 7)]):
+                detail = next((row for row in rows if re.search(rf'(?<!\d){re.escape(label)}(?![\d.])', row)), '')
+                s.check(f"{kind}: {label} содержит реквизиты детали без повторного альбома и конструкции",
+                        all(value in detail for value in ('Б1', 'поз. Д1', f'Ø{diameter}', 'А500С', f'{count}.0 шт'))
+                        and 'альбом рд' not in detail.lower() and 'Балки' not in detail, detail)
             if missing:
                 s.check(f"{kind}: в ночной форме нет чужого альбома",
                         not any(missing["code"] in c for c in cells)
