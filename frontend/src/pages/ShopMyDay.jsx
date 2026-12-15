@@ -8,7 +8,7 @@ import { useApp, useLoad, useToast } from '../store';
 import { uid } from '../offline/queue';
 import {
   Badge, Btn, Card, DateInput, Field, Input, Kpi, Loading, Modal, Notice, Num,
-  PageHeader, Select, Table,
+  PageHeader, Pager, Select, Table,
 } from '../components/ui';
 
 const SHIFTS = [{ id: 'day', title: 'День' }, { id: 'night', title: 'Ночь' }];
@@ -127,6 +127,8 @@ export function ShopDayPanel({ date, setDate, shift = 'day', setShift, onChanged
   );
 }
 
+const POSITION_PAGE_SIZE = 15;
+
 const positionLabel = (p) => [p.position_no, p.element, p.diameter && `Ø${p.diameter}`, p.grade]
   .filter(Boolean).join(' · ') || 'Позиция без обозначения';
 
@@ -138,6 +140,7 @@ function RecordForm({ open, onClose, onSaved, item, date, shift, requirePlace })
   const [q, setQ] = useState('');
   const [selected, setSelected] = useState(item?.position || null);
   const [search, setSearch] = useState({ items: [] });
+  const [page, setPage] = useState(1);
   const [saving, setSaving] = useState(false);
   const catalog = useLoad(() => get('/api/rebar/shop/position-catalog'));
   const albums = catalog.data?.albums || [];
@@ -146,7 +149,7 @@ function RecordForm({ open, onClose, onSaved, item, date, shift, requirePlace })
     .map(([id, title]) => ({ id, title })).sort((a, b) => a.title.localeCompare(b.title, 'ru'));
   const album = albums.find((a) => String(a.id) === albumId);
   const placeMatches = !requirePlace || (!!placeId && String(album?.section_id) === placeId);
-  const hasScope = !!album && placeMatches && !!construct;
+  const hasScope = !!album && placeMatches;
   const [f, setF] = useState({
     record_date: item?.record_date || date,
     count: item?.count || '', length: item?.length ?? '',
@@ -157,6 +160,7 @@ function RecordForm({ open, onClose, onSaved, item, date, shift, requirePlace })
 
   const clearPosition = () => {
     setSelected(null);
+    setPage(1);
     setSearch({ items: [] });
     setF((p) => ({ ...p, length: '', weight_per_meter: '' }));
   };
@@ -166,14 +170,15 @@ function RecordForm({ open, onClose, onSaved, item, date, shift, requirePlace })
     let current = true;
     setSearch({ items: [], loading: true });
     const id = setTimeout(() => {
-      const name = JSON.parse(construct);
+      const name = construct ? JSON.parse(construct) : null;
       get('/api/rebar/shop/positions-search', {
-        album_id: albumId, construct: name, without_construct: name ? undefined : true, q: q.trim(), limit: 15,
-      }).then((d) => { if (current) setSearch({ items: d.items }); })
+        album_id: albumId, construct: name || undefined, without_construct: name === '' || undefined,
+        q: q.trim(), limit: POSITION_PAGE_SIZE, offset: (page - 1) * POSITION_PAGE_SIZE,
+      }).then((d) => { if (current) setSearch({ items: d.items, total: d.total }); })
         .catch((error) => { if (current) setSearch({ items: [], error }); });
     }, q ? 280 : 0);
     return () => { current = false; clearTimeout(id); };
-  }, [hasScope, albumId, construct, q, selected]);
+  }, [hasScope, albumId, construct, q, selected, page]);
 
   const weight = Number(f.count || 0) * Number(f.length || 0) * Number(f.weight_per_meter || 0);
 
@@ -220,8 +225,8 @@ function RecordForm({ open, onClose, onSaved, item, date, shift, requirePlace })
             options={albums.filter((a) => !requirePlace || String(a.section_id) === placeId).map((a) => ({ id: a.id, title: [a.code, a.name].filter(Boolean).join(' · ') }))}
             onChange={(e) => { setAlbumId(e.target.value); setConstruct(''); setQ(''); clearPosition(); }} />
         </Field>
-        <Field label="Конструкция *">
-          <Select value={construct} disabled={!album} placeholder="Выберите конструкцию"
+        <Field label="Конструкция">
+          <Select value={construct} disabled={!album} placeholder="Все конструкции"
             options={(album?.constructs || []).map((name) => ({ id: JSON.stringify(name), title: name || 'Без обозначения' }))}
             onChange={(e) => { setConstruct(e.target.value); setQ(''); clearPosition(); }} />
         </Field>
@@ -229,13 +234,15 @@ function RecordForm({ open, onClose, onSaved, item, date, shift, requirePlace })
       <div key="position">
       <Field label="Позиция свода *">
         <Input value={selected ? positionLabel(selected) : q} disabled={!hasScope}
-          placeholder={hasScope ? 'Введите номер или наименование позиции' : 'Сначала выберите альбом и конструкцию'}
+          placeholder={hasScope ? 'Введите номер или наименование позиции' : 'Сначала выберите альбом'}
           onChange={(e) => { setQ(e.target.value); clearPosition(); }} />
       </Field>
       {hasScope && !selected && (
         search.loading ? <Loading /> : search.error ? <Notice kind="err">{errText(search.error)}</Notice> : (
+          <>
           <Table compact rows={search.items} empty="Позиции не найдены" columns={[
             { key: 'position_no', title: 'Поз.' },
+            ...(!construct ? [{ key: 'construct', title: 'Конструкция' }] : []),
             { key: 'element', title: 'Наименование' },
             { key: 'diameter', title: 'Ø', num: true },
             { key: 'grade', title: 'Класс' },
@@ -249,6 +256,9 @@ function RecordForm({ open, onClose, onSaved, item, date, shift, requirePlace })
               }}>Выбрать</Btn>
             ) },
           ]} />
+          <Pager page={page} pages={Math.ceil((search.total || 0) / POSITION_PAGE_SIZE)}
+            total={search.total} onPage={setPage} />
+          </>
         )
       )}
       </div>
