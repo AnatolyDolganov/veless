@@ -37,6 +37,7 @@ from ..models import (
     WorkFact,
     WorkType,
 )
+from ..rd.normalize import HOMO
 from ..schemas import SHIFT, ShopRecordIn
 from ..security import (
     ADMIN,
@@ -633,13 +634,13 @@ def position_catalog(db: DbDep, user=Depends(current_user)):
 @router.get("/positions-search")
 def positions_search(db: DbDep, user=Depends(current_user), q: str = "", album_code: str | None = None,
                      limit: int = 20, album_id: int | None = None, construct: str | None = None,
-                     without_construct: bool = False):
+                     without_construct: bool = False, offset: int = Query(0, ge=0)):
     """Подбор позиции свода для ручного ввода цеха."""
     if not is_foreman(user):
         ensure_roles(user, OFFICE)
-    s = q.strip().lower()
+    s = q.strip().upper().translate(HOMO)
     scoped = construct is not None or without_construct
-    items = []
+    matches = []
     for p in _shop_positions(db):
         if album_code and p.album_code != album_code:
             continue
@@ -652,9 +653,9 @@ def positions_search(db: DbDep, user=Depends(current_user), q: str = "", album_c
         fields = (p.position_no, p.element, p.grade, p.diameter) if scoped else (
             p.album_code, p.construct, p.element, p.position_no, p.grade,
         )
-        if s and s not in " ".join(str(v or "") for v in fields).lower():
+        if s and s not in " ".join(str(v or "") for v in fields).upper().translate(HOMO):
             continue
-        items.append(position_brief(p))
-        if len(items) >= max(1, min(limit, 200)):
-            break
-    return {"items": items, "count": len(items)}
+        matches.append(p)
+    matches.sort(key=lambda p: p.id)
+    items = [position_brief(p) for p in matches[offset:offset + max(1, min(limit, 200))]]
+    return {"items": items, "count": len(items), "total": len(matches)}

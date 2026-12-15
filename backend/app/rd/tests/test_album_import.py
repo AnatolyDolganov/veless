@@ -1025,6 +1025,39 @@ def test_reimport_keeps_pdf_work_when_material_was_edited(env, parsed):
     assert api.get("/api/work-places/albums/1").json()["progress"]["work_rows"]
 
 
+def test_plate_41_shop_search_includes_beam_details(env):
+    api, engine, _ = env
+    with Session(engine) as db:
+        db.get(DrawingAlbum, 1).code = "КЖ-41"
+        db.commit()
+    doc = parse_document(PLATE_SAMPLE)
+    for sheet in doc.sheets:
+        for table in sheet.tables:
+            for row in table.rows:
+                row.verified = True
+    revision = save_revision(doc, "committed")
+    pending = api.post(route(revision, "preview"), json={}).raise_for_status().json()
+    api.post(route(revision, "apply"), json={"token": pending["token"]}).raise_for_status()
+
+    with Session(engine) as db:
+        rows = list(db.scalars(select(RebarPosition).where(
+            RebarPosition.album_id == 1, RebarPosition.source == "rd_pdf", RebarPosition.is_active.is_(True))))
+        assert len(rows) == 127
+        assert any(r.position_no == "Х21" and r.construct == "Бм1.3" and r.total_count == 260 for r in rows)
+        assert not any(r.position_no in {"Д4", "Д5"} and r.construct == "Бм13" for r in rows)
+
+    def search(**params):
+        return api.get("/api/rebar/shop/positions-search", params={"album_id": 1, **params}).raise_for_status().json()
+
+    assert {r["position_no"] for r in search(q="Х", construct="Арматурные детали")["items"]} == {"Х2.14", "Х2.15"}
+    first, second = search(q="X", limit=15), search(q="Х", limit=15, offset=15)
+    assert first["total"] == second["total"] == 30
+    a, b = ({r["id"] for r in page["items"]} for page in (first, second))
+    assert len(a) == len(b) == 15 and not a & b
+    assert {r.id for r in rows if r.position_no.startswith("Х")} == a | b
+    assert {r["position_no"] for r in search(q="Kp1")["items"]} == {"Кр1/а", "Кр1/б", "Кр1/в"}
+
+
 def test_pdf_shop_catalog_uses_published_piece_specifications(env, parsed):
     api, engine, role = env
     with Session(engine) as db:
