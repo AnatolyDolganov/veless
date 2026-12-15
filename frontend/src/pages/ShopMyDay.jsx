@@ -204,13 +204,15 @@ function RecordForm({ open, onClose, onSaved, item, date, shift, requirePlace })
       )}>
       {catalog.error && <Notice kind="err">{errText(catalog.error)} <Btn sm onClick={catalog.reload}>Повторить</Btn></Notice>}
       {requirePlace && <Field label="Место выполнения работ *">
-        <Select value={placeId} disabled={catalog.loading || !!catalog.error}
+        <Select value={placeId} disabled={catalog.loading || !!catalog.error || !places.length}
           placeholder={catalog.loading ? 'Загрузка мест работ…' : 'Выберите место работ'}
           options={places}
           onChange={(e) => { setPlaceId(e.target.value); setAlbumId(''); setConstruct(''); setQ(''); clearPosition(); }} />
       </Field>}
       {requirePlace && !catalog.loading && !catalog.error && !places.length &&
-        <Notice kind="warn">В доступных позициях свода нет альбомов, привязанных к месту работ.</Notice>}
+        <Notice kind="warn">{albums.length
+          ? 'У альбомов с деталями не указано место работ. Попросите инженера привязать альбом к секции в Древе объекта.'
+          : 'В каталоге цеха нет деталей. Попросите инженера проверить публикацию штучных позиций в альбоме РД.'}</Notice>}
       <div className="grid cols-2" data-workflow-group>
         <Field label="Альбом РД *">
           <Select value={albumId} disabled={catalog.loading || !!catalog.error || (requirePlace && !placeId)}

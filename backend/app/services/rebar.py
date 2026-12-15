@@ -470,8 +470,6 @@ def rebar_view(db, installs=None, *, position_catalog=False):
     for row in rows:
         pid = row.id
         plan = row.planned_weight
-        if position_catalog and row.source == "workbook" and pid not in excel_plan:
-            continue
         if row.album_id in published and not (isinstance(pid, str) and pid.startswith("rd:")):
             if not (position_catalog or manufactured[pid] or totals[pid] or excel_install[pid]):
                 continue

@@ -10,14 +10,14 @@ from fastapi.testclient import TestClient
 from openpyxl import Workbook
 import pymupdf
 import pytest
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, delete, func, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from app.database import Base, get_db
 from app.models import (
     AlbumConstruction, AlbumMaterialItem, AlbumRdPublication, AlbumWorkItem, AuditLog, ConcreteStructure, DrawingAlbum,
-    ExcelHistoryBatch, ExcelHistoryRow, FactMaterial, Material, Section, Site, Unit, WorkbookCatalogLink, WorkFact, WorkType,
+    ExcelHistoryBatch, ExcelHistoryRow, FactMaterial, Material, RebarPosition, Section, Site, Unit, WorkbookCatalogLink, WorkFact, WorkType,
 )
 from app.rd import repository as staging
 from app.rd.pipeline import parse_document
@@ -886,6 +886,14 @@ def test_published_rebar_plan_keeps_excel_execution_and_rejects_excel_plan(env, 
     assert data["rebar_positions"] == 1 and data["rebar_planned"] == 100
     conflict, = data["progress"]["excel_overlaps"]
     assert conflict["amount"] == 999 and conflict["pdf"][0]["quantity"] == 100
+    with Session(engine) as db:
+        plan_row = db.scalar(select(ExcelHistoryRow).where(ExcelHistoryRow.stream == "rebar_plan"))
+        plan_row.is_excluded = True
+        db.commit()
+    catalog = api.get("/api/rebar/shop/position-catalog").raise_for_status().json()["albums"]
+    assert [(row["id"], row["section_id"]) for row in catalog] == [(1, 1)]
+    positions = api.get("/api/rebar/shop/positions-search", params={"album_id": 1}).raise_for_status().json()["items"]
+    assert [row["position_no"] for row in positions] == ["1"]
 
 
 def test_background_export_supports_old_column_labels(env, monkeypatch):
@@ -1037,16 +1045,24 @@ def test_pdf_shop_catalog_uses_published_piece_specifications(env, parsed):
     with Session(engine) as db:
         assert sum(row.planned_weight or 0 for row in rebar_view(db)) == pytest.approx(15.984)
 
-    # Reapplying an older publication fills in the details without adding the mass twice.
+    # An older published PDF has only the plan, no selectable positions.
+    from app.services.rd_album_import import backfill_published_shop_positions
+
     with Session(engine) as db:
         publication = db.get(AlbumRdPublication, 1)
-        publication.options = {k: v for k, v in publication.options.items() if k != "shop_positions_synced"}
+        saved_plan = publication.options["pdf_plan_rows"]
+        publication.options = {"pdf_plan_rows": saved_plan}
+        db.execute(delete(RebarPosition).where(RebarPosition.album_id == 1))
         db.commit()
-    pending = api.post(route(revision, "preview"), json={}).raise_for_status().json()
-    api.post(route(revision, "apply"), json={"token": pending["token"]}).raise_for_status()
-    assert catalog()[0]["id"] == selected["id"]
+    assert catalog() == []
     with Session(engine) as db:
+        backfill_published_shop_positions(db)
+        backfill_published_shop_positions(db)
+        db.commit()
+        assert db.get(AlbumRdPublication, 1).options["pdf_plan_rows"] == saved_plan
         assert sum(row.planned_weight or 0 for row in rebar_view(db)) == pytest.approx(15.984)
+    selected, = catalog()
+    assert (selected["position_no"], selected["total_count"]) == ("Д77", 8)
 
     doc.revision = "01"
     sheet.tables[0].rows = [piece.model_copy(update={"pos": "Д80", "qty": Decimal("9"),
