@@ -233,8 +233,6 @@ def _detail_text(ri) -> str:
 
 def _shop_detail_text(record: dict) -> str:
     parts = [
-        f"альбом РД {record['album_code'] or '—'}",
-        record["construct"] or "",
         record["element"] or "",
         f"поз. {record['position_no'] or '—'}",
         f"Ø{fmt_num(record['diameter'], 2)}" if record["diameter"] else "",
