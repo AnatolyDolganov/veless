@@ -8,6 +8,7 @@ import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-route
 import { AppProvider, useApp, useToast } from './store';
 import { I18nProvider } from './i18n';
 import Layout from './components/Layout';
+import { useMobileWorkflow } from './components/mobileWorkflow';
 import { Btn, Field, Input, Modal, Notice, Toasts } from './components/ui';
 import { post, errText } from './api';
 
@@ -106,10 +107,12 @@ function ForcePassword() {
 
 function Shell() {
   const app = useApp();
+  const mobile = useMobileWorkflow();
   if (app.booting) {
     return <div className="boot"><span className="spinner" /> Загрузка профиля…</div>;
   }
-  const shopWorkflow = app.role === 'reinforcement' && app.can.foreman
+  const shopForeman = app.role === 'reinforcement' || (mobile && String(app.user?.code || '').startsWith('ЦЕХ'));
+  const shopWorkflow = shopForeman && app.can.foreman
     && ['/daily-report', '/shop/my-day'].every((path) => canOpenPage(app.role, app.access?.page_modes, path));
   const preferred = app.user?.landing || (app.can.foreman ? '/daily-report' : '/dashboard');
   const hasPages = !!app.access?.pages?.length;

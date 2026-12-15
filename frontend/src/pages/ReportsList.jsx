@@ -1,3 +1,4 @@
+import { ActionSteps } from '../components/mobileWorkflow';
 /* Реестр отчётов прорабов: офис видит всех, прораб — только свои. */
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -45,9 +46,10 @@ export default function ReportsList() {
         subtitle={data ? `Период ${data.period.from} … ${data.period.to} · найдено ${data.total}` : ''}
         right={<Btn kind="ghost" icon="⟳" onClick={reload}>Обновить</Btn>} />
 
+      <ActionSteps>
       {error && <Notice kind="err">{errText(error)}</Notice>}
 
-      <div className="grid cols-4" style={{ marginBottom: 12 }}>
+      <div className="grid cols-4 workflow-metrics" data-workflow-group style={{ marginBottom: 12 }}>
         <Kpi label="Черновики" value={byStatus.draft || 0} kind={(byStatus.draft || 0) ? 'warn' : undefined} />
         <Kpi label="Отправлены" value={byStatus.submitted || 0} kind="info" sub="ждут проверки офиса" />
         <Kpi label="Проверены" value={byStatus.verified || 0} kind="ok" />
@@ -56,6 +58,7 @@ export default function ReportsList() {
 
       <Card title="Фильтры" flat>
         <div className="filters">
+          <ActionSteps>
           <Field label="Период с"><DateInput value={from} onChange={(e) => setFrom(e.target.value)} /></Field>
           <Field label="по"><DateInput value={to} onChange={(e) => setTo(e.target.value)} /></Field>
           {app.can.office && (
@@ -76,10 +79,11 @@ export default function ReportsList() {
             <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Фамилия или ПС-01" />
           </Field>
           <Btn onClick={reload}>Применить</Btn>
+          </ActionSteps>
         </div>
       </Card>
 
-      {loading ? <Loading /> : (
+      <div key="results">{loading ? <Loading /> : (
         <Table rows={items} empty="Отчётов за период нет"
           columns={[
             { key: 'report_date', title: 'Дата' },
@@ -107,7 +111,8 @@ export default function ReportsList() {
               ),
             },
           ]} />
-      )}
+      )}</div>
+      </ActionSteps>
     </div>
   );
 }

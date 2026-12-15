@@ -1,3 +1,4 @@
+import { ActionSteps, useMobileWorkflow } from '../components/mobileWorkflow';
 /* «Цех: мой день» — ежедневный ввод мастера арматурного цеха.
  * Записи журнала автоматически создают работу «Изготовление арматурных деталей»
  * в ежедневном отчёте; после отправки отчёта день заморожен. */
@@ -16,10 +17,11 @@ export default function ShopMyDay() {
   return <ShopDayPanel date={date} setDate={setDate} />;
 }
 
-export function ShopDayPanel({ date, setDate, shift, onChanged }) {
+export function ShopDayPanel({ date, setDate, shift, onChanged, view }) {
   const { toast } = useToast();
   const [form, setForm] = useState(null);
   const { can, role } = useApp();
+  const mobile = useMobileWorkflow();
   const { data, loading, error, reload } = useLoad(() => get('/api/rebar/shop/my-day', { on_date: date }), [date]);
 
   const afterChange = onChanged || reload;
@@ -36,7 +38,8 @@ export function ShopDayPanel({ date, setDate, shift, onChanged }) {
 
   return (
     <div>
-      <PageHeader title="Цех: мой день" subtitle={`Выпуск арматурных изделий · ${data.date}`}
+      <ActionSteps active={view === 'production' ? 0 : view === 'records' ? 1 : undefined}>
+      {!mobile && <PageHeader title="Цех: мой день" subtitle={`Выпуск арматурных изделий · ${data.date}`}
         right={(
           <>
             {setDate && <DateInput value={date} max={todayIso()} onChange={(e) => setDate(e.target.value)} />}
@@ -48,22 +51,33 @@ export function ShopDayPanel({ date, setDate, shift, onChanged }) {
             {(can.admin || can.foreman) && !data.frozen && <Btn kind="primary" icon="+" onClick={() => setForm({})}>Запись изготовления</Btn>}
             {setDate && <Link className="btn" to="/daily-report">Ежедневный отчёт</Link>}
           </>
-        )} />
+        )} />}
+      <div key="production">
+      {mobile && <div className="btn-row">
+        {setDate && <DateInput value={date} max={todayIso()} onChange={(e) => setDate(e.target.value)} />}
+        {(can.admin || can.foreman) && !data.frozen && <Btn kind="primary" icon="+" onClick={() => setForm({})}>Запись изготовления</Btn>}
+        {setDate && <Link className="btn" to="/daily-report">Ежедневный отчёт</Link>}
+      </div>}
+      {(!mobile || data.frozen) && <Notice kind={data.frozen ? 'err' : 'info'}>{data.banner}</Notice>}
 
-      <Notice kind={data.frozen ? 'err' : 'info'}>{data.banner}</Notice>
-
-      <div className="grid cols-4" style={{ marginBottom: 12 }}>
+      <div className="grid cols-4 workflow-metrics" style={{ marginBottom: 12 }}>
         <Kpi label="Изготовлено за день" value={`${nf(data.totals.weight, 1)} кг`} kind="ok" />
         <Kpi label="Записей" value={data.totals.records} />
         <Kpi label="Авто-факт в отчёте" value={data.auto_fact ? `${nf(data.auto_fact.volume, 1)} кг` : 'не создан'}
-          sub={data.auto_fact ? `#${data.auto_fact.id} · ${data.auto_fact.work_type}` : data.work_type}
+          sub={!mobile ? (data.auto_fact ? `#${data.auto_fact.id} · ${data.auto_fact.work_type}` : data.work_type) : undefined}
           kind={data.auto_fact ? 'ok' : 'warn'} />
         <Kpi label="Отчёт за день" value={data.frozen ? 'отправлен (заморожен)' : 'черновик'}
           kind={data.frozen ? 'err' : 'warn'}
-          sub={data.frozen_report_id ? `#${data.frozen_report_id}` : '—'} />
+          sub={data.frozen_report_id ? `#${data.frozen_report_id}` : undefined} />
       </div>
 
-      <Card title={`Записи журнала за ${data.date}`}
+      {mobile && <div className="btn-row">
+        <Btn onClick={reload}>Обновить</Btn>
+        <Btn onClick={() => download('/api/rebar/shop/progress.xlsx', {}, 'progress-ceh.xlsx')
+          .then((n) => toast(`Сохранено: ${n}`, 'ok')).catch((e) => toast(errText(e), 'err'))}>Прогресс цеха (XLSX)</Btn>
+      </div>}
+      </div>
+      <Card key="records" title={`Записи журнала за ${data.date}`}
         right={(can.admin || can.foreman) && !data.frozen && <Btn sm kind="primary" icon="+" onClick={() => setForm({})}>Добавить</Btn>}>
         <Table compact rows={data.records} empty="Записей за этот день нет" columns={[
           { key: 'work_place_path', title: 'Место работ', render: (r) => r.work_place_path || '—' },
@@ -88,11 +102,13 @@ export function ShopDayPanel({ date, setDate, shift, onChanged }) {
           ) },
         ].filter(Boolean)}
           total={{ album_code: 'Итого', weight: nf(data.totals.weight, 1) }} />
-        <div className="tiny muted" style={{ marginTop: 8 }}>
+        {!mobile && <div className="tiny muted" style={{ marginTop: 8 }}>
           Работу «{data.work_type}» править вручную нельзя: она создаётся из журнала и попадает
           в форму «Отчёт за смену» автоматически. Офис видит журнал во вкладке «Арматура → Цех».
-        </div>
+        </div>}
       </Card>
+
+      </ActionSteps>
 
       {form && (
         <RecordForm open item={form.item} date={date} shift={shift} requirePlace={role === 'reinforcement'} onClose={() => setForm(null)}
@@ -170,7 +186,7 @@ function RecordForm({ open, onClose, onSaved, item, date, shift, requirePlace })
   };
 
   return (
-    <Modal open={open} onClose={onClose} title={item ? 'Правка записи цеха' : 'Изготовление арматурных деталей'}
+    <Modal steps open={open} onClose={onClose} title={item ? 'Правка записи цеха' : 'Изготовление арматурных деталей'}
       footer={(
         <>
           <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
@@ -186,7 +202,7 @@ function RecordForm({ open, onClose, onSaved, item, date, shift, requirePlace })
       </Field>}
       {requirePlace && !catalog.loading && !catalog.error && !places.length &&
         <Notice kind="warn">В доступных позициях свода нет альбомов, привязанных к месту работ.</Notice>}
-      <div className="grid cols-2">
+      <div className="grid cols-2" data-workflow-group>
         <Field label="Альбом РД *">
           <Select value={albumId} disabled={catalog.loading || !!catalog.error || (requirePlace && !placeId)}
             placeholder={catalog.loading ? 'Загрузка альбомов…' : 'Выберите альбом РД'}
@@ -199,6 +215,7 @@ function RecordForm({ open, onClose, onSaved, item, date, shift, requirePlace })
             onChange={(e) => { setConstruct(e.target.value); setQ(''); clearPosition(); }} />
         </Field>
       </div>
+      <div key="position">
       <Field label="Позиция свода *">
         <Input value={selected ? positionLabel(selected) : q} disabled={!hasScope}
           placeholder={hasScope ? 'Введите номер или наименование позиции' : 'Сначала выберите альбом и конструкцию'}
@@ -222,18 +239,23 @@ function RecordForm({ open, onClose, onSaved, item, date, shift, requirePlace })
           ]} />
         )
       )}
+      </div>
       <div className="grid cols-3">
-        <Field label="Дата"><DateInput value={f.record_date} disabled={!!shift} onChange={(e) => set('record_date', e.target.value)} /></Field>
+        <div className="workflow-field-group">
         <Field label="Штук *"><Num value={f.count} min="0" onChange={(e) => set('count', e.target.value)} /></Field>
         <Field label="Длина, м"><Num value={f.length} onChange={(e) => set('length', e.target.value)} /></Field>
         <Field label="кг/м"><Num value={f.weight_per_meter} onChange={(e) => set('weight_per_meter', e.target.value)} /></Field>
         <Field label="Вес (расчёт сервера)"><Input value={`${nf(weight, 1)} кг`} disabled /></Field>
+        </div>
+        <div className="workflow-field-group">
+        <Field label="Дата"><DateInput value={f.record_date} disabled={!!shift} onChange={(e) => set('record_date', e.target.value)} /></Field>
         <Field label="Бригада"><Input value={f.brigade} onChange={(e) => set('brigade', e.target.value)} placeholder="Цех-1" /></Field>
         <Field label="Смена">
           <Select value={f.shift} disabled={!!shift && !item} onChange={(e) => set('shift', e.target.value)}
             options={[{ id: 'day', title: 'День' }, { id: 'night', title: 'Ночь' }]} />
         </Field>
         <Field label="Примечание"><Input value={f.note} onChange={(e) => set('note', e.target.value)} /></Field>
+        </div>
       </div>
     </Modal>
   );

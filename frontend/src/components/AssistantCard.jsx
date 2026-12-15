@@ -1,3 +1,4 @@
+import { ActionSteps, RecordPages } from './mobileWorkflow';
 /* Виртуальный помощник (этап 1): карточка персонального брифинга.
  * Детерминированные подсказки сценария роли (см. docs/AI_ASSISTANT.md):
  * напоминания, сверки отчёта, несоответствия цеха, приоритеты очереди,
@@ -11,7 +12,7 @@ import { Btn, Card, Modal, Area, Notice } from './ui';
 
 const SEV_COLOR = { err: 'var(--err)', warn: 'var(--warn)', ok: 'var(--ok)', info: 'var(--info)' };
 
-export default function AssistantCard() {
+export default function AssistantCard({ onNavigate }) {
   const app = useApp();
   const nav = useNavigate();
   const loc = useLocation();
@@ -73,6 +74,7 @@ export default function AssistantCard() {
     const a = item.action;
     if (!a) return;
     if (a.type === 'note_record') { setNoteFor(item); setNoteText(''); return; }
+    onNavigate?.();
     if (a.type === 'goto_tab') { nav(`${a.to}?tab=${a.tab}`); return; }
     nav(a.to);
   };
@@ -90,8 +92,9 @@ export default function AssistantCard() {
   return (
     <div style={{ marginBottom: 12 }}>
     <Card title={`Помощник · ${data.title}`} subtitle="Подсказки по вашим данным — детерминированные проверки">
+      <ActionSteps>
       <div className="stack">
-        {data.items.map((x) => (
+        <RecordPages items={data.items} itemKey={(x) => x.key} render={(x) => (
           <div key={x.key} style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
             <span aria-hidden="true" style={{
               width: 10, height: 10, borderRadius: '50%', marginTop: 5, flex: '0 0 auto',
@@ -119,7 +122,7 @@ export default function AssistantCard() {
               )}
             </div>
           </div>
-        ))}
+        )} />
       </div>
       {askAvailable && (
         <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--line, rgba(127,127,127,.35))' }}>
@@ -128,14 +131,14 @@ export default function AssistantCard() {
             Помощник отвечает по агрегатам в ваших правах; персональные данные
             в контекст не попадают. Модель не подписывает и не отправляет отчёты.
           </div>
-          {qa.map((x) => (
+          <RecordPages items={qa} render={(x) => (
             <div key={x.id} style={{ marginBottom: 8 }}>
               <div className="small"><b>В:</b> {x.question}</div>
               <div className="small muted">
                 {x.ok ? x.answer : 'Модель недоступна — попробуйте позже.'}
               </div>
             </div>
-          ))}
+          )} />
           <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
             <div style={{ flex: 1 }}>
               <Area value={q} onChange={(e) => setQ(e.target.value)}
@@ -148,7 +151,8 @@ export default function AssistantCard() {
           {askErr && <div className="small muted" style={{ marginTop: 6 }}>{askErr}</div>}
         </div>
       )}
-      <Modal open={!!noteFor} title="Причина несоответствия" onClose={() => setNoteFor(null)}
+      </ActionSteps>
+      <Modal steps open={!!noteFor} title="Причина несоответствия" onClose={() => setNoteFor(null)}
           footer={<>
             <Btn kind="ghost" onClick={() => setNoteFor(null)}>Отмена</Btn>
             <Btn kind="primary" busy={busy} onClick={saveNote}>Сохранить причину</Btn>

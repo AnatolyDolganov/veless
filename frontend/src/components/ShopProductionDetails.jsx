@@ -1,10 +1,11 @@
 import React from 'react';
 import { nf } from '../api';
+import { RecordPages } from './mobileWorkflow';
 
 export default function ShopProductionDetails({ records }) {
   if (!records?.length) return null;
   return <div className="small" style={{ marginTop: 6 }}>
-    {records.map((r) => (
+    <RecordPages items={records} render={(r) => (
       <div key={r.id}>
         {[
           `Альбом РД: ${r.album_code || '—'}`, r.construct, r.element,
@@ -12,6 +13,6 @@ export default function ShopProductionDetails({ records }) {
           r.grade, `${nf(r.count, 3)} шт`, `${nf(r.weight, 3)} кг`,
         ].filter(Boolean).join(' · ')}
       </div>
-    ))}
+    )} />
   </div>;
 }

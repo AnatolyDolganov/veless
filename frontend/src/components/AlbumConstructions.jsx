@@ -1,3 +1,4 @@
+import { RecordPages, useMobileWorkflow } from './mobileWorkflow';
 import React, { useState } from 'react';
 import { useI18n } from '../i18n';
 import { errText, nf } from '../api';
@@ -16,18 +17,19 @@ export function ConstructionSelect({ rows, value, onChange, allowEmpty = false, 
 }
 
 export function ConstructionList({ rows, materialsFor, canEdit, onEdit, onDelete }) {
+  const mobile = useMobileWorkflow();
   const byId = new Map(rows.map((row) => [row.id, row]));
   return <Table compact rows={rows} empty="В альбоме ещё нет конструкций" columns={[
     { key: 'designation', title: 'Обозначение' },
     { key: 'name', title: 'Наименование конструкции' },
     { key: 'materials', title: 'Материалы · по РД / расход', render: (r) => {
       const materials = materialsFor(r);
+      const amount = (item) => `${item.name}: ${item.planned_quantity == null ? '—' : nf(item.planned_quantity, 3)} / ${nf(item.used_quantity || 0, 3)} ${item.unit}`;
       const members = r.member_ids.map((id) => byId.get(id)?.designation).filter(Boolean);
       return <>
         {members.length > 0 && <div className="tiny muted">Группа: {members.join(', ')}</div>}
-        {materials.length ? <ul>{materials.map((item) => <li key={item.id}>
-          {item.name}: {item.planned_quantity == null ? '—' : nf(item.planned_quantity, 3)} / {nf(item.used_quantity || 0, 3)} {item.unit}
-        </li>)}</ul> : '—'}
+        {materials.length ? (mobile ? <RecordPages items={materials} render={(item) => <div>{amount(item)}</div>} />
+          : <ul>{materials.map((item) => <li key={item.id}>{amount(item)}</li>)}</ul>) : '—'}
       </>;
     } },
     canEdit && { key: 'actions', title: '', render: (r) => <span className="btn-row">

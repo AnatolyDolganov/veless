@@ -1,3 +1,4 @@
+import { ActionSteps, RecordPages } from '../components/mobileWorkflow';
 import ShopProductionDetails from '../components/ShopProductionDetails';
 /* Карточка отчёта за смену: просмотр всеми блоками, проверка/возврат офисом,
  * выгрузки в Excel и печать A4. */
@@ -19,7 +20,7 @@ const KIND = { draft: 'warn', submitted: 'info', verified: 'ok', returned: 'err'
 
 /* Лента статусов (этап D): значки событий таймлайна отчёта */
 const TL_ICONS = {
-  create: '✚', rollcall: '☰', weather: '☂', submit: '➤', verify: '✓', return: '↩',
+  create: '✚', rollcall: '☰', weather: '✎', submit: '➤', verify: '✓', return: '↩',
   sign_foreman: '✍', sign_office: '🖋',
 };
 
@@ -108,6 +109,7 @@ function ReportDetailForId({ rid }) {
           </>
         )}
       />
+      <ActionSteps splitGrids>
 
       {d.status === 'returned' && (
         <Notice kind="err" title="Возвращён на доработку">
@@ -138,7 +140,7 @@ function ReportDetailForId({ rid }) {
           reload();
         }} />}
 
-      <div className="grid cols-6" style={{ marginBottom: 12 }}>
+      <div className="grid cols-6 workflow-metrics" data-workflow-group style={{ marginBottom: 12 }}>
         <Kpi label="Бригада" value={`${d.totals.brigade_present} / ${d.totals.brigade_total}`} sub="явка / в перекличке" />
         <Kpi label="Работ" value={d.totals.works} sub={`скрытых: ${d.totals.hidden_works}`} />
         <Kpi label="Часы табеля" value={nf(d.totals.timesheet_hours, 1)} sub={`матрица: ${nf(d.totals.matrix_hours, 1)}`} />
@@ -147,12 +149,9 @@ function ReportDetailForId({ rid }) {
         <Kpi label="Отклонения" value={d.totals.deviations} kind={d.totals.deviations ? 'warn' : 'ok'} sub="с причиной" />
       </div>
 
-      <Card title="Смена и погода" flat>
+      <Card title="Смена" flat>
         <div className="pill-list">
           <span className="chip">Смена: {d.shift === 'night' ? 'ночь' : 'день'}</span>
-          <span className="chip">Погода: {d.weather || '—'}</span>
-          <span className="chip">t°: {d.temperature_min ?? '—'} … {d.temperature_max ?? '—'}</span>
-          <span className="chip">Ветер: {d.wind ?? '—'} м/с</span>
           <span className="chip">Проект: {d.project || '—'}</span>
           <span className="chip">Договор: {d.contract || '—'}</span>
           <span className="chip">Дедлайн: {d.deadline}</span>
@@ -174,14 +173,14 @@ function ReportDetailForId({ rid }) {
         ) : null}>
         {tl.loading ? <Loading /> : (
           <div>
-            {((tl.data && tl.data.items) || []).map((x, i) => (
+            <RecordPages items={tl.data?.items || []} render={(x, i) => (
               <div key={i} style={{
                 display: 'flex', gap: 10, padding: '7px 0', alignItems: 'flex-start',
                 borderBottom: '1px dashed rgba(120,130,150,.25)',
               }}>
                 <span style={{ width: 22, textAlign: 'center' }}>{TL_ICONS[x.kind] || '•'}</span>
                 <div style={{ flex: 1 }}>
-                  <b>{x.title}</b>
+                  <b>{x.kind === 'weather' ? 'Данные смены обновлены' : x.title}</b>
                   {x.actor && <span className="small muted"> · {x.actor}</span>}
                   {x.detail && <div className="small">{x.detail}</div>}
                   {x.data_hash && (
@@ -193,7 +192,7 @@ function ReportDetailForId({ rid }) {
                 </div>
                 <span className="tiny muted" style={{ whiteSpace: 'nowrap' }}>{dt(x.ts)}</span>
               </div>
-            ))}
+            )} />
             {tl.data && tl.data.count === 0 && <div className="muted">Событий пока нет</div>}
           </div>
         )}
@@ -307,6 +306,7 @@ function ReportDetailForId({ rid }) {
         )}
       </Card>
 
+      </ActionSteps>
       {editWork && <ReportWorkCorrection report={d} item={editWork} onClose={() => setEditWork(null)}
         onSaved={() => { setEditWork(null); reload(); tl.reload(); }} />}
 

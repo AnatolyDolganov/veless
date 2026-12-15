@@ -1,6 +1,7 @@
 /* Библиотека интерфейсных примитивов (без сторонних UI-библиотек). */
-import React, { useEffect } from 'react';
+import React, { useEffect, useId, useRef } from 'react';
 import { useToast } from '../store';
+import { ActionSteps, RecordPages, useMobileWorkflow } from './mobileWorkflow';
 
 export const cx = (...xs) => xs.filter(Boolean).join(' ');
 
@@ -27,7 +28,7 @@ export function Card({ title, subtitle, right, children, flat, className, detail
 export function Btn({ kind, sm, block, icon, busy, children, ...rest }) {
   return (
     <button type="button" className={cx('btn', kind, sm && 'sm', block && 'block')}
-      disabled={rest.disabled || busy} {...rest}>
+      {...rest} disabled={rest.disabled || busy}>
       {busy ? <span className="spinner" /> : icon && <span aria-hidden="true">{icon}</span>}
       {children}
     </button>
@@ -114,6 +115,32 @@ export function Notice({ kind, title, children }) {
 export function Table({ columns, rows, rowKey = 'id', onRow, foot, compact, empty, className, total }) {
   const cols = (columns || []).filter((c) => !c.hidden);
   const items = rows || [];
+  const mobile = useMobileWorkflow();
+  if (mobile) {
+    const visible = cols.filter((c) => !c.cls?.split(' ').includes('detailed'));
+    return (
+      <div>
+        {items.length ? <RecordPages items={items} itemKey={(r) => typeof rowKey === 'function' ? rowKey(r) : r[rowKey]}
+          render={(r, i) => {
+            const cells = visible.map((c) => (
+              <div key={c.key} className={c.title ? undefined : 'workflow-full'}>
+                {c.title && <div className="tiny muted">{c.title}</div>}
+                {c.render ? c.render(r, i) : (r[c.key] ?? '—')}
+              </div>
+            ));
+            return <>
+              {onRow && <Btn onClick={() => onRow(r)}>Открыть</Btn>}
+              {cells.length > 8 ? <ActionSteps>
+                <div key="first" className="workflow-cells">{cells.slice(0, 7)}</div>
+                <div key="rest" className="workflow-cells">{cells.slice(7)}</div>
+              </ActionSteps> : <div className="workflow-cells">{cells}</div>}
+            </>;
+          }} /> : <Empty>{empty}</Empty>}
+        {total && <div className="tiny muted">{visible.filter((c) => total[c.key] !== undefined)
+          .map((c) => total[c.key]).join(' · ')}</div>}
+      </div>
+    );
+  }
   return (
     <div className={cx('table-wrap', className)}>
       <table className={cx('data', compact && 'compact')}>
@@ -173,23 +200,55 @@ export function Tabs({ items, value, onChange }) {
 }
 
 /* --- модальное окно ------------------------------------------------------ */
-export function Modal({ open, title, onClose, children, footer, wide, narrow, closeLabel = "Закрыть" }) {
+export function Modal({ open, title, onClose, children, footer, wide, narrow, steps = false, closeLabel = "Закрыть" }) {
+  const workflow = useMobileWorkflow() && steps;
+  const titleId = useId();
+  const dialogRef = useRef(null);
+  useEffect(() => {
+    if (!open || !workflow) return undefined;
+    const dialog = dialogRef.current;
+    const previous = document.activeElement;
+    dialog.focus({ preventScroll: true });
+    const trap = (e) => {
+      if (e.key !== 'Tab' || dialog !== [...document.querySelectorAll('[role="dialog"]')].at(-1)) return;
+      const controls = [...dialog.querySelectorAll('button, input, select, textarea, a[href], [tabindex="0"]')]
+        .filter((control) => !control.disabled && control.getClientRects().length);
+      if (!controls.length) { e.preventDefault(); return; }
+      const first = controls[0];
+      const last = controls.at(-1);
+      if (!dialog.contains(document.activeElement) || (e.shiftKey
+        ? document.activeElement === first || document.activeElement === dialog
+        : document.activeElement === last)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      }
+    };
+    window.addEventListener('keydown', trap);
+    return () => {
+      window.removeEventListener('keydown', trap);
+      if (previous?.isConnected) previous.focus({ preventScroll: true });
+    };
+  }, [open, workflow]);
   useEffect(() => {
     if (!open) return undefined;
-    const onKey = (e) => { if (e.key === 'Escape') onClose && onClose(); };
+    const onKey = (e) => {
+      if (e.key === 'Escape' && dialogRef.current === [...document.querySelectorAll('[role="dialog"]')].at(-1)) onClose?.();
+    };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
   if (!open) return null;
   return (
     <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose && onClose(); }}>
-      <div className={cx('modal', wide && 'wide', narrow && 'narrow')} role="dialog" aria-modal="true">
+      <div className={cx('modal', wide && 'wide', narrow && 'narrow', workflow && 'workflow-modal')} ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={workflow ? -1 : undefined}>
         <header>
-          <h2>{title}</h2>
+          <h2 id={titleId}>{title}</h2>
           <button type="button" className="btn sm ghost x" onClick={onClose} aria-label={closeLabel}>✕</button>
         </header>
-        <div className="body">{children}</div>
-        {footer && <footer>{footer}</footer>}
+        <div className="body">{workflow
+          ? <ActionSteps splitGrids final={footer && <div className="btn-row">{footer}</div>}>{children}</ActionSteps>
+          : children}</div>
+        {!workflow && footer && <footer>{footer}</footer>}
       </div>
     </div>
   );

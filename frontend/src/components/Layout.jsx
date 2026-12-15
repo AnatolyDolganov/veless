@@ -1,3 +1,4 @@
+import { RecordPages, useMobileScreen, useMobileWorkflow } from './mobileWorkflow';
 /* Каркас приложения: боковое меню по ролям, верхняя панель (связь, очередь,
  * уведомления, тема, режим, язык), нижняя навигация для телефона. */
 import React, { useCallback, useEffect, useState } from 'react';
@@ -96,7 +97,7 @@ function QueuePanel({ open, onClose, onChanged }) {
   };
 
   return (
-    <Modal open={open} onClose={onClose} title={t('common.queue')} narrow
+    <Modal steps open={open} onClose={onClose} title={t('common.queue')} narrow
       footer={(
         <>
           <Btn kind="ghost" onClick={async () => { await clearQueue(); refresh(); onChanged && onChanged(); }}>
@@ -106,7 +107,7 @@ function QueuePanel({ open, onClose, onChanged }) {
         </>
       )}>
       {!items.length && <div className="empty">Очередь пуста — все данные на сервере</div>}
-      {items.map((it) => (
+      <RecordPages items={items} render={(it) => (
         <div className="queue-item" key={it.id}>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div className="small" style={{ fontWeight: 600 }}>{it.title}</div>
@@ -116,7 +117,7 @@ function QueuePanel({ open, onClose, onChanged }) {
           {it.error && <Btn sm onClick={async () => { await retryItem(it.id); refresh(); }}>Повторить</Btn>}
           <Btn sm kind="ghost" onClick={async () => { await removeItem(it.id); refresh(); onChanged && onChanged(); }}>✕</Btn>
         </div>
-      ))}
+      )} />
     </Modal>
   );
 }
@@ -134,14 +135,14 @@ function NotificationsPanel({ open, onClose }) {
   useEffect(() => { if (open) load(); }, [open, load]);
   const nav = useNavigate();
   return (
-    <Modal open={open} onClose={onClose} title={`Уведомления${unread ? ` (${unread})` : ''}`}
+    <Modal steps open={open} onClose={onClose} title={`Уведомления${unread ? ` (${unread})` : ''}`}
       footer={(
         <Btn kind="ghost" onClick={async () => { await post('/api/auth/notifications/read-all', {}); load(); }}>
           Прочитаны все
         </Btn>
       )}>
       {!items.length && <div className="empty">Уведомлений нет</div>}
-      {items.map((n) => (
+      <RecordPages items={items} render={(n) => (
         <div key={n.id} className="queue-item" style={{ alignItems: 'flex-start' }}>
           <div style={{ flex: 1 }}>
             <div className="small" style={{ fontWeight: n.is_read ? 400 : 650 }}>{n.title}</div>
@@ -150,13 +151,15 @@ function NotificationsPanel({ open, onClose }) {
           </div>
           {n.link && <Btn sm onClick={() => { onClose(); nav(n.link); }}>Открыть</Btn>}
         </div>
-      ))}
+      )} />
     </Modal>
   );
 }
 
 export default function Layout() {
   const app = useApp();
+  const workflow = useMobileWorkflow();
+  const mobileScreen = useMobileScreen();
   const { t, lang, setLang } = useI18n();
   const [offline, setOffline] = useState(isOffline());
   const [queueOpen, setQueueOpen] = useState(false);
@@ -201,7 +204,7 @@ export default function Layout() {
   }
 
   return (
-    <div className="app">
+    <div className={cx("app", workflow && "workflow-shell")}>
       <aside className="sidebar">
         <div className="brand">
           <img className="brand-logo" src="/logo.svg" alt={t('app.name')} />
@@ -248,15 +251,15 @@ export default function Layout() {
 
         {offline && (
           <div className="notice warn" style={{ margin: '10px 14px 0' }}>
-            <b>{t('common.offline')}.</b> Факты и перекличка сохраняются на устройстве и уйдут на сервер
-            автоматически ({app.queue} в очереди).
+            <b>{t('common.offline')}.</b>{workflow ? ` ${t('common.queue')}: ${app.queue}` : <> Факты и перекличка сохраняются на устройстве и уйдут на сервер
+            автоматически ({app.queue} в очереди).</>}
           </div>
         )}
 
         <main className="content">
-          {app.hasActionRole && loc.pathname !== '/daily-headcount' && !/^\/structure\/albums\/[^/]+\/?$/.test(loc.pathname) && <AssistantCard />}
+          {!mobileScreen && app.hasActionRole && loc.pathname !== '/daily-headcount' && !/^\/structure\/albums\/[^/]+\/?$/.test(loc.pathname) && <AssistantCard />}
           <Outlet />
-          {app.hasActionRole && (loc.pathname === '/daily-headcount' || /^\/structure\/albums\/[^/]+\/?$/.test(loc.pathname)) && <AssistantCard />}
+          {!mobileScreen && app.hasActionRole && (loc.pathname === '/daily-headcount' || /^\/structure\/albums\/[^/]+\/?$/.test(loc.pathname)) && <AssistantCard />}
         </main>
       </div>
 

@@ -149,7 +149,7 @@ export default function FactsToday() {
           },
         ].filter(Boolean)} />
         <div className="tiny muted" style={{ marginTop: 8 }}>
-          Погода в отчёте: {data.weather || 'не указана'}. Факты синхронизируются с отчётом за смену:
+          Факты синхронизируются с отчётом за смену:
           работы из отчёта создают факты автоматически и наоборот.
         </div>
       </Card>

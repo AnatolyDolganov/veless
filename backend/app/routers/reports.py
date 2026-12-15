@@ -368,7 +368,7 @@ def get_or_create_report(db: Session, user: User, day: _date, shift: str) -> Shi
 # --------------------------------------------------------------------------- #
 @router.get("/daily-report")
 def daily_report(db: DbDep, user=Depends(current_user), on_date: str | None = None,
-                 shift: str = "day"):
+                 shift: str = "day", auto_weather: bool = True):
     day = parse_date(on_date) or datetime.now(ZoneInfo(settings.rollcall_timezone)).date()
     if not is_foreman(user):
         return {"office_view": True, "date": day.isoformat(),
@@ -380,7 +380,7 @@ def daily_report(db: DbDep, user=Depends(current_user), on_date: str | None = No
     # автозаполнение погоды из открытого источника (Open-Meteo):
     # место выполнения работ — Аэропорт Горно-Алтайск, с. Майма.
     # Только для черновиков и только если поле пустое — ручной ввод приоритетнее.
-    if settings.weather_auto and report.status == "draft" and not report.weather:
+    if auto_weather and settings.weather_auto and report.status == "draft" and not report.weather:
         try:
             from ..services.weather import fetch_weather
             # температура и ветер — по времени смены (день/ночь) и дате смены

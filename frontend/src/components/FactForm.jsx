@@ -1,3 +1,4 @@
+import { RecordPages } from './mobileWorkflow';
 /* Форма факта выполнения: объём, место, отклонение, исполнители, техника,
  * материалы, арматурные позиции. Работает и без связи — запись уходит в
  * офлайн-очередь с client_uid (сервер дедуплицирует при синхронизации). */
@@ -24,7 +25,7 @@ export default function FactForm({ open, onClose, onSaved, fact, refs, defaultDa
   const empty = {
     work_type_id: '', fact_date: defaultDate || todayIso(), shift: defaultShift || 'day',
     section_id: '', album_id: '', zone_id: '', volume: '', planned_volume: '', percent: '',
-    status: 'in_progress', is_hidden: false, weather: '', temperature: '',
+    status: 'in_progress', is_hidden: false,
     deviation_reason: '', description: '',
     workers: [], machinery: [], materials: [], rebar_items: [],
   };
@@ -40,7 +41,6 @@ export default function FactForm({ open, onClose, onSaved, fact, refs, defaultDa
         shift: fact.shift || 'day', section_id: fact.section_id || '', album_id: fact.album_id || '',
         zone_id: fact.zone_id || '', volume: fact.volume ?? '', planned_volume: fact.planned_volume ?? '',
         percent: fact.percent ?? '', status: fact.status || 'in_progress', is_hidden: !!fact.is_hidden,
-        weather: fact.weather || '', temperature: fact.temperature ?? '',
         deviation_reason: fact.deviation_reason || '', description: fact.description || '',
         workers: (fact.workers || []).map((w) => ({ worker_id: w.worker_id, hours: w.hours ?? 0, title: w.full_name })),
         machinery: (fact.machinery || []).map((m) => ({
@@ -89,8 +89,6 @@ export default function FactForm({ open, onClose, onSaved, fact, refs, defaultDa
       percent: num(f.percent),
       status: f.status,
       is_hidden: wt && wt.is_hidden ? true : f.is_hidden,
-      weather: (f.weather || '').trim() || null,
-      temperature: num(f.temperature),
       deviation_reason: (f.deviation_reason || '').trim() || null,
       description: (f.description || '').trim() || null,
       client_uid: clientUid,
@@ -154,7 +152,7 @@ export default function FactForm({ open, onClose, onSaved, fact, refs, defaultDa
     * Number(r.weight_per_meter || 0), 0);
 
   return (
-    <Modal open={open} onClose={onClose} wide title={fact ? `Факт #${fact.id}: ${fact.work_type}` : 'Новый факт выполнения'}
+    <Modal steps open={open} onClose={onClose} wide title={fact ? `Факт #${fact.id}: ${fact.work_type}` : 'Новый факт выполнения'}
       footer={(
         <>
           <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
@@ -217,8 +215,6 @@ export default function FactForm({ open, onClose, onSaved, fact, refs, defaultDa
         <Field label="Плановый объём"><Num value={f.planned_volume} min="0" onChange={(e) => set('planned_volume', e.target.value)} /></Field>
         <Field label="% выполнения" hint="Пусто — посчитает сервер"><Num value={f.percent} min="0" onChange={(e) => set('percent', e.target.value)} /></Field>
         <Field label="Статус"><Select value={f.status} options={STATUSES} onChange={(e) => set('status', e.target.value)} /></Field>
-        <Field label="Погода"><Input value={f.weather} onChange={(e) => set('weather', e.target.value)} /></Field>
-        <Field label="Температура, °C"><Num value={f.temperature} onChange={(e) => set('temperature', e.target.value)} /></Field>
       </div>
       <Check label="Скрытые работы (акт без фотофиксации невозможен — фото исключено решением заказчика)"
         checked={!!f.is_hidden} onChange={(e) => set('is_hidden', e.target.checked)} />
@@ -244,7 +240,7 @@ export default function FactForm({ open, onClose, onSaved, fact, refs, defaultDa
               placeholder="Поиск сотрудника по ФИО (от 2 символов)" />
           </div>
         </div>
-        {search.items.map((w) => (
+        <RecordPages items={search.items} render={(w) => (
           <div className="row tight" key={w.id}>
             <div style={{ flex: 1 }} className="small">{w.full_name} <span className="muted tiny">{w.speciality || w.position || ''}</span></div>
             <Btn sm disabled={f.workers.some((x) => Number(x.worker_id) === w.id)}
@@ -252,21 +248,21 @@ export default function FactForm({ open, onClose, onSaved, fact, refs, defaultDa
               + добавить
             </Btn>
           </div>
-        ))}
-        {f.workers.map((w, i) => (
+        )} />
+        <RecordPages items={f.workers} itemKey={(w) => w.worker_id} render={(w, i) => (
           <div className="row tight" key={`${w.worker_id}-${i}`}>
             <div style={{ flex: 1 }} className="small">{w.title || `#${w.worker_id}`}</div>
             <Num style={{ width: 90 }} value={w.hours} title="часы"
               onChange={(e) => upd('workers', i, 'hours', e.target.value)} />
             <Btn sm kind="ghost" onClick={() => del('workers', i)}>✕</Btn>
           </div>
-        ))}
+        )} />
       </div>
 
       {/* техника */}
       <div className="card flat" style={{ marginBottom: 12 }}>
         <h4>Техника и машино-часы</h4>
-        {f.machinery.map((m, i) => (
+        <RecordPages items={f.machinery} render={(m, i) => (
           <div className="row tight" key={i}>
             <Select style={{ flex: 1 }} value={m.machinery_id} placeholder="Техника…"
               onChange={(e) => upd('machinery', i, 'machinery_id', e.target.value)}>
@@ -282,7 +278,7 @@ export default function FactForm({ open, onClose, onSaved, fact, refs, defaultDa
               onChange={(e) => upd('machinery', i, 'idle_reason', e.target.value)} />
             <Btn sm kind="ghost" onClick={() => del('machinery', i)}>✕</Btn>
           </div>
-        ))}
+        )} />
         <Btn sm icon="+" onClick={() => set('machinery', [...f.machinery, {
           machinery_id: '', hours_work: 0, hours_idle: 0, idle_reason: '', driver_id: '', note: '',
         }])}>Добавить технику</Btn>
@@ -291,7 +287,7 @@ export default function FactForm({ open, onClose, onSaved, fact, refs, defaultDa
       {/* материалы */}
       <div className="card flat" style={{ marginBottom: 12 }}>
         <h4>Материалы</h4>
-        {f.materials.map((m, i) => (
+        <RecordPages items={f.materials} render={(m, i) => (
           <div className="row tight" key={i}>
             <Select style={{ flex: 1 }} value={m.material_id} placeholder="Материал…"
               onChange={(e) => upd('materials', i, 'material_id', e.target.value)}>
@@ -305,7 +301,7 @@ export default function FactForm({ open, onClose, onSaved, fact, refs, defaultDa
             </Select>
             <Btn sm kind="ghost" onClick={() => del('materials', i)}>✕</Btn>
           </div>
-        ))}
+        )} />
         <Btn sm icon="+" onClick={() => set('materials', [...f.materials, { material_id: '', quantity: 0, unit_id: '' }])}>
           Добавить материал
         </Btn>
@@ -323,7 +319,7 @@ export default function FactForm({ open, onClose, onSaved, fact, refs, defaultDa
           </Field>
           {!!pfound.length && (
             <div className="pill-list" style={{ marginBottom: 8 }}>
-              {pfound.map((p) => (
+              <RecordPages items={pfound} render={(p) => (
                 <button type="button" className="chip" key={p.id}
                   onClick={() => set('rebar_items', [...f.rebar_items.filter((r) => Number(r.position_id) !== p.id), {
                     position_id: p.id, count: 1, length: p.length, weight_per_meter: p.weight_per_meter,
@@ -331,10 +327,10 @@ export default function FactForm({ open, onClose, onSaved, fact, refs, defaultDa
                   }])}>
                   + {p.album_code} поз.{p.position_no} Ø{p.diameter}
                 </button>
-              ))}
+              )} />
             </div>
           )}
-          {f.rebar_items.map((r, i) => (
+          <RecordPages items={f.rebar_items} itemKey={(r) => r.position_id} render={(r, i) => (
             <div className="row tight" key={`${r.position_id}-${i}`}>
               <div style={{ flex: 1, minWidth: 150 }} className="small">{r.title || `#${r.position_id}`}</div>
               <Num style={{ width: 78 }} value={r.count} title="шт" onChange={(e) => upd('rebar_items', i, 'count', e.target.value)} />
@@ -343,7 +339,7 @@ export default function FactForm({ open, onClose, onSaved, fact, refs, defaultDa
               <span className="small mono nowrap">= {nf(Number(r.count || 0) * Number(r.length || 0) * Number(r.weight_per_meter || 0), 1)} кг</span>
               <Btn sm kind="ghost" onClick={() => del('rebar_items', i)}>✕</Btn>
             </div>
-          ))}
+          )} />
           {!!f.rebar_items.length && (
             <div className="small muted" style={{ marginTop: 6 }}>
               Итого: <b>{nf(rebarKg, 1)} кг</b> · монтаж позиции увеличит «изготовлено/смонтировано» в своде.
