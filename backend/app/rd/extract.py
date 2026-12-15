@@ -28,6 +28,9 @@ COUPLER_TITLE = "спецификация на муфты"
 COLUMN_MARK = r"км\s*\d+(?:\.\d+)?[а-я]?"
 COLUMN_SPEC = re.compile(rf"спецификация на колонну\s+({COLUMN_MARK})(?!\w)", re.I)
 WALL_SPEC = re.compile(r"спецификация на стены\b", re.I)
+BEAM_SPEC = re.compile(r"спецификация к схеме армирования балок\b", re.I)
+BEAM_MARK = re.compile(r"Бм\d+(?:\.\d+)?[а-я]?", re.I)
+STARTER_BAR_SPEC = re.compile(r"спецификация к схеме расположения выпусков\b", re.I)
 
 
 @dataclass(frozen=True)
@@ -204,7 +207,7 @@ def title_kind(line):
     s = clean(line).casefold()
     if re.match(r"спецификация муфт\b", s):
         return TableKind.spec_coupler
-    if COLUMN_SPEC.match(s) or WALL_SPEC.match(s):
+    if COLUMN_SPEC.match(s) or WALL_SPEC.match(s) or STARTER_BAR_SPEC.match(s):
         return TableKind.spec_rebar
     for prefix, kind in (
         ("ведомость расхода стали на обрамление", TableKind.vrs_opening),
@@ -327,6 +330,7 @@ def extract_spec(table, grid, words, lines):
     parent = None
     column = COLUMN_SPEC.match(clean(table.title_raw))
     wall = WALL_SPEC.match(clean(table.title_raw))
+    beam = kind == TableKind.spec_rebar and BEAM_SPEC.match(clean(table.title_raw))
     if column:
         scope = canon_mark(column[1])
     if kind == TableKind.spec_anchor:
@@ -373,6 +377,10 @@ def extract_spec(table, grid, words, lines):
             qty_ix, unit_ix, total_ix = 3, 4, 5
         short_pos = canon_mark(pos)
         name = clean(name.replace("\n", " "))
+        if beam and BEAM_MARK.fullmatch(short_pos) and not any(raw_cells[1:]):
+            # A merged row labels the beam for the following positions.
+            scope = short_pos
+            continue
         group_name = name.rstrip(":").strip()
         if group_name in {g.value for g in Group if g} or "\u0332" in ("".join(raw_cells)):
             found = next((g for g in Group if g and g.value.casefold() == group_name.casefold()), None)
@@ -478,20 +486,35 @@ def vrs_cell(parts, overlay_layers):
     return parts
 
 
-def extract_vrs(table, grid, words, overlay_layers):
+def extract_vrs(table, grid, words, vertical, overlay_layers):
     scope = "opening" if table.kind == TableKind.vrs_opening else "main"
     header = grid.cells(words, grid.ys[0], grid.ys[1])
-    classes = sorted((p.x, p.text) for c in header for p in c if CLASS_RE.fullmatch(p.text))
+    classes = [p for c in header for p in c if CLASS_RE.fullmatch(p.text)]
     if not classes:
         return False
+    # At the class label height the vertical rules enclose the merged class cell.
+    # In the diameter band, extra rules divide that same cell into child columns.
+    groups = []
+    for label in classes:
+        edges = [x for x, top, bottom in vertical
+                 if grid.xs[0] - EDGE_TOL <= x <= grid.xs[-1] + EDGE_TOL
+                 and top <= label.y and bottom >= grid.ys[1] - EDGE_TOL]
+        left = max((x for x in edges if x < label.x), default=grid.xs[0])
+        right = min((x for x in edges if x > label.x), default=grid.xs[-1])
+        groups.append((left, right, label))
+
+    def steel_for(token):
+        owners = [label for left, right, label in groups if left < token.x < right]
+        return min(owners or classes, key=lambda label: (abs(label.x - token.x), label.x)).text
+
     cols = {}
     for n, cell in enumerate(header[1:], 1):
         for p in cell:
             s = canon_diameter(clean(p.text))
             if m := re.fullmatch(r"Ø(\d+)", s):
-                cols[n] = (int(m[1]), min(classes, key=lambda x: abs(p.x - x[0]))[1], None)
+                cols[n] = (int(m[1]), steel_for(p), None)
             elif s.casefold() in ("итого", "всего"):
-                cols[n] = (None, min(classes, key=lambda x: abs(p.x - x[0]))[1], s)
+                cols[n] = (None, steel_for(p), s)
     if len(cols) != len(header) - 1 or not any(d for d, _, _ in cols.values()):
         return False
 
@@ -613,7 +636,7 @@ def read_tables(page, words, lines, index):
         if kind == TableKind.details:
             success = extract_details(table, grid, inside, variants)
         elif kind in (TableKind.vrs, TableKind.vrs_opening):
-            success = extract_vrs(table, grid, inside, overlay_layers)
+            success = extract_vrs(table, grid, inside, vertical, overlay_layers)
         else:
             success = extract_spec(table, grid, inside, lines)
             if kind == TableKind.spec_embedded and any("Наименоваание" in p.text for p in inside):

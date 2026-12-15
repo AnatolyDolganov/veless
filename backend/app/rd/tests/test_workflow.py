@@ -212,6 +212,12 @@ def test_review_publication_and_exports(client, sample_with_concrete_count):
     export = api.get(f"{path}/export.xlsx")
     book = load_workbook(BytesIO(export.content))
     assert book.sheetnames == ["Паспорт", "Бетон", "Арматура", "Муфты", "Закладные", "ВРС", "Детали", "Проблемы"]
+    vrs_export = [r for r in list(book["ВРС"].values)[1:] if r[0] == 3 and r[2] == "Пп1"]
+    assert {r[6] for r in vrs_export} == {None, "Итого", "Всего"}
+    assert all(sum(value is not None for value in (r[5], r[7], r[8])) == 1 for r in vrs_export)
+    assert [r[7] for r in vrs_export if r[7] is not None] == [
+        float(r["mass_kg"]) for r in vrs["vrs"] if r["element_mark"] == "Пп1" and r["subtotal_label"] == "Всего"
+    ]
     assert book["Бетон"]["V2"].value == "=literal" and book["Бетон"]["V2"].data_type == "s"
     assert tuple(book["Бетон"][c].value for c in ("M2", "R2", "S2")) == (8.68, 2, "шт")
     order = load_workbook(BytesIO(api.get(f"{path}/export.xlsx", params={"order_only": "true"}).content))

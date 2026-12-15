@@ -265,7 +265,7 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
   const tables = sheetTables.map((t) => {
     const sameKind = sheetTables.filter((item) => item.kind === t.kind);
     const name = sameKind.length > 1 ? `${KIND[t.kind]} ${sameKind.indexOf(t) + 1}` : KIND[t.kind];
-    const count = t.rows.length + t.vrs.length + t.details.length;
+    const count = t.rows.length + t.vrs.filter((r) => !r.is_subtotal).length + t.details.length;
     return { id: t.id, title: t.title_raw, label: `${name} · ${count} поз.` };
   });
 
@@ -535,17 +535,23 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
               </tr>;
             })}</tbody>
           </table></div>}
-          {!!table?.vrs.length && <div className="rd-table-scroll"><table className="rd-table">
-            <thead><tr><th>Марка</th><th>Класс</th><th>Ø / итог</th><th>Масса, кг</th>{reviewing && <th>Проверка</th>}</tr></thead>
-            <tbody>{table.vrs.map((r) => <tr key={r.id}
+          {!!table?.vrs.length && [false, true].map((subtotal) => {
+            const rows = table.vrs.filter((r) => r.is_subtotal === subtotal);
+            const caption = subtotal ? 'Итоги по чертежу' : 'Масса по диаметрам';
+            return !!rows.length && <div key={caption} className="rd-table-scroll">
+              <table className="rd-table" aria-label={caption}>
+                <caption>{caption}</caption>
+            <thead><tr><th>Марка</th><th>Класс</th><th>{subtotal ? 'Итог' : 'Ø'}</th><th>Масса, кг</th>{reviewing && <th>Проверка</th>}</tr></thead>
+            <tbody>{rows.map((r) => <tr key={r.id}
               className={focus?.id === markKey(r) || hovered === markKey(r) ? 'rd-selected' : ''}
               onMouseEnter={() => setHovered(markKey(r))} onMouseLeave={() => setHovered(null)}
               onClick={() => setFocus(scheduleFocus(r))}>
               <td><button className="rd-link" onClick={() => setFocus(scheduleFocus(r))}>{r.element_mark}</button></td>
-              <td>{r.steel_class}</td><td>{r.diameter_mm ?? r.subtotal_label}</td><td>{r.mass_kg}</td>
+              <td>{r.subtotal_label === 'Всего' ? '—' : r.steel_class}</td><td>{r.diameter_mm ?? r.subtotal_label}</td><td>{r.mass_kg}</td>
               {reviewing && <td><button disabled={busy} onClick={() => setEditing({ row: r })}>Правка</button></td>}
             </tr>)}</tbody>
-          </table></div>}
+              </table></div>;
+          })}
           {!!table?.details.length && <div className="rd-table-scroll"><table className="rd-table">
             <thead><tr><th>Марка</th><th>Вариант</th><th>Параметры</th>{reviewing && <th>Проверка</th>}</tr></thead>
             <tbody>{table.details.map((r) => <tr key={r.id}

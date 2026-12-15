@@ -48,7 +48,7 @@ def workbook(db, r, order_only):
                        ("file_sha256", "SHA256"), ("status", "Статус")):
         append(passport, (label, r[key]))
     specs = {name: sheet(name, ("Лист", "Тип", *SPEC_HEADERS)) for name in dict.fromkeys(SPECS.values())}
-    vrs = sheet("ВРС", ("Лист", "Область", "Марка", "Класс", "Диаметр", "Масса, кг", "Подытог", "Всего, кг"))
+    vrs = sheet("ВРС", ("Лист", "Область", "Марка", "Класс", "Диаметр", "Масса, кг", "Подытог", "Всего, кг", "Итого по классу, кг"))
     details = sheet("Детали", ("Лист", "Позиция", "Вариант", "Параметры", "Переменные"))
     findings = sheet("Проблемы", ("Лист", "Код", "Важность", "Позиция", "Описание", "Закрыто", "Обоснование"))
     for row in sheets(db, r["id"]):
@@ -77,9 +77,12 @@ def workbook(db, r, order_only):
                 append(specs[SPECS[t["kind"]]], (label, t["kind"], *values))
             if not order_only:
                 for item in t["vrs"]:
-                    append(vrs, (label, item["scope"], item["element_mark"], item["steel_class"],
-                                 item["diameter_mm"], float(item["mass_kg"]), item["subtotal_label"],
-                                 float(item["declared_total"]) if item["declared_total"] is not None else None))
+                    subtotal = item["subtotal_label"]
+                    mass = float(item["mass_kg"])
+                    append(vrs, (label, item["scope"], item["element_mark"],
+                                 None if subtotal == "Всего" else item["steel_class"], item["diameter_mm"],
+                                 None if item["is_subtotal"] else mass, subtotal,
+                                 mass if subtotal == "Всего" else None, mass if subtotal == "Итого" else None))
                 for item in t["details"]:
                     append(details, (label, item["pos"], item["variant_idx"], dumps(item["params"]), item["variable"]))
     for item in issues(db, r["id"]):
