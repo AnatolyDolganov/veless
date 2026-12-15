@@ -17,7 +17,8 @@ from sqlalchemy.pool import StaticPool
 from app.database import Base, get_db
 from app.models import (
     AlbumConstruction, AlbumMaterialItem, AlbumRdPublication, AlbumWorkItem, AuditLog, ConcreteStructure, DrawingAlbum,
-    ExcelHistoryBatch, ExcelHistoryRow, FactMaterial, Material, RebarPosition, Section, Site, Unit, WorkbookCatalogLink, WorkFact, WorkType,
+    ExcelHistoryBatch, ExcelHistoryRow, FactMaterial, Material, RebarPosition, Section, ShiftReport, Site,
+    Unit, User, WorkbookCatalogLink, WorkFact, WorkType,
 )
 from app.rd import repository as staging
 from app.rd.pipeline import parse_document
@@ -25,7 +26,7 @@ from app.rd.router import router as rd_router
 from app.rd.schemas import DetailSketch, SpecRow, Table
 from app.rd.worker import render_sketch
 from app.routers import concrete as concrete_router
-from app.routers import excel_history, shop, work_places
+from app.routers import excel_history, reports, shop, work_places
 from app.security import current_user
 from app.services.concrete import concrete_fact_buckets, concrete_view
 from app.services.rebar import native_install_events, rebar_view
@@ -76,6 +77,7 @@ def env(tmp_path, monkeypatch):
     app.include_router(excel_history.router, prefix="/api")
     app.include_router(concrete_router.router, prefix="/api")
     app.include_router(shop.router, prefix="/api")
+    app.include_router(reports.router, prefix="/api")
     app.dependency_overrides[get_db] = local_db
     app.dependency_overrides[current_user] = lambda: role
     with TestClient(app) as api:
@@ -1031,6 +1033,19 @@ def test_pdf_shop_catalog_uses_published_piece_specifications(env, parsed):
     assert [row["position_no"] for row in pending["shop_positions"]] == ["Д77"]
     api.post(route(revision, "apply"), json={"token": pending["token"]}).raise_for_status()
 
+    with Session(engine) as db:
+        node = db.scalar(select(AlbumConstruction).where(AlbumConstruction.designation == "Б99"))
+        other = AlbumConstruction(album_id=1, designation="Б100", designation_key="б100", name="Б100")
+        db.add_all([other, User(id=1, username="foreman", password_hash="test", full_name="Прораб", role="foreman"),
+                    WorkType(id=2, name="Монтаж арматуры", unit_id=2, is_rebar=True),
+                    ShiftReport(id=1, site_id=1, section_id=1, album_id=1, foreman_id=1, report_date=date(2025, 1, 1))])
+        db.flush()
+        node_id, other_id = node.id, other.id
+        db.commit()
+
+    def report_positions(construction_id):
+        return api.get(f"/api/reports/1/constructions/{construction_id}/rebar").raise_for_status().json()["positions"]
+
     def catalog():
         previous_role = role.effective_role
         role.effective_role = "foreman"
@@ -1042,6 +1057,10 @@ def test_pdf_shop_catalog_uses_published_piece_specifications(env, parsed):
     selected, = catalog()
     assert (selected["album_id"], selected["position_no"], selected["total_count"]) == (1, "Д77", 8)
     assert (selected["length"], selected["diameter"], selected["grade"], selected["weight_per_meter"]) == (2.25, 12, "А500С", 0.888)
+    role.effective_role = "foreman"
+    assert [p["id"] for p in report_positions(node_id)] == [selected["id"]]
+    assert report_positions(other_id) == []
+    role.effective_role = "engineer"
     with Session(engine) as db:
         assert sum(row.planned_weight or 0 for row in rebar_view(db)) == pytest.approx(15.984)
 
@@ -1063,6 +1082,15 @@ def test_pdf_shop_catalog_uses_published_piece_specifications(env, parsed):
         assert sum(row.planned_weight or 0 for row in rebar_view(db)) == pytest.approx(15.984)
     selected, = catalog()
     assert (selected["position_no"], selected["total_count"]) == ("Д77", 8)
+    role.effective_role = "foreman"
+    assert [p["id"] for p in report_positions(node_id)] == [selected["id"]]
+    saved = api.post("/api/reports/1/work-items", json={"work_type_id": 2, "album_id": 1,
+                     "construction_id": node_id, "rebar_items": [{"position_id": selected["id"], "count": 3}]})
+    assert saved.status_code == 201, saved.text
+    work = saved.json()["work_items"][-1]
+    assert work["volume"] == pytest.approx(5.994)
+    assert work["rebar_items"][0]["position_id"] == selected["id"]
+    role.effective_role = "engineer"
 
     doc.revision = "01"
     sheet.tables[0].rows = [piece.model_copy(update={"pos": "Д80", "qty": Decimal("9"),
@@ -1073,10 +1101,12 @@ def test_pdf_shop_catalog_uses_published_piece_specifications(env, parsed):
     current, = catalog()
     assert (current["position_no"], current["total_count"]) == ("Д80", 9)
     assert current["id"] != selected["id"]
+    role.effective_role = "foreman"
+    assert [p["id"] for p in report_positions(node_id)] == [current["id"]]
+    assert report_positions(other_id) == []
 
     # A foreman can record production directly from the PDF catalog. The old
     # position stays in the database for historical records but cannot be used for new ones.
-    role.effective_role = "foreman"
     journal = "/api/rebar/shop/records"
     assert api.post(journal, json={"position_id": selected["id"], "count": 1}).status_code == 422
     record = api.post(journal, json={"position_id": current["id"], "count": 3}).raise_for_status().json()
