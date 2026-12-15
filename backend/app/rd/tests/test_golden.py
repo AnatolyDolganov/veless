@@ -10,6 +10,32 @@ from app.rd.pipeline import parse_document
 
 SAMPLE = Path(__file__).resolve().parents[4] / "2026.11.19 АГА02-03226-001-КЖ-44-РД-РЕВ00.pdf"
 VERTICAL_SAMPLE = SAMPLE.with_name("2026.10.30 АГА02-03226-001-КЖ-40-РД.pdf")
+PLATE_SAMPLE = SAMPLE.with_name("АГА02-03226-001-КЖ-41-РД.pdf")
+
+
+def test_plate_41_sheet3_schedules():
+    doc = parse_document(PLATE_SAMPLE)
+    rows = {r.pos: r for r in spec(doc, 3, "spec_rebar")}
+    assert len(rows) == 15
+    assert (rows["П1"].qty, rows["П1"].unit, rows["П1"].mass_total_kg) == (D("33626.42"), "м", D("53062.49"))
+    assert (rows["Кр1"].qty, rows["Кр1"].mass_total_kg) == (100, D("1192.15"))
+    assert [r.parent_pos for r in spec(doc, 3, "spec_assembly")] == ["Кр1"] * 3
+    coupler, = spec(doc, 3, "spec_coupler")
+    assert (coupler.pos, coupler.diameter_mm, coupler.qty) == ("Мф1", 25, 108)
+    details = tables(doc, 3, "details")
+    assert [len(t.details) for t in details] == [7, 7]
+    assert [r.pos for r in details[-1].details[-2:]] == ["П1", "Л1"]
+    assert {(r.element_mark, r.diameter_mm): r.mass_kg for r in vrs(doc, 3)} == {
+        ("Пп1", 10): D("2966.44"), ("Пп1", 16): D("53255.12"),
+        ("Пп2", 16): D("1192.15"), ("Пп2", 25): D("12807.02"),
+    }
+    schedule, = tables(doc, 3, "vrs")
+    assert {r.element_mark: r.mass_kg for r in schedule.vrs if r.subtotal_label == "Всего"} == {
+        "Пп1": D("56221.56"), "Пп2": D("13999.17"),
+    }
+    issues = [i for i in doc.issues if i.sheet_no == 3]
+    assert not any(i.code in ("E104", "E114") for i in issues)
+    assert {i.pos for i in issues if i.code == "E102"} == {"Л1", "Кр1"}
 
 
 def test_vertical_construction_schedules():
