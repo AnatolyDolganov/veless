@@ -21,7 +21,6 @@ import { enqueue, listQueue } from '../offline/queue';
 import { ShopDayPanel } from './ShopMyDay';
 import ShopProductionDetails from '../components/ShopProductionDetails';
 import { normalizePagePath } from '../pageAccess';
-import { weatherDisplay, weatherOptions, weatherSource } from '../weatherLocale';
 import {
   Area, Badge, Bar, Btn, Card, Check, DateInput, Empty, Field, Input, Loading,
   Modal, Notice, Num, PageHeader, Select, Table, cx,
@@ -527,7 +526,7 @@ export default function DailyReport({ shopWorkflow = false }) {
   const mobile = useMobileWorkflow();
   const mobileScreen = useMobileScreen();
   const { toast } = useToast();
-  const { t, lang } = useI18n();
+  const { t } = useI18n();
   const { refs: refsRaw, loading: refsLoading } = useRefs();
   const [sp, setSp] = useSearchParams();
   const navigate = useNavigate();
@@ -776,29 +775,9 @@ export default function DailyReport({ shopWorkflow = false }) {
         title: t('fact.place'), okText: t('daily.savedPlace'),
       })} />
   );
-  // Previously saved report conditions belong to the shift, separate from live MET conditions.
-  const savedWeather = <>
-    <Input list="report-weather-list" aria-label={t('weather.saved')}
-      key={`saved-weather-${data.id}-${lang}-${data.weather || ''}`}
-      defaultValue={weatherDisplay(data.weather, lang)} disabled={!canEdit || busy}
-      style={{ width: 150 }} placeholder={t('weather.saved')}
-      onBlur={(e) => {
-        const value = weatherSource(e.target.value, lang, data.weather);
-        if (value !== (data.weather || '')) saveSilently({
-          method: 'PATCH', path: `/api/reports/${rid}`, body: { weather: value },
-          title: t('fact.weather'), silent: true,
-        });
-        else clearPendingField('weather');
-      }} />
-    <datalist id="report-weather-list">
-      {weatherOptions.map((value) => <option key={value} value={weatherDisplay(value, lang)} />)}
-    </datalist>
-    {(data.temperature_min != null || data.temperature_max != null || data.wind != null) &&
-      <span className="small muted" title={t('weather.saved')}>
-        🌡 {data.temperature_min ?? '—'}…{data.temperature_max ?? '—'} °C
-        {' · '}💨 {data.wind ?? '—'} {t('weather.windUnit')}
-      </span>}
-  </>;
+  const reportWeather = data.shift === shift && (!date || data.report_date === date)
+    ? data.met_weather : null;
+  const weather = <CurrentWeather weather={reportWeather} timeZone={data.rollcall_timezone} />;
   const reportActions = <>
     <Btn kind="ghost" onClick={load} icon="⟳">{t('common.refresh')}</Btn>
     <Btn onClick={() => exportFile('shift.xlsx', 'otchet-za-smenu.xlsx')} icon="⬇">
@@ -966,8 +945,7 @@ export default function DailyReport({ shopWorkflow = false }) {
           <Card title={t('fact.place')}>
             <div className="btn-row daily-period">{period}</div>
             {location}
-            {savedWeather}
-            <CurrentWeather />
+            {weather}
           </Card>
         </>}
       </> : <>
@@ -976,11 +954,12 @@ export default function DailyReport({ shopWorkflow = false }) {
         subtitle={`${localize('site', data.site_id, data.site) || ''} · ${data.foreman ? data.foreman.full_name : ''}${data.foreman && data.foreman.code ? ` (${data.foreman.code})` : ''}`}
         right={(
           <>
-            {period}{location}{savedWeather}<CurrentWeather />{reportActions}
+            {period}{location}{reportActions}
           </>
         )}
       />
-        {reportStatus}
+        {weather}
+      {reportStatus}
       {!mobileScreen && progress}
 
       {!mobileScreen && !frozen && (

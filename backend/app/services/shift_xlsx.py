@@ -27,6 +27,7 @@ A4, альбомная ориентация, нормализованные шр
 from __future__ import annotations
 
 import base64
+from decimal import Decimal, ROUND_HALF_UP
 from datetime import date as _date
 from datetime import datetime
 from io import BytesIO
@@ -86,19 +87,10 @@ def _f(v, digits=1):
         return str(v)
 
 
-def weather_line(report) -> str:
-    """Погода смены: осадки + температура и ветер в зависимости от времени
-    смены (день/ночь) и даты смены — значения сохраняются по часам смены."""
-    parts = [report.weather or "—"]
-    tmin, tmax = report.temperature_min, report.temperature_max
-    if tmin is not None or tmax is not None:
-        if tmin is not None and tmax is not None and abs(float(tmax) - float(tmin)) < 0.05:
-            parts.append(f"{_f(tmin)} °C")
-        else:
-            parts.append(f"{_f(tmin)}…{_f(tmax)} °C")
-    if report.wind is not None:
-        parts.append(f"ветер {_f(report.wind)} км/ч")
-    return ", ".join(parts)
+def _met_fixed(value: float, digits: int = 1) -> str:
+    # Match JavaScript toFixed in the web report, including exact ties.
+    number = Decimal.from_float(float(value) or 0.0)
+    return format(number.quantize(Decimal(1).scaleb(-digits), rounding=ROUND_HALF_UP), "f")
 
 
 def met_weather_line(report) -> str | None:
@@ -109,11 +101,11 @@ def met_weather_line(report) -> str | None:
     timezone_name = settings.rollcall_timezone
     time = instant.astimezone(ZoneInfo(timezone_name)).strftime("%d.%m.%Y %H:%M")
     period = data.get("precipitation_period_hours", 1)
-    return (f'MET Norway · {time} ({timezone_name}){" · устарели" if data.get("stale") else ""}; '
-            f'{data["text_ru"]}; {_f(data["temp_c"])} °C, ощущается {_f(data["feels_like_c"])} °C; '
-            f'ветер {_f(data["wind_ms"])} м/с, направление {_f(data["wind_dir"], 0)}°; '
-            f'влажность {_f(data["humidity"], 0)}%; '
-            f'осадки {_f(data["precipitation_mm"], 1)} мм за {period} ч')
+    return (f'{data["text_ru"]}; {_met_fixed(data["temp_c"])} °C, ощущается {_met_fixed(data["feels_like_c"])} °C; '
+            f'ветер {_met_fixed(data["wind_ms"])} м/с, направление {_met_fixed(data["wind_dir"], 0)}°; '
+            f'влажность {_met_fixed(data["humidity"], 0)}%; '
+            f'осадки {_met_fixed(data["precipitation_mm"], 1)} мм за {period} ч\n'
+            f'{time} ({timezone_name}){" · данные устарели" if data.get("stale") else ""}')
 
 
 def _ru_date(d) -> str:
@@ -333,12 +325,10 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
          "Подрядчик", contractor),
         ("Ф.И.О. прораба (мастера)", foreman.full_name,
          "Шифр прораба", foreman.code or "—"),
-        ("Погода", weather_line(report),
+        ("Погода · MET Norway", met_weather_line(report) or "Нет данных для этой смены",
          "Статус отчёта", {"draft": "черновик", "submitted": "отправлен",
                            "verified": "проверен", "returned": "возвращён"}.get(report.status, report.status)),
     ]
-    if met_line := met_weather_line(report):
-        head_rows.append(("MET Norway", met_line, "", ""))
     for left_label, left_val, right_label, right_val in head_rows:
         put(r, 1, 2, left_label, font=BODY_BOLD, fill=TOTAL_FILL)
         put(r, 3, 6, left_val, align=CENTER)

@@ -21,7 +21,7 @@ from app.services.current_weather import CurrentWeather, WeatherUnavailable
 
 def sample():
     return CurrentWeather(
-        temp_c=-4.5, feels_like_c=-9.1, wind_ms=3, wind_dir=180, humidity=86,
+        temp_c=-4.5, feels_like_c=-9.1, wind_ms=3.25, wind_dir=180.5, humidity=86.5,
         precipitation_mm=1.2, precipitation_period_hours=1, symbol_code="snow",
         text_ru="Снег", icon="❄️", updated_at=datetime(2026, 6, 1, 3, tzinfo=timezone.utc),
         stale=False,
@@ -69,18 +69,29 @@ class ReportWeatherTest(TestCase):
         report = self.client.get("/api/reports/1").json()
         self.assertEqual((report["weather"], report["temperature_min"], report["temperature_max"], report["wind"]),
                          ("ясно", 1, 7, 8))
-        self.assertEqual(report["met_weather"]["wind_dir"], 180)
+        self.assertEqual(report["met_weather"]["wind_dir"], 180.5)
+        summary = ("Снег; -4.5 °C, ощущается -9.1 °C; ветер 3.3 м/с, направление 181°; "
+                   "влажность 87%; осадки 1.2 мм за 1 ч")
+        self.assert_rendered_weather(summary)
+
+    def assert_rendered_weather(self, expected):
         for endpoint in ("shift.xlsx", "full.xlsx"):
             result = self.client.get(f"/api/reports/1/{endpoint}")
             self.assertEqual(result.status_code, 200)
             sheet = load_workbook(BytesIO(result.content), data_only=True).worksheets[0]
             content = " ".join(str(cell.value or "") for row in sheet for cell in row)
-            for value in ("MET Norway", "-4.5 °C", "-9.1 °C", "86%", "1.2 мм", "01.06.2026"):
-                self.assertIn(value, content)
+            self.assertEqual(content.count("MET Norway"), 1)
+            self.assertIn(expected, content)
+            self.assertNotIn("ясно", content)
+            self.assertNotIn("км/ч", content)
         html = self.client.get("/api/reports/1/print")
         self.assertEqual(html.status_code, 200)
-        self.assertIn("MET Norway", html.text)
-        self.assertIn("-4.5 °C", html.text)
+        self.assertEqual(html.text.count("MET Norway"), 1)
+        self.assertIn(expected, html.text)
+        self.assertNotIn("ясно", html.text)
+
+    def test_exports_do_not_use_legacy_weather_when_met_snapshot_is_missing(self):
+        self.assert_rendered_weather("Нет данных для этой смены")
 
     def test_access_status_unavailable_and_historical_time(self):
         self.actor.id = 2
