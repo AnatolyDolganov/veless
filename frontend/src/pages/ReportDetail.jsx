@@ -233,10 +233,10 @@ function ReportDetailForId({ rid }) {
           { key: 'no', title: '№', num: true },
           { key: 'work_type', title: 'Вид работ', render: (r) => (
             <>{r.work_type} <CatalogReviewBadge item={r} />
-              {r.construction && <div className="tiny muted">{constructionLabel(r.construction)}</div>}{r.is_hidden && <Badge kind="info">скрытые</Badge>}{r.is_auto && <Badge kind="brand">цех</Badge>}<ShopProductionDetails records={r.shop_records} /></>
+              {r.construction && <div className="tiny muted">{constructionLabel(r.construction)}</div>}{r.is_hidden && <Badge kind="info">скрытые</Badge>}{r.is_auto && <Badge kind="brand">цех</Badge>}<ShopProductionDetails albums={r.shop_albums} /></>
           ) },
           { key: 'work_place_path', title: 'Место выполнения' },
-          { key: 'volume', title: 'Объём', num: true, render: (r) => `${nf(r.volume, 2)} ${r.unit || ''}` },
+          { key: 'volume', title: 'Объём', num: true, render: (r) => `${nf(r.volume, r.is_shop ? 3 : 2)} ${r.unit || ''}` },
           { key: 'planned_volume', title: 'План', num: true, render: (r) => (r.planned_volume ? nf(r.planned_volume, 2) : '—') },
           { key: 'percent', title: '%', num: true, render: (r) => (
             <div style={{ minWidth: 74 }}>

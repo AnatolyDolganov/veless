@@ -45,11 +45,13 @@ def _bootstrap() -> dict:
         users = db.scalar(select(func.count(User.id))) or 0
         workers = db.scalar(select(func.count(Worker.id))) or 0
         shop = db.scalar(select(func.count(ShopRecord.id))) or 0
+        from .services.shop_autofact import reconcile_legacy_shop_facts
         from .services.workbook_catalog import bind_rows
         from .services.site_catalog import lock_catalog
         db.commit()
         lock_catalog(db)
         bind_rows(db)
+        reconcile_legacy_shop_facts(db)
         for code, title in ROLE_TITLES.items():
             if db.get(AccessRole, code) is None:
                 db.add(AccessRole(code=code, title=title, permissions=staff_grants(code), page_modes={}))

@@ -369,7 +369,7 @@ def body(s: Suite) -> None:
                                        "date_from": day.isoformat(),
                                        "date_to": day.isoformat(), "limit": 100}).json()
     s.check("авто-факт виден в журнале фактов",
-            any(x.get("client_uid") == f"shop:{md1['foreman_id']}:{day.isoformat()}"
+            any(x.get("client_uid") == f"shop:{md1['foreman_id']}:{day.isoformat()}:day"
                 for x in fl["items"]), str([x.get("client_uid") for x in fl["items"]][:3]))
     fdet = eng.get(f"/api/facts/{af['id']}").json()
     s.check("в описании авто-факта — исполнитель «Арматурный цех»",
@@ -380,7 +380,7 @@ def body(s: Suite) -> None:
     s.check("ручное создание авто-факта с тем же client_uid закрыто",
             pro.post("/api/facts", json={
                 "work_type_id": shop_wt["id"], "fact_date": day.isoformat(), "volume": 10,
-                "client_uid": f"shop:{md1['foreman_id']}:{day.isoformat()}"}).status_code
+                "client_uid": f"shop:{md1['foreman_id']}:{day.isoformat()}:day"}).status_code
             in (400, 403, 409, 422), True)
 
     r2 = shop.patch(f"/api/rebar/shop/records/{rid}", json={

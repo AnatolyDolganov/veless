@@ -714,7 +714,7 @@ export default function DailyReport({ shopWorkflow = false }) {
     if ((await listQueue()).length) { toast(t('rollcall.pendingQueue'), 'warn', 8000); return; }
     setBusy(true);
     try {
-      await post(`/api/reports/${rid}/rollcall/confirm`, { front: frontDraft });
+      await post(`/api/reports/${rid}/rollcall/confirm`, isReinforcement ? {} : { front: frontDraft });
       await load();
       if (shopWorkflow && !mobile) setTab('works');
       toast(t('rollcall.confirmed'), 'ok');
@@ -873,7 +873,7 @@ export default function DailyReport({ shopWorkflow = false }) {
     )}
   </>;
   const confirmButton = canEdit && (<Btn kind="primary" data-rollcall-confirm="true" disabled={busy} onClick={confirmRollcall}>{t(data.rollcall_at ? 'rollcall.confirmAgain' : 'rollcall.confirm')}</Btn>);
-  const frontField = (
+  const frontField = !isReinforcement && (
     <Field label={t('rollcall.front')}>
         <Area value={frontDraft} disabled={!canEdit || busy} maxLength={4000}
           onChange={(e) => setFrontDraft(e.target.value)}
@@ -1085,7 +1085,7 @@ export default function DailyReport({ shopWorkflow = false }) {
                 {r.construction && <div className="tiny muted">{constructionLabel(r.construction, t('daily.group'))}</div>}
                 {r.is_hidden && <Badge kind="info">{t('daily.hidden')}</Badge>}
                 {r.is_auto && <Badge kind="brand">{t('daily.shop')}</Badge>}
-                <ShopProductionDetails records={r.shop_records} />
+                <ShopProductionDetails albums={r.shop_albums} />
                 {r.unit && <span className="muted tiny"> · {r.unit}</span>}
               </>
             ) },
@@ -1095,7 +1095,7 @@ export default function DailyReport({ shopWorkflow = false }) {
                 ? <span className="muted" title={t('place.inherit')}>{r.work_place_path || '—'}</span>
                 : (r.work_place_path || '—')
             ) },
-            { key: 'volume', title: t('fact.volume'), num: true, render: (r) => nf(r.volume, 2) },
+            { key: 'volume', title: t('fact.volume'), num: true, render: (r) => nf(r.volume, r.is_shop ? 3 : 2) },
             /* Столбцы «План», «%», «Арматура, кг», «Причина отклонения» из
                 списка убраны — эти данные доступны в карточке работы (✎). */
             { key: 'status', title: t('daily.status'), render: (r) => <Badge kind={r.status === 'done' || r.status === 'accepted' ? 'ok' : 'info'}>{t(STATUS_KEYS[r.status] || r.status)}</Badge> },
@@ -1163,6 +1163,12 @@ export default function DailyReport({ shopWorkflow = false }) {
             { key: 'quantity', title: 'Количество', num: true, render: (r) => nf(r.quantity, 2) },
             { key: 'unit', title: 'Ед.' },
             { key: 'work_item_id', title: 'Работа', render: (r) => {
+              if (isReinforcement) {
+                const assignments = data.work_items.flatMap((item) => item.workers
+                  .filter((worker) => worker.worker_id === r.worker_id)
+                  .map((worker) => <div key={item.id}>№{item.no} {item.work_type} · {nf(worker.hours, 2)} ч</div>));
+                return assignments.length ? assignments : '—';
+              }
               const it = data.work_items.find((x) => x.id === r.work_item_id);
               return it ? `№${it.no} ${it.work_type}` : '—';
             } },
@@ -1201,7 +1207,7 @@ export default function DailyReport({ shopWorkflow = false }) {
 
       {mobileStep === 'timesheet' && (
         <Card title={t('report.timesheet')}
-          subtitle="Часы рассчитываются по работам. Здесь можно задать часы вручную."
+          subtitle={isReinforcement ? "Изготовление деталей занимает оставшееся время смены. Здесь можно задать длительность вручную." : "Часы рассчитываются по работам. Здесь можно задать часы вручную."}
           right={canEdit && (
             <Btn kind="primary" disabled={busy || !editedHours.length} onClick={async () => {
               const saved = await send({
@@ -1226,6 +1232,12 @@ export default function DailyReport({ shopWorkflow = false }) {
                 onChange={(e) => setHoursDraft((p) => ({ ...p, [r.id]: e.target.value }))} />
             ) : nf(r.hours, 1)) },
             { key: 'work_item_id', title: 'Работа', render: (r) => {
+              if (isReinforcement) {
+                const assignments = data.work_items.flatMap((item) => item.workers
+                  .filter((worker) => worker.worker_id === r.worker_id)
+                  .map((worker) => <div key={item.id}>№{item.no} {item.work_type} · {nf(worker.hours, 2)} ч</div>));
+                return assignments.length ? assignments : '—';
+              }
               const it = data.work_items.find((x) => x.id === r.work_item_id);
               return it ? `№${it.no} ${it.work_type}` : '—';
             } },

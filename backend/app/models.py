@@ -962,16 +962,22 @@ class ShiftRollcall(Base):
 
     __table_args__ = (UniqueConstraint("report_id", "worker_id", name="uq_rollcall_worker"),)
 
+    @property
+    def automatic_hours(self) -> bool:
+        return self.hours_manual is False or (self.hours_manual is None and self.hours == settings.shift_hours)
+
     @hybrid_property
     def effective_hours(self) -> float:
         if not self.present:
             return 0.0
-        automatic = self.hours_manual is False or (
-            self.hours_manual is None and self.hours == settings.shift_hours
-        )
-        if automatic:
-            entries = [w.hours or 0 for item in self.report.work_items
+        if self.automatic_hours:
+            items = self.report.work_items
+            entries = [w.hours or 0 for item in items
                        for w in item.workers if w.worker_id == self.worker_id]
+            if self.report.foreman.role == "reinforcement":
+                if any(item.is_auto and item.work_type and item.work_type.is_shop for item in items):
+                    return 10.0
+                return min(10.0, sum(entries) if entries else float(self.hours or 0))
             if entries:
                 return sum(entries)
         return float(self.hours or 0)
@@ -988,9 +994,20 @@ class ShiftRollcall(Base):
         )
         automatic = or_(cls.hours_manual.is_(False),
                         and_(cls.hours_manual.is_(None), cls.hours == settings.shift_hours))
+        workshop = (
+            select(User.role).select_from(ShiftReport).join(User, User.id == ShiftReport.foreman_id)
+            .where(ShiftReport.id == cls.report_id).correlate(cls).scalar_subquery() == "reinforcement"
+        )
+        has_fabrication = (
+            select(ShiftWorkItem.id).join(WorkType, WorkType.id == ShiftWorkItem.work_type_id)
+            .where(ShiftWorkItem.report_id == cls.report_id, ShiftWorkItem.is_auto.is_(True),
+                   WorkType.is_shop.is_(True)).correlate(cls).exists()
+        )
+        total = func.coalesce(work_hours, cls.hours, 0.0)
         return case(
             (cls.present.is_(False), 0.0),
-            (automatic, func.coalesce(work_hours, cls.hours, 0.0)),
+            (automatic & workshop, case((has_fabrication | (total > 10), 10.0), else_=total)),
+            (automatic, total),
             else_=func.coalesce(cls.hours, 0.0),
         )
 

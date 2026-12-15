@@ -7,7 +7,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'backend'))
 from app.routers.reports import _rollcall_deadline_utc
-from _harness import Suite, run, today
+from _harness import Suite, run, today, uid
 
 
 def body(s):
@@ -48,6 +48,56 @@ def body(s):
         legacy = pro.get('/api/daily-report', params={'on_date':(day-timedelta(days=3)).isoformat()}).raise_for_status().json()
         legacy = pro.post(f"/api/reports/{legacy['id']}/rollcall", json={'worker_id':ids[2]}).raise_for_status().json()
         s.check('старый API по-прежнему подаёт перекличку', bool(legacy['rollcall_at']))
+
+        with closing(s.client('admin')) as admin, closing(s.client()) as reinforcement:
+            settings = {'title': 'Прораб арматурного цеха', 'work_mode': 'foreman',
+                        'page_modes': {'/daily-report': 'menu', '/shop/my-day': 'menu'}}
+            role = admin.post('/api/admin/access/roles', json={
+                **settings, 'code': 'reinforcement',
+            }).raise_for_status().json()
+            credentials = {'username': uid('rebar'), 'password': 'test-rebar-123'}
+            admin.post('/api/users', json={**credentials, 'full_name': 'Прораб цеха',
+                                          'role': 'reinforcement'}).raise_for_status()
+            s.login(reinforcement, **credentials)
+            for shift in ('day', 'night'):
+                own = reinforcement.get('/api/daily-report', params={
+                    'on_date': day.isoformat(), 'shift': shift,
+                }).raise_for_status().json()
+                own_path = f"/api/reports/{own['id']}"
+                added = reinforcement.post(own_path + '/rollcall', json={
+                    'worker_id': ids[0], 'draft_only': True,
+                }).raise_for_status().json()
+                s.eq(f'{shift}: сотрудник добавлен в черновик', added['rollcall_at'], None)
+                sent = reinforcement.post(own_path + '/rollcall/confirm', json={})
+                s.status(f'{shift}: цех подаёт явку без фронта', sent, 200)
+                if sent.is_success:
+                    s.check(f'{shift}: явка подана', bool(sent.json()['rollcall_at'])
+                            and sent.json()['totals']['brigade_present'] == 1)
+
+            # Старый текст не должен исчезать при подтверждении формы без поля фронта.
+            own_path = f"/api/reports/{own['id']}"
+            reinforcement.patch(own_path, json={'rollcall_front': 'Исторический фронт'}).raise_for_status()
+            sent = reinforcement.post(own_path + '/rollcall/confirm', json={}).raise_for_status().json()
+            s.eq('без поля прежний фронт сохранён', sent['rollcall_front'], 'Исторический фронт')
+            s.check('повторная подача фиксирует уточнение', bool(sent['rollcall_updated_at']))
+            s.eq('фронт доступен в отчёте офиса', office.get(own_path).raise_for_status().json()['rollcall_front'],
+                 'Исторический фронт')
+            s.status('админ подаёт перекличку цеха по роли владельца',
+                     admin.post(own_path + '/rollcall/confirm', json={}), 200)
+
+            # Базовая роль не должна скрывать назначенный код роли цеха.
+            admin.put('/api/admin/access/roles/reinforcement', json={
+                **settings, 'base_role': 'foreman', 'revision': role['revision'],
+            }).raise_for_status()
+            s.status('правило сохраняется при базовой роли foreman',
+                     reinforcement.post(own_path + '/rollcall/confirm', json={}), 200)
+            absent = reinforcement.post(own_path + '/rollcall', json={
+                'worker_id': ids[1], 'present': False, 'draft_only': True,
+            }).raise_for_status().json()
+            absent_id = next(row['id'] for row in absent['rollcall'] if row['worker_id'] == ids[1])
+            reinforcement.patch(own_path + f'/rollcall/{absent_id}', json={'absence_reason': 'не вышел'}).raise_for_status()
+            s.status('в цехе причина отсутствия по-прежнему обязательна',
+                     reinforcement.post(own_path + '/rollcall/confirm', json={}), 422)
 
 if __name__ == '__main__':
     raise SystemExit(run(Suite('s35', 'Подача численности в начале смены'), body))

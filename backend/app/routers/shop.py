@@ -6,9 +6,9 @@
     инженер/админ — офисный контроль любых записей;
   * ручной ввод (инженер/админ): позиция из свода + штуки (+ длина/вес 1 м при
     отклонении) — вес считает сервер;
-  * выпуск прораба за день формирует ОДИН авто-факт работы
+  * выпуск прораба за смену формирует авто-факт работы
     «Изготовление арматурных деталей», который попадает в его ежедневный отчёт;
-  * отправленный отчёт замораживает день цеха (409) до возврата офисом;
+  * отправленный отчёт замораживает смену цеха (409) до возврата офисом;
   * импортные записи (source='import') заменяются перезагрузкой файла,
     введённые в системе (source='manual') сохраняются;
   * экспорт журнала в Excel с фирменной шапкой.
@@ -37,7 +37,7 @@ from ..models import (
     WorkFact,
     WorkType,
 )
-from ..schemas import ShopRecordIn
+from ..schemas import SHIFT, ShopRecordIn
 from ..security import (
     ADMIN,
     ENGINEER,
@@ -50,11 +50,15 @@ from ..security import (
     require_roles,
 )
 from ..services import exports
-from ..services.rebar import match_position, recalc_position_totals
+from ..services.rebar import match_position, position_weight_per_meter, recalc_position_totals
 from ..services.shop_autofact import (
-    assert_day_editable,
-    day_frozen,
-    day_weight,
+    SHIFTS,
+    SHIFT_NAME,
+    assert_shift_editable,
+    shift_frozen,
+    shift_records_query,
+    shift_weight,
+    shop_fact_uid,
     sync_auto_fact,
 )
 from ..services.rebar import rebar_view, workbook_shop
@@ -343,7 +347,7 @@ def shop_record_detail(rid: int, db: DbDep, user=Depends(current_user)):
     if is_foreman(user) and r.created_by_id != user.id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Прораб видит только свои записи цеха")
     d = record_dict(r)
-    d["frozen"] = bool(r.created_by_id and day_frozen(db, r.created_by_id, r.record_date))
+    d["frozen"] = bool(r.created_by_id and shift_frozen(db, r.created_by_id, r.record_date, r.shift or "day"))
     d["can_edit"] = (user.effective_role == ADMIN or (user.effective_role in OFFICE and r.source == "manual")
                      or (is_foreman(user) and r.created_by_id == user.id
                          and r.source == "manual" and not d["frozen"]))
@@ -356,9 +360,12 @@ def create_shop_entry_internal(db: Session, payload: dict[str, Any], user: User)
     return _create(db, data, user, request=None)
 
 
-def _resolve_position(db: Session, data: ShopRecordIn) -> RebarPosition | None:
+def _resolve_position(db: Session, data: ShopRecordIn, *, current_id: int | None = None) -> RebarPosition | None:
     if data.position_id:
-        return get_or_404(db, RebarPosition, data.position_id, "Позиция свода армирования")
+        pos = get_or_404(db, RebarPosition, data.position_id, "Позиция свода армирования")
+        if pos.id != current_id and (not pos.is_active or (pos.album and not pos.album.is_active)):
+            raise HTTPException(422, "Позиция отсутствует в действующем своде армирования")
+        return pos
     return None
 
 
@@ -367,9 +374,10 @@ def _create(db: Session, data: ShopRecordIn, user: User, request: Request | None
         ensure_roles(user, OFFICE)
     day = data.record_date or _date.today()
     creator_id = user.id
+    shift = data.shift or "day"
+    assert_shift_editable(db, user, creator_id, day, shift)
     if is_foreman(user):
         # прораб/мастер цеха вносит только свой день
-        assert_day_editable(db, user, user.id, day)
         if abs((_date.today() - day).days) > 3:
             raise HTTPException(status.HTTP_400_BAD_REQUEST,
                                 "Прораб вносит записи цеха за текущий день (±3 дня)")
@@ -388,14 +396,14 @@ def _create(db: Session, data: ShopRecordIn, user: User, request: Request | None
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Количество должно быть больше нуля")
 
     length = data.length if data.length is not None else pos.length
-    wpm = data.weight_per_meter if data.weight_per_meter is not None else pos.weight_per_meter
+    wpm = position_weight_per_meter(pos, data.weight_per_meter)
     weight = round(float(data.count) * float(length or 0) * float(wpm or 0), 3)
     if weight <= 0:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                             "Не удалось рассчитать вес: укажите длину и вес 1 м")
 
     note = data.note
-    if data.length is not None or data.weight_per_meter is not None:
+    if length != pos.length or wpm != position_weight_per_meter(pos):
         note = (note or "") + " [отклонение от свода: длина/вес 1 м указаны вручную]".strip()
 
     rec = ShopRecord(
@@ -403,15 +411,15 @@ def _create(db: Session, data: ShopRecordIn, user: User, request: Request | None
         construct=pos.construct, element=pos.element, position_no=pos.position_no,
         diameter=pos.diameter, grade=pos.grade, material_type_id=pos.material_type_id,
         count=data.count, length=length, weight_per_meter=wpm, weight=weight,
-        brigade=data.brigade, shift=(data.shift or "day"), source="manual", linked=True,
+        brigade=data.brigade, shift=shift, source="manual", linked=True,
         note=(note or None), created_by_id=creator_id, client_uid=data.client_uid,
     )
     db.add(rec)
     db.flush()
-    recalc_position_totals(db, {pos.id})
+    recalc_position_totals(db, {pos.id}, commit=False)
+    sync_auto_fact(db, creator_id, day, shift)
     db.commit()
     db.refresh(rec)
-    sync_auto_fact(db, creator_id, day)
     write_audit(db, action="shop_record_create", user=user, request=request,
                 entity="shop_record", entity_id=rec.id,
                 detail={"date": day.isoformat(), "count": rec.count, "weight": rec.weight})
@@ -434,12 +442,17 @@ def update_shop_record(rid: int, payload: ShopRecordIn, request: Request, db: Db
                             "(или заменяется перезагрузкой файла)")
     if is_foreman(user) and rec.created_by_id != user.id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Нельзя править чужую запись цеха")
-    assert_day_editable(db, user, rec.created_by_id or user.id, rec.record_date)
-    if is_foreman(user) and rec.source == "import":
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Прораб правит только свои ручные записи")
+    creator = rec.created_by_id
+    old_day, old_shift = rec.record_date, rec.shift or "day"
+    day, shift = payload.record_date or old_day, payload.shift or old_shift
+    if creator is not None:
+        for edit_day, edit_shift in sorted({(old_day, old_shift), (day, shift)}):
+            assert_shift_editable(db, user, creator, edit_day, edit_shift)
+    if is_foreman(user) and day != old_day and abs((_date.today() - day).days) > 3:
+        raise HTTPException(400, "Прораб вносит записи цеха за текущий день (±3 дня)")
 
-    old_weight, old_pos, old_day = rec.weight, rec.position_id, rec.record_date
-    pos = _resolve_position(db, payload) or rec.position
+    old_weight, old_pos = rec.weight, rec.position_id
+    pos = _resolve_position(db, payload, current_id=rec.position_id) or rec.position
     if pos is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Позиция свода не указана")
     rec.position_id = pos.id
@@ -449,27 +462,28 @@ def update_shop_record(rid: int, payload: ShopRecordIn, request: Request, db: Db
     rec.material_type_id = pos.material_type_id
     rec.count = payload.count if payload.count else rec.count
     rec.length = payload.length if payload.length is not None else pos.length
-    rec.weight_per_meter = payload.weight_per_meter if payload.weight_per_meter is not None \
-        else pos.weight_per_meter
+    rec.weight_per_meter = position_weight_per_meter(pos, payload.weight_per_meter)
     rec.weight = round(float(rec.count) * float(rec.length or 0) * float(rec.weight_per_meter or 0), 3)
+    if rec.weight <= 0 and rec.source == "manual":
+        raise HTTPException(422, "Не удалось рассчитать вес: укажите длину и вес 1 м")
     if payload.brigade is not None:
         rec.brigade = payload.brigade
     if payload.shift is not None:
         rec.shift = payload.shift
     if payload.note is not None:
         rec.note = payload.note
-    if payload.length is not None or payload.weight_per_meter is not None:
+    if rec.length != pos.length or rec.weight_per_meter != position_weight_per_meter(pos):
         marker = "[отклонение от свода: длина/вес 1 м указаны вручную]"
         rec.note = ((rec.note or "") + " " + marker).strip() if marker not in (rec.note or "") \
             else rec.note
     if payload.record_date is not None:
         rec.record_date = payload.record_date
     rec.linked = True
+    recalc_position_totals(db, {p for p in (old_pos, pos.id) if p}, commit=False)
+    if creator is not None:
+        for affected_day, affected_shift in sorted({(old_day, old_shift), (day, shift)}):
+            sync_auto_fact(db, creator, affected_day, affected_shift)
     db.commit()
-    recalc_position_totals(db, {p for p in (old_pos, pos.id) if p})
-    sync_auto_fact(db, rec.created_by_id or user.id, rec.record_date)
-    if old_day != rec.record_date:
-        sync_auto_fact(db, rec.created_by_id or user.id, old_day)
     write_audit(db, action="shop_record_update", user=user, request=request,
                 entity="shop_record", entity_id=rid,
                 detail={"weight_before": old_weight, "weight_after": rec.weight})
@@ -484,20 +498,22 @@ def delete_shop_record(rid: int, request: Request, db: DbDep, user=Depends(curre
                             "Импортная запись удаляется только администратором")
     if is_foreman(user) and rec.created_by_id != user.id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Нельзя удалить чужую запись цеха")
-    assert_day_editable(db, user, rec.created_by_id or user.id, rec.record_date)
-    pos_id, day, creator = rec.position_id, rec.record_date, rec.created_by_id or user.id
+    pos_id, day, shift, creator = rec.position_id, rec.record_date, rec.shift or "day", rec.created_by_id
+    if creator is not None:
+        assert_shift_editable(db, user, creator, day, shift)
     db.delete(rec)
-    db.commit()
     if pos_id:
-        recalc_position_totals(db, {pos_id})
-    sync_auto_fact(db, creator, day)
+        recalc_position_totals(db, {pos_id}, commit=False)
+    if creator is not None:
+        sync_auto_fact(db, creator, day, shift)
+    db.commit()
     write_audit(db, action="shop_record_delete", user=user, request=request,
                 entity="shop_record", entity_id=rid)
     return {"ok": True, "deleted": rid}
 
 
 @router.get("/my-day")
-def my_day(db: DbDep, user=Depends(current_user), on_date: str | None = None):
+def my_day(db: DbDep, user=Depends(current_user), on_date: str | None = None, shift: SHIFT = "day"):
     """Ежедневный ввод прораба/мастера цеха: свои записи за день + авто-факт."""
     ensure_page_read_roles(user, (FOREMAN, ADMIN))
     day = parse_date(on_date) or _date.today()
@@ -505,14 +521,13 @@ def my_day(db: DbDep, user=Depends(current_user), on_date: str | None = None):
     if user.effective_role == ADMIN:
         foremen = list(db.scalars(select(User).where(User.effective_role == FOREMAN)).all())
         target_id = foremen[0].id if foremen else user.id
-    total, count = day_weight(db, target_id, day)
-    records = list(db.scalars(select(ShopRecord).where(
-        ShopRecord.created_by_id == target_id, ShopRecord.record_date == day)
-        .order_by(ShopRecord.id)).all())
-    fact = db.scalar(select(WorkFact).where(WorkFact.client_uid == f"shop:{target_id}:{day.isoformat()}"))
-    frozen = day_frozen(db, target_id, day)
+    total, count = shift_weight(db, target_id, day, shift)
+    records = db.scalars(select(ShopRecord).where(*shift_records_query(target_id, day, shift))
+                         .order_by(ShopRecord.id)).all()
+    fact = db.scalar(select(WorkFact).where(WorkFact.client_uid == shop_fact_uid(target_id, day, shift)))
+    frozen = shift_frozen(db, target_id, day, shift)
     return {
-        "date": day.isoformat(),
+        "date": day.isoformat(), "shift": shift,
         "foreman_id": target_id,
         "records": [record_dict(r) for r in records],
         "totals": {"weight": total, "records": count},
@@ -524,8 +539,8 @@ def my_day(db: DbDep, user=Depends(current_user), on_date: str | None = None):
         "work_type": SHOP_WORK_TYPE,
         "frozen": bool(frozen),
         "frozen_report_id": frozen.id if frozen else None,
-        "banner": (f"День заморожен: отчёт #{frozen.id} отправлен" if frozen
-                   else "Внесите выпуск цеха за день — работа «Изготовление арматурных деталей» "
+        "banner": (f"Смена закрыта: отчёт #{frozen.id} отправлен" if frozen
+                   else f"{SHIFT_NAME[shift]} смена. Внесите выпуск цеха — работа «Изготовление арматурных деталей» "
                         "попадёт в ежедневный отчёт автоматически"),
     }
 
@@ -575,7 +590,9 @@ def shop_reload(request: Request, db: DbDep, admin=Depends(require_roles(ADMIN))
         ShopRecord.created_by_id.is_not(None))).all()}
     for c in creators:
         for d in days:
-            sync_auto_fact(db, c, d)
+            for shift in SHIFTS:
+                sync_auto_fact(db, c, d, shift)
+    db.commit()
     write_audit(db, action="shop_reload", user=admin, request=request, entity="shop_record",
                 detail=stats)
     return {"ok": True, "stats": stats}
@@ -588,7 +605,8 @@ def shop_verify(db: DbDep, admin=Depends(require_roles(ADMIN))):
 
 
 def _shop_positions(db: Session):
-    return (p for p in rebar_view(db, position_catalog=True) if isinstance(p.id, int))
+    return (p for p in rebar_view(db, position_catalog=True)
+            if isinstance(p.id, int) and (p.album is None or p.album.is_active))
 
 
 @router.get("/position-catalog")
