@@ -7,12 +7,14 @@ from pathlib import Path
 import pymupdf
 import pytest
 from openpyxl import load_workbook
+from PIL import Image
 
 from app.rd import repository
 from app.rd.export import workbook
 from app.rd.extract import Grid, Text, trim_frame
 from app.rd.pipeline import parse_document
 from app.rd.schemas import TableKind
+from app.rd.worker import render_sketch
 
 SAMPLE = Path(__file__).resolve().parents[4] / "2026.11.19 АГА02-03226-001-КЖ-44-РД-РЕВ00.pdf"
 VERTICAL_SAMPLE = SAMPLE.with_name("2026.10.30 АГА02-03226-001-КЖ-40-РД.pdf")
@@ -21,6 +23,39 @@ ROUND_COLUMN_SAMPLE = SAMPLE.with_name("АГА02-03226-001-КЖ-37-РД.pdf")
 BEAM_SAMPLE = SAMPLE.with_name("АГА02-03226-001-КЖ-33-РД.pdf")
 FOUNDATION_SAMPLE = SAMPLE.with_name("АГА02-03226-001-КЖ-05-РД.pdf")
 FLOOR_R1_SAMPLE = SAMPLE.with_name("2026.12.08 АГА02-03226-001-КЖ-42-РД-РЕВ01.pdf")
+ROTATED_SAMPLE = SAMPLE.with_name("2026.12.15 АГА02-03226-001-КЖ-45-РД-РЕВ00.pdf")
+
+
+def test_rotated_album_with_incomplete_unicode_map():
+    doc = parse_document(ROTATED_SAMPLE)
+    assert (doc.cipher_norm, doc.revision) == ("АГА02-03226-001-КЖ-45-РД", "00")
+    assert [s.sheet_no for s in doc.sheets] == list(range(10))
+    assert not doc.sheets[1].tables  # The listed specifications are references, not tables.
+    assert not doc.sheets[9].tables  # The lightning protection drawing has no specification.
+
+    concrete = spec(doc, 2, "spec_concrete") + spec(doc, 3, "spec_concrete")
+    assert len(concrete) == 10
+    assert (concrete[1].pos, concrete[1].qty, concrete[1].volume_m3) == ("К5", 5, D("4.23"))
+    assert concrete[1].concrete_class is None and concrete[1].uncertain
+    assert (concrete[4].pos, concrete[4].concrete_class, concrete[4].volume_m3) == ("Ст1", "В30", D("13.80"))
+    assert any(i.sheet_no == 2 and "К5: класс бетона не указан" in i.message for i in doc.issues)
+
+    assert [len(spec(doc, n, "spec_rebar")) for n in (4, 5, 6, 7, 8)] == [5, 7, 4, 5, 25]
+    first = spec(doc, 4, "spec_rebar")[0]
+    assert (first.pos, first.element_mark, first.qty, first.mass_total_kg) == ("Г1", "К4", 12, D("241.9"))
+    coupler, = spec(doc, 8, "spec_coupler")
+    assert (coupler.pos, coupler.qty) == ("Мф1", 174)
+    assert {r.diameter_mm: r.mass_kg for r in vrs(doc, 4)} == {12: D("198.4"), 16: D("421.8"), 28: D("580.1")}
+
+    details = tables(doc, 4, "details")[0].details
+    assert len(details) == 5
+    with pymupdf.open(ROTATED_SAMPLE) as pdf:
+        page = pdf[4]
+        assert page.rotation == 90
+        box = pymupdf.Rect(details[0].sketch_bbox)
+        assert box in page.rect and box.width > box.height
+        with Image.open(BytesIO(render_sketch(page, box))) as image:
+            assert image.width > image.height and image.convert("L").getextrema()[0] < 64
 
 
 def test_floor_revision_recovers_concrete_beams_and_wall_starters():
