@@ -488,7 +488,7 @@ def _album_boq(db: Session, album_id: int) -> list[dict]:
 
 @router.get("/work-places/albums/{aid}")
 def album_detail(aid: int, db: DbDep, user=Depends(current_user)):
-    """Альбом РД: краткая информация + ведомость объёмов работ (план/факт)."""
+    """Альбом РД: краткая информация + сопоставление объёмов по РД и факта."""
     a = get_or_404(db, DrawingAlbum, aid, "Альбом РД")
     d = album_dict(a)
     stats = _album_stats_map(db, [aid])

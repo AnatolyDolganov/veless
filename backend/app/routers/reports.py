@@ -35,7 +35,6 @@ from ..audit import write_audit
 from ..config import settings
 from ..database import get_db
 from ..deps import (
-    auto_percent,
     position_brief,
     get_or_404,
     parse_date,
@@ -866,11 +865,6 @@ def _validate_item_payload(db: Session, payload: WorkItemIn, site_id: int) -> Wo
             raise HTTPException(400, "Вид работ недоступен на объекте")
         if wt.is_shop:
             raise HTTPException(400, f"«{wt.name}» — цеховая работа: позиция формируется автоматически из журнала цеха")
-    if payload.planned_volume and payload.volume < payload.planned_volume and not (
-        payload.deviation_reason and payload.deviation_reason.strip()
-    ):
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
-                            "Объём меньше планового — укажите причину отклонения (п. 5.7)")
     return wt
 
 
@@ -970,8 +964,7 @@ def add_work_item(rid: int, payload: WorkItemIn, request: Request, db: DbDep,
         manual_unit_id=None if wt else payload.manual_unit_id,
         inherits_place=inherits and scope is None, construction_id=scope.id if scope else None,
         volume=payload.volume, planned_volume=payload.planned_volume,
-        percent=payload.percent if payload.percent is not None
-        else auto_percent(payload.volume, payload.planned_volume),
+        percent=payload.percent,
         status=payload.status, is_hidden=bool(wt and wt.is_hidden) if payload.is_hidden is None else payload.is_hidden,
         deviation_reason=payload.deviation_reason, description=payload.description,
         hours=payload.hours,
@@ -1005,8 +998,6 @@ def add_work_item(rid: int, payload: WorkItemIn, request: Request, db: DbDep,
         total = db.scalar(select(func.coalesce(func.sum(ShiftWorkRebarItem.weight), 0.0))
                           .where(ShiftWorkRebarItem.work_item_id == item.id)) or 0
         item.volume = round(float(total), 3)
-        if payload.percent is None:
-            item.percent = auto_percent(item.volume, item.planned_volume)
         recalc_position_totals(db, touched)
     for w in payload.workers:
         db.add(ShiftWorkWorker(work_item_id=item.id, worker_id=w.worker_id, hours=w.hours))
@@ -1071,8 +1062,6 @@ def update_work_item(rid: int, iid: int, payload: WorkItemIn, request: Request, 
                              and k in payload.model_fields_set):
             setattr(item, k, v)
     item.is_hidden = bool(wt and wt.is_hidden) if payload.is_hidden is None else payload.is_hidden
-    if payload.percent is None and (payload.volume is not None or payload.planned_volume is not None):
-        item.percent = auto_percent(item.volume, item.planned_volume)
 
     if payload.rebar_items or payload.clear_rebar_items:
         old_positions = {x.position_id for x in (item.rebar_items or []) if x.position_id}
@@ -1101,8 +1090,6 @@ def update_work_item(rid: int, iid: int, payload: WorkItemIn, request: Request, 
                           .where(ShiftWorkRebarItem.work_item_id == item.id)) or 0
         if payload.rebar_items:
             item.volume = round(float(total), 3)
-        if payload.percent is None:
-            item.percent = auto_percent(item.volume, item.planned_volume)
 
     if "workers" in payload.model_fields_set:
         for x in list(item.workers or []):
@@ -1379,10 +1366,6 @@ def _submit_checks(db: Session, r: ShiftReport) -> list[str]:
         problems.append("нет работ за смену")
     if not r.signature:
         problems.append("отчёт не подписан (простая электронная подпись)")
-    for item in (r.work_items or []):
-        if item.planned_volume and (item.volume or 0) < item.planned_volume and not item.deviation_reason:
-            problems.append(f"«{item.work_type.name if item.work_type else item.id}»: "
-                            "объём меньше планового без причины отклонения")
     # баг-фикс: в работах не должно оставаться сотрудников без явки в перекличке
     present_ids = _present_worker_ids(db, r.id)
     for item in (r.work_items or []):

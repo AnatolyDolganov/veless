@@ -91,12 +91,16 @@ def _filters_meta(db: Session) -> dict:
 def report_columns(code: str, db: DbDep, office: OfficeReadDep):
     if code not in rc.REPORTS:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Отчёт «{code}» не найден")
-    rows = rc.run_report(db, code, {"date_from": (datetime.now() - timedelta(days=7)).date(),
-                                    "date_to": datetime.now().date()}, limit=1)
-    columns = list(rows[0].keys()) if rows else rc.REPORTS[code].get("static_columns", [])
-    numeric = ([c for c in columns if isinstance(rows[0].get(c), (int, float))
-                and not isinstance(rows[0].get(c), bool)] if rows
-               else rc.REPORTS[code].get("numeric_columns", []))
+    spec = rc.REPORTS[code]
+    if spec.get("static_columns") and spec.get("numeric_columns"):
+        columns, numeric = spec["static_columns"], spec["numeric_columns"]
+    else:
+        rows = rc.run_report(db, code, {"date_from": (datetime.now() - timedelta(days=7)).date(),
+                                        "date_to": datetime.now().date()}, limit=1)
+        columns = list(rows[0].keys()) if rows else spec.get("static_columns", [])
+        numeric = ([c for c in columns if isinstance(rows[0].get(c), (int, float))
+                    and not isinstance(rows[0].get(c), bool)] if rows
+                   else spec.get("numeric_columns", []))
     return {"code": code, "title": rc.REPORTS[code]["title"], "columns": columns,
             "numeric_columns": numeric,
             "groupable": [c for c in columns if c not in numeric and c != "ID"]}
@@ -112,7 +116,9 @@ def run(code: str, payload: ReportRunIn, db: DbDep, office: OfficeReadDep):
         list(rows[0].keys()) if rows else rc.REPORTS[code].get("static_columns", []))
     numeric = [c for c in columns if rows and isinstance(rows[0].get(c), (int, float))
                and not isinstance(rows[0].get(c), bool)]
-    totals = {c: round(sum(float(r.get(c) or 0) for r in rows), 2) for c in numeric}
+    totals = {} if rc.REPORTS[code].get("mixed_units") else {
+        c: round(sum(float(r.get(c) or 0) for r in rows), 2) for c in numeric
+    }
     return {
         "code": code, "title": rc.REPORTS[code]["title"],
         "rows": rows, "columns": columns, "count": len(rows),

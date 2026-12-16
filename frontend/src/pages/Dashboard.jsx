@@ -49,7 +49,7 @@ export default function Dashboard() {
         <Kpi label="Проверено" value={k.reports_verified} kind="ok" />
         <Kpi label="Возвращено" value={k.reports_returned} kind={k.reports_returned ? 'err' : 'ok'} />
         <Kpi label="Фактов за неделю" value={k.facts_week}
-          sub={`отклонений: ${k.deviations_week} · скрытых: ${k.hidden_week}`} />
+          sub={`с примечаниями: ${k.deviations_week} · скрытых: ${k.hidden_week}`} />
         <Kpi label="Людей сегодня" value={k.people_today} kind={k.people_today ? 'ok' : 'warn'}
           sub={`часы за неделю: ${nf(k.hours_week, 1)}`} />
       </div>
@@ -184,19 +184,7 @@ export default function Dashboard() {
         )}
       </Card>
 
-      <Card title="Просрочки" flat>
-        <div className="grid cols-2">
-          <div>
-            <h4>Планы работ ({(overdue.data && overdue.data.counts.plans) || 0})</h4>
-            <Table compact rows={(overdue.data && overdue.data.plans) || []} empty="Просроченных планов нет" columns={[
-              { key: 'date', title: 'Дата' },
-              { key: 'work_type', title: 'Вид работ' },
-              { key: 'foreman', title: 'Прораб' },
-              { key: 'planned_volume', title: 'План', num: true, render: (r) => nf(r.planned_volume, 2) },
-              { key: 'days_overdue', title: 'Дней просрочки', num: true, render: (r) => <Badge kind="err">{r.days_overdue}</Badge> },
-            ]} />
-          </div>
-          <div>
+      <Card title="Просрочки по отчётам" flat>
             <h4>Отчёты ({(overdue.data && overdue.data.counts.reports) || 0})</h4>
             <Table compact rows={(overdue.data && overdue.data.reports) || []} empty="Просрочек по отчётам нет" columns={[
               { key: 'report', title: 'Отчёт', render: (r) => (
@@ -205,8 +193,6 @@ export default function Dashboard() {
               { key: 'deadline', title: 'Дедлайн', render: (r) => dt(r.deadline) },
               { key: 'state', title: 'Состояние', render: (r) => <Badge kind={r.state === 'не отправлен' ? 'err' : 'warn'}>{r.state}</Badge> },
             ]} />
-          </div>
-        </div>
       </Card>
     </div>
   );

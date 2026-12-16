@@ -377,7 +377,7 @@ def build_shift_report(db: Session, report: ShiftReport, *, site_name: str | Non
         put(r, 5, 5, fmt_num(volume, 3 if shop_work else 2), align=RIGHT)
         r += 1
         if item.deviation_reason:
-            detail(r, None, f"Причина отклонения: {item.deviation_reason}", fill=WARN_FILL)
+            detail(r, None, f"Примечание к объёму: {item.deviation_reason}", fill=WARN_FILL)
             r += 1
         for k, entry in enumerate(details, start=1):
             detail(r, f"{no}.{k}", _detail_text(entry))

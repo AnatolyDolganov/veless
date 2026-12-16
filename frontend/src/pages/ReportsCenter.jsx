@@ -424,7 +424,9 @@ function ScheduleForm({ open, onClose, onSaved, item, reports, currentConfig }) 
       <Check label="Использовать текущие настройки конструктора как фильтры отчёта"
         checked={f.useCurrent} onChange={(e) => set('useCurrent', e.target.checked)} />
       <div className="tiny muted">
-        Текущие настройки: период {(currentConfig.filters || {}).date_from} … {(currentConfig.filters || {}).date_to},
+        Текущие настройки: {currentConfig.filters?.date_from && (
+          <>период {currentConfig.filters.date_from} … {currentConfig.filters.date_to}, </>
+        )}
         группировок {(currentConfig.groupings || []).length}, колонок {(currentConfig.columns || []).length || 'все'}.
       </div>
     </Modal>

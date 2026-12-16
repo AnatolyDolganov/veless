@@ -198,17 +198,9 @@ def body(s: Suite) -> None:
     r = pro.post(f"/api/reports/{rid}/work-items", json={
         "work_type_id": concrete_wt["id"], "volume": 9, "planned_volume": 18,
         "hours": 4, "section_id": 2})
-    s.status("отклонение от плана без причины", r, 422)
-    r = pro.post(f"/api/reports/{rid}/work-items", json={
-        "work_type_id": concrete_wt["id"], "volume": 9, "planned_volume": 18,
-        "hours": 4, "section_id": 2, "status": "in_progress",
-        "deviation_reason": "простой бетононасоса, ждём миксер"})
-    if s.status("отклонение с причиной принято", r, 201):
+    if s.status("работа сохранена без сверки со старым плановым полем", r, 201):
         dev = r.json()["work_items"][-1]
-        s.eq("причина отклонения сохранена", dev["deviation_reason"],
-             "простой бетононасоса, ждём миксер")
-        s.near("процент выполнения посчитан сервером", dev["percent"], 50, 0.1)
-        s.eq("отклонений в отчёте", r.json()["totals"]["deviations"], 1)
+        s.eq("нет процента от старого планового поля", dev["percent"], None)
         dev_id = dev["id"]
 
     if hidden_wt:

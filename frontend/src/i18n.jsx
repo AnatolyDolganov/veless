@@ -146,8 +146,6 @@ const ru = {
   'report.printform': 'Форма «Отчёт за смену»',
 
   'fact.volume': 'Объём',
-  'fact.planned': 'План',
-  'fact.percent': '% выполнения',
   'fact.deviation': 'Причина отклонения',
   'fact.worktype': 'Вид работ',
   'fact.place': 'Место выполнения работ',

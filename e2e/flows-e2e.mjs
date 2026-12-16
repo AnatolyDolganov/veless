@@ -160,11 +160,6 @@ const vol = await page.evaluateHandle(() => {
   return f.querySelector('input');
 });
 await vol.type('12.5');
-const plan = await page.evaluateHandle(() => {
-  const f = [...document.querySelectorAll('.modal .field')].find((x) => /Плановый объём/.test((x.querySelector('span') || {}).textContent || ''));
-  return f.querySelector('input');
-});
-await plan.type('12.5');
 await page.screenshot({ path: path.join(SHOTS, 'flow-02-work-item.png') });
 clicked = await clickByText('^Сохранить$', 'modal');
 if (!clicked) fail('нет «Сохранить» в форме работы');

@@ -56,8 +56,7 @@ export default function FactDetail() {
       )}
 
       <div className="grid cols-4 workflow-metrics" data-workflow-group style={{ marginBottom: 12 }}>
-        <Kpi label="Объём" value={`${nf(f.volume, 2)} ${f.unit || ''}`} sub={f.planned_volume ? `план ${nf(f.planned_volume, 2)}` : 'план не задан'} />
-        <Kpi label="% выполнения" value={`${nf(f.percent, 0)} %`} kind={f.percent >= 100 ? 'ok' : 'warn'} />
+        <Kpi label="Объём" value={`${nf(f.volume, 2)} ${f.unit || ''}`} />
         <Kpi label="Статус" value={f.status} sub={f.is_hidden ? 'скрытые работы' : 'обычные работы'} />
         <Kpi label="Часы исполнителей" value={nf((f.workers || []).reduce((s, w) => s + Number(w.hours || 0), 0), 1)}
           sub={`людей: ${(f.workers || []).length}`} />
@@ -76,7 +75,7 @@ export default function FactDetail() {
           {f.report_id && <span className="chip">Отчёт: <Link to={`/reports/${f.report_id}`}>#{f.report_id}</Link></span>}
         </div>
         {f.deviation_reason && (
-          <Notice kind="warn" title="Причина отклонения">{f.deviation_reason}</Notice>
+          <Notice kind="warn" title="Примечание к объёму">{f.deviation_reason}</Notice>
         )}
         {f.description && <div className="small" style={{ marginTop: 8 }}>Описание: {f.description}</div>}
       </Card>

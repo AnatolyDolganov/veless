@@ -7,7 +7,7 @@
   4. штатная база персонала из imports/staff_workers.xlsx (652 сотрудника);
   5. учётные записи (пароль у всех демо-пользователей: `demo123`);
   6. свод по бетону и свод армирования + журнал цеха;
-  7. операционные демо-данные (планы, факты за неделю, отправленные отчёты,
+  7. операционные демо-данные (факты за неделю, отправленные отчёты,
      уведомления) — ТОЛЬКО при DEMO_DATA=1.
 
 `python -m app.seed` — повторный запуск идемпотентен.
@@ -53,7 +53,6 @@ from .models import (
     User,
     Worker,
     WorkFact,
-    WorkPlan,
     WorkType,
     Zone,
     utcnow,
@@ -387,7 +386,7 @@ def seed_users(db: Session) -> dict:
 
 
 def seed_demo_data(db: Session, days: int = 7) -> dict:
-    """Операционные демо-данные: планы, факты за неделю, отправленные отчёты, уведомления.
+    """Операционные демо-данные: факты за неделю, отправленные отчёты, уведомления.
 
     Создаются только при DEMO_DATA=1 (боевая база остаётся чистой).
     """
@@ -408,7 +407,7 @@ def seed_demo_data(db: Session, days: int = 7) -> dict:
         return {"skipped": "недостаточно справочников"}
 
     # Демо-ведомость объёмов работ по альбомам (детерминированно, если ещё пуста).
-    # Позиции: вид работы + плановый объём; «факт» считается из WorkFact агрегацией.
+    # Позиции: вид работы + объём по РД; «факт» считается из WorkFact агрегацией.
     if albums and not db.scalar(select(AlbumWorkItem.id)):
         wt_by_id = {w.id: w for w in work_types}
         demo_boq = [
@@ -427,7 +426,7 @@ def seed_demo_data(db: Session, days: int = 7) -> dict:
         db.flush()
 
     today = date.today()
-    facts = reports = plans = 0
+    facts = reports = 0
     for d in range(days, 0, -1):
         day = today - timedelta(days=d)
         for shift in ("day", "night"):
@@ -478,21 +477,16 @@ def seed_demo_data(db: Session, days: int = 7) -> dict:
                 chosen = RND.sample(work_types, k=min(len(work_types), n_works))
                 for no, wt in enumerate(chosen, start=1):
                     vol = round(RND.uniform(2, 180), 2)
-                    planned = round(vol * RND.uniform(0.8, 1.3), 2)
-                    deviation = None if vol >= planned else RND.choice([
-                        "простой техники", "поздняя поставка материала", "неблагоприятные погодные условия",
-                        "отсутствие фронта работ"])
                     fact = WorkFact(
                         site_id=site.id, project_id=project.id if project else None,
                         work_type_id=wt.id, foreman_id=f.id, fact_date=day, shift=shift,
                         section_id=sec.id if sec else None, album_id=alb.id if alb else None,
                         zone_id=RND.choice(zones).id if zones else None,
-                        volume=vol, planned_volume=planned,
-                        percent=round(min(vol / planned * 100, 100) if planned else 100, 1),
+                        volume=vol,
                         status=RND.choice(["done", "accepted", "in_progress"]),
                         is_hidden=bool(wt.is_hidden), weather=rep.weather,
                         temperature=rep.temperature_max,
-                        deviation_reason=deviation, report_id=rep.id, source="manual",
+                        report_id=rep.id, source="manual",
                         client_uid=f"demo:{f.id}:{day}:{shift}:{wt.id}",
                     )
                     db.add(fact)
@@ -527,9 +521,9 @@ def seed_demo_data(db: Session, days: int = 7) -> dict:
                     item = ShiftWorkItem(
                         report_id=rep.id, work_type_id=wt.id, fact_id=fact.id,
                         section_id=fact.section_id, album_id=fact.album_id, zone_id=fact.zone_id,
-                        volume=fact.volume, planned_volume=planned, percent=fact.percent,
+                        volume=fact.volume,
                         status=fact.status, is_hidden=fact.is_hidden,
-                        deviation_reason=deviation, hours=RND.choice([8, 10, 12]), sort_order=no,
+                        hours=RND.choice([8, 10, 12]), sort_order=no,
                     )
                     db.add(item)
                     db.flush()
@@ -546,16 +540,6 @@ def seed_demo_data(db: Session, days: int = 7) -> dict:
                     db.add(ShiftMachineryItem(report_id=rep.id, machinery_id=m.id,
                                               hours_work=round(RND.uniform(2, 10), 1),
                                               hours_idle=round(RND.uniform(0, 2), 1)))
-                # планы на следующий день
-                if RND.random() > 0.6:
-                    wt = RND.choice(work_types)
-                    db.add(WorkPlan(site_id=site.id, project_id=project.id if project else None,
-                                    work_type_id=wt.id, foreman_id=f.id,
-                                    plan_date=day + timedelta(days=1),
-                                    planned_volume=round(RND.uniform(5, 150), 2),
-                                    section_id=sec.id if sec else None,
-                                    status="planned" if d > 2 else RND.choice(["planned", "done"])))
-                    plans += 1
     db.commit()
 
     # проверки офисом и возвраты
@@ -591,7 +575,7 @@ def seed_demo_data(db: Session, days: int = 7) -> dict:
                             body="Проверьте утреннюю численность на странице «Численность».",
                             link="/headcount"))
     db.commit()
-    return {"reports": reports, "facts": facts, "plans": plans,
+    return {"reports": reports, "facts": facts,
             "notifications": db.scalar(select(func.count(Notification.id)))}
 
 
@@ -603,7 +587,7 @@ def seed_all(db: Session) -> dict:
     out["staff"] = load_staff(db)
     out.update(seed_users(db))
     # Демо-контент (альбомы РД, арматура, цех, бетон) и операционные данные
-    # (факты/планы/сменные отчёты) создаются ТОЛЬКО при DEMO_DATA=1.
+    # (факты/сменные отчёты) создаются ТОЛЬКО при DEMO_DATA=1.
     # В проде (DEMO_DATA=0) БД остаётся чистой: структура + справочники + пользователи.
     if settings.demo_data:
         out["concrete"] = load_concrete(db)

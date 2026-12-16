@@ -24,7 +24,7 @@ export default function FactForm({ open, onClose, onSaved, fact, refs, defaultDa
   const [pfound, setPfound] = useState([]);
   const empty = {
     work_type_id: '', fact_date: defaultDate || todayIso(), shift: defaultShift || 'day',
-    section_id: '', album_id: '', zone_id: '', volume: '', planned_volume: '', percent: '',
+    section_id: '', album_id: '', zone_id: '', volume: '',
     status: 'in_progress', is_hidden: false,
     deviation_reason: '', description: '',
     workers: [], machinery: [], materials: [], rebar_items: [],
@@ -39,8 +39,8 @@ export default function FactForm({ open, onClose, onSaved, fact, refs, defaultDa
         ...empty,
         work_type_id: fact.work_type_id || '', fact_date: fact.fact_date || todayIso(),
         shift: fact.shift || 'day', section_id: fact.section_id || '', album_id: fact.album_id || '',
-        zone_id: fact.zone_id || '', volume: fact.volume ?? '', planned_volume: fact.planned_volume ?? '',
-        percent: fact.percent ?? '', status: fact.status || 'in_progress', is_hidden: !!fact.is_hidden,
+        zone_id: fact.zone_id || '', volume: fact.volume ?? '',
+        status: fact.status || 'in_progress', is_hidden: !!fact.is_hidden,
         deviation_reason: fact.deviation_reason || '', description: fact.description || '',
         workers: (fact.workers || []).map((w) => ({ worker_id: w.worker_id, hours: w.hours ?? 0, title: w.full_name })),
         machinery: (fact.machinery || []).map((m) => ({
@@ -62,8 +62,6 @@ export default function FactForm({ open, onClose, onSaved, fact, refs, defaultDa
   }, [open, fact, prefill]);
 
   const wt = (refs && refs.workTypes || []).find((w) => w.id === Number(f.work_type_id));
-  const needDeviation = f.planned_volume !== '' && f.planned_volume !== null
-    && Number(f.volume || 0) < Number(f.planned_volume || 0);
   const showRebar = wt && (wt.is_rebar || (wt.category || '').toLowerCase().includes('арматур'));
   const shopType = wt && wt.is_shop;
 
@@ -85,8 +83,6 @@ export default function FactForm({ open, onClose, onSaved, fact, refs, defaultDa
       album_id: f.album_id ? Number(f.album_id) : null,
       zone_id: f.zone_id ? Number(f.zone_id) : null,
       volume: Number(f.volume || 0),
-      planned_volume: num(f.planned_volume),
-      percent: num(f.percent),
       status: f.status,
       is_hidden: wt && wt.is_hidden ? true : f.is_hidden,
       deviation_reason: (f.deviation_reason || '').trim() || null,
@@ -156,8 +152,7 @@ export default function FactForm({ open, onClose, onSaved, fact, refs, defaultDa
       footer={(
         <>
           <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
-          <Btn kind="primary" busy={busy} disabled={!f.work_type_id || shopType
-            || (needDeviation && !(f.deviation_reason || '').trim())} onClick={save}>
+          <Btn kind="primary" busy={busy} disabled={!f.work_type_id || shopType} onClick={save}>
             {fact ? 'Сохранить' : 'Записать факт'}
           </Btn>
         </>
@@ -212,18 +207,13 @@ export default function FactForm({ open, onClose, onSaved, fact, refs, defaultDa
         <Field label={`Объём${wt && wt.unit ? `, ${wt.unit}` : ''}`}>
           <Num value={f.volume} min="0" onChange={(e) => set('volume', e.target.value)} />
         </Field>
-        <Field label="Плановый объём"><Num value={f.planned_volume} min="0" onChange={(e) => set('planned_volume', e.target.value)} /></Field>
-        <Field label="% выполнения" hint="Пусто — посчитает сервер"><Num value={f.percent} min="0" onChange={(e) => set('percent', e.target.value)} /></Field>
         <Field label="Статус"><Select value={f.status} options={STATUSES} onChange={(e) => set('status', e.target.value)} /></Field>
       </div>
       <Check label="Скрытые работы (акт без фотофиксации невозможен — фото исключено решением заказчика)"
         checked={!!f.is_hidden} onChange={(e) => set('is_hidden', e.target.checked)} />
 
-      {needDeviation && (
-        <Notice kind="warn">Объём меньше планового — причина отклонения обязательна (п. 5.7 ТЗ).</Notice>
-      )}
       <div className="grid cols-2">
-        <Field label="Причина отклонения">
+        <Field label="Примечание к объёму">
           <Area value={f.deviation_reason} onChange={(e) => set('deviation_reason', e.target.value)} />
         </Field>
         <Field label="Описание">

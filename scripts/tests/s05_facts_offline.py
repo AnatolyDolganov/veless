@@ -48,7 +48,7 @@ def body(s: Suite) -> None:
     s.eq("статус", f["status"], "done")
     s.check("прораб — автор факта", bool(f.get("foreman")), str(f.get("foreman")))
     s.eq("client_uid сохранён", f.get("client_uid"), cu)
-    s.near("процент выполнения посчитан", f.get("percent"), 100, 0.1)
+    s.eq("факт без процента от плана", f.get("percent"), None)
     s.check("факт не заморожен", f.get("frozen") is not True, str(f.get("frozen")))
     s.check("редактирование доступно автору", f.get("can_edit") is not False, str(f.get("can_edit")))
 
@@ -63,15 +63,12 @@ def body(s: Suite) -> None:
     s.eq("в журнале один факт с этим client_uid",
          sum(1 for x in r.json()["items"] if x.get("client_uid") == cu), 1)
 
-    s.section("отклонение от плана — причина обязательна (п. 5.7)")
+    s.section("старое поле объёма в запросе")
     r = pro.post("/api/facts", json={"work_type_id": concrete_wt["id"], "volume": 12,
                                      "planned_volume": 20, "fact_date": D.isoformat()})
-    s.status("объём меньше плана без причины", r, 422)
-    s.check("в ошибке упомянута причина отклонения", "причин" in r.text.lower(), r.text[:200])
-    r = pro.post("/api/facts", json={"work_type_id": concrete_wt["id"], "volume": 12,
-                                     "planned_volume": 20, "fact_date": D.isoformat(),
-                                     "deviation_reason": "   "})
-    s.status("причина из пробелов не считается причиной", r, 422)
+    if s.status("старый клиент может сохранить факт без причины", r, 201):
+        created_facts.append(r.json()["id"])
+        s.eq("сравнение со старым полем не вычисляется", r.json()["percent"], None)
     r = pro.post("/api/facts", json={"work_type_id": concrete_wt["id"], "volume": 12,
                                      "planned_volume": 20, "fact_date": D.isoformat(),
                                      "section_id": 2, "deviation_reason": "не хватило бетона"})
@@ -79,14 +76,14 @@ def body(s: Suite) -> None:
         dev = r.json()
         created_facts.append(dev["id"])
         s.eq("причина сохранена", dev["deviation_reason"], "не хватило бетона")
-        s.near("процент выполнения 60", dev["percent"], 60, 0.1)
+        s.eq("процент не рассчитывается", dev["percent"], None)
         dev_id = dev["id"]
     r = pro.post("/api/facts", json={"work_type_id": concrete_wt["id"], "volume": 25,
                                      "planned_volume": 20, "fact_date": D.isoformat()})
     s.status("перевыполнение плана не требует причины", r, 201)
     if r.status_code == 201:
         created_facts.append(r.json()["id"])
-        s.near("процент больше 100", r.json()["percent"], 125, 0.1)
+        s.eq("процент не рассчитывается", r.json()["percent"], None)
 
     s.section("признак скрытых работ берётся из вида работ")
     hidden_wt = next(w for w in wts if w.get("is_hidden"))
@@ -172,9 +169,9 @@ def body(s: Suite) -> None:
                                                         "planned_volume": 20})
         s.status("правка статуса и объёма", r, 200)
         s.eq("статус обновлён", r.json()["status"], "done")
-        s.near("процент пересчитан", r.json()["percent"], 100, 0.1)
+        s.eq("процент не пересчитывается", r.json()["percent"], None)
         r = pro.patch(f"/api/facts/{full['id']}", json={"volume": 5, "planned_volume": 20})
-        s.status("частичная правка с отклонением без причины", r, 422)
+        s.status("частичная правка без причины", r, 200)
         r = pro.patch(f"/api/facts/{full['id']}",
                       json={"volume": 5, "planned_volume": 20,
                             "deviation_reason": "перерасход учтён"})
@@ -266,7 +263,7 @@ def body(s: Suite) -> None:
                                       "mine": True})
     s.eq("у офиса «своих» фактов нет", len(r.json()["items"]), 0)
 
-    s.section("работы прораба на день: план + факт")
+    s.section("работы прораба на день")
     r = pro.get("/api/facts/today", params={"on_date": D.isoformat()})
     s.status("«мои работы за день»", r, 200)
     td = r.json()
@@ -293,9 +290,7 @@ def body(s: Suite) -> None:
         s.check("план в списке", plan is not None)
         if plan:
             s.near("плановый объём", plan["planned_volume"], 30, 0.01)
-            s.check("рядом с планом виден фактический объём", "fact_volume" in plan,
-                    str(list(plan.keys())))
-            s.check("факт по плану подтянут", plan["fact_volume"] > 0, str(plan["fact_volume"]))
+            s.check("факт не подтягивается к сменному заданию", "fact_volume" not in plan)
             s.eq("прораб в плане", plan["foreman_id"], f["foreman_id"])
         r = pro.get("/api/plans", params={"date_from": D.isoformat(),
                                           "date_to": D.isoformat()})
@@ -317,8 +312,7 @@ def body(s: Suite) -> None:
         s.near("плановый объём обновлён", plan["planned_volume"], 45, 0.01)
         s.eq("статус плана обновлён", plan["status"], "in_work")
         r = pro.get("/api/facts/today", params={"on_date": D.isoformat()})
-        s.check("сменное задание видно на рабочем месте прораба",
-                any(p["id"] == pid for p in r.json()["plans"]), str(r.json()["plans"])[:200])
+        s.check("сменное задание не показывается вместе с фактами", "plans" not in r.json())
 
     s.section("офлайн-синхронизация пакетом (PWA)")
     cu1, cu2, cu3 = uid("sync"), uid("sync"), uid("sync")

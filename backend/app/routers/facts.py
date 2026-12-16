@@ -4,7 +4,7 @@
   * прораб создаёт и правит только СВОИ факты (403 на чужие);
   * инженер/руководитель не редактируют факты прорабов — только чтение;
   * после отправки отчёта факты за эту дату заморожены (409) до возврата отчёта;
-  * обязательная причина отклонения от плана (5.7);
+  * примечание к фактическому объёму необязательно;
   * работа с флагом «Армирование» принимает арматурные позиции в штуках —
     вес пересчитывает сервер (штуки × длина × вес 1 м);
   * цеховая работа «Изготовление арматурных деталей» вручную не создаётся —
@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 
 from ..audit import write_audit
 from ..database import get_db
-from ..deps import auto_percent, fact_brief, fact_full, get_or_404, parse_date
+from ..deps import fact_brief, fact_full, get_or_404, parse_date
 from ..models import (
     FactMachinery,
     FactMaterial,
@@ -119,16 +119,6 @@ def _validate_work_type(db: Session, work_type_id: int) -> WorkType:
     return wt
 
 
-def _deviation_required(payload: FactIn) -> None:
-    if payload.planned_volume and payload.volume < payload.planned_volume and not (
-        payload.deviation_reason and payload.deviation_reason.strip()
-    ):
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
-            "Объём меньше планового — укажите обязательную причину отклонения (п. 5.7)",
-        )
-
-
 def _apply_children(db: Session, fact: WorkFact, payload: FactIn, user: User) -> dict:
     """Техника, исполнители, материалы, арматурные позиции."""
     for m in list(fact.machinery or []):
@@ -187,7 +177,6 @@ def _create_fact(db: Session, payload: FactIn, user: User, request: Request | No
                  *, source: str = "manual") -> WorkFact:
     wt = _validate_work_type(db, payload.work_type_id)
     fact_date = payload.fact_date or _date.today()
-    _deviation_required(payload)
 
     if payload.client_uid:
         dup = db.scalar(select(WorkFact).where(WorkFact.client_uid == payload.client_uid))
@@ -237,8 +226,6 @@ def _create_fact(db: Session, payload: FactIn, user: User, request: Request | No
     if not fact.volume and kids.get("rebar_kg"):
         # объём арматурной позиции — сумма веса деталей (кг), считает сервер
         fact.volume = kids["rebar_kg"]
-    if payload.percent is None:
-        fact.percent = auto_percent(fact.volume, fact.planned_volume)
     if wt.is_concrete:
         recalc_poured(db, commit=False)     # прогресс бетонирования в своде
     db.commit()
@@ -255,17 +242,14 @@ def _create_fact(db: Session, payload: FactIn, user: User, request: Request | No
 @router.get("/facts/today")
 def my_today(db: DbDep, user=Depends(current_user), on_date: str | None = None,
              shift: str | None = None):
-    """Работы прораба на сегодня: план (сменное задание) + внесённые факты."""
+    """Работы прораба на сегодня: внесённые факты за смену."""
     d = parse_date(on_date) or _date.today()
     today = _date.today()
     if user.effective_role in OFFICE_ROLES:
         return {"date": d.isoformat(), "is_office_view": True,
                 "message": "Офис видит сводку на дашборде и в журнале фактов",
-                "plans": [], "facts": [], "weather": None}
+                "facts": [], "weather": None}
 
-    plans = list(db.scalars(select(WorkPlan).where(
-        WorkPlan.plan_date == d, WorkPlan.foreman_id == user.id,
-        WorkPlan.is_active.is_(True))).all())
     facts = list(db.scalars(select(WorkFact).where(
         WorkFact.fact_date == d, WorkFact.foreman_id == user.id)
         .order_by(WorkFact.id)).all())
@@ -278,14 +262,6 @@ def my_today(db: DbDep, user=Depends(current_user), on_date: str | None = None,
         "date": d.isoformat(),
         "is_today": d == today,
         "shift": shift or "day",
-        "plans": [{
-            "id": p.id, "work_type": p.work_type.name if p.work_type else None,
-            "work_type_id": p.work_type_id,
-            "unit": p.work_type.unit.name if p.work_type and p.work_type.unit else None,
-            "planned_volume": p.planned_volume, "status": p.status,
-            "section": p.section.name if p.section else None,
-            "album": p.album.code if p.album else None, "note": p.note,
-        } for p in plans],
         "facts": [fact_brief(f) for f in facts],
         "report": {"id": report.id, "status": report.status} if report else None,
         "frozen": bool(report and report.status in EDITABLE_FACT_STATUS_AFTER_SUBMIT),
@@ -449,20 +425,12 @@ def update_fact(fid: int, payload: FactPatch, request: Request, db: DbDep,
               "temperature", "deviation_reason", "description"):
         if k in data:
             setattr(fact, k, data[k])
-    if "percent" not in data and ({"volume", "planned_volume"} & set(data)):
-        fact.percent = auto_percent(fact.volume, fact.planned_volume)
-    # отклонение от плана проверяем по итоговым значениям факта
-    _deviation_required(SimpleNamespace(volume=fact.volume or 0,
-                                        planned_volume=fact.planned_volume,
-                                        deviation_reason=fact.deviation_reason))
     child_keys = ("machinery", "workers", "materials", "rebar_items")
     provided = {k: getattr(payload, k) for k in child_keys if k in data}
     if provided:
         kids = _apply_children(db, fact, _children_snapshot(fact, provided), user)
         if not fact.volume and kids.get("rebar_kg"):
             fact.volume = kids["rebar_kg"]
-        if "percent" not in data:
-            fact.percent = auto_percent(fact.volume, fact.planned_volume)
     wt_now = db.get(WorkType, fact.work_type_id)
     if wt_now is not None and wt_now.is_concrete:
         recalc_poured(db, commit=False)
@@ -541,7 +509,7 @@ def sync_facts(payload: SyncIn, request: Request, db: DbDep, user=Depends(curren
 
 
 # --------------------------------------------------------------------------- #
-# планы (сменные задания) — офис
+# старый API сменных заданий (отдельно от учёта выполнения)
 # --------------------------------------------------------------------------- #
 @router.get("/plans")
 def list_plans(db: DbDep, user=Depends(current_user), date_from: str | None = None,
@@ -554,8 +522,6 @@ def list_plans(db: DbDep, user=Depends(current_user), date_from: str | None = No
     elif foreman_id:
         q = q.where(WorkPlan.foreman_id == foreman_id)
     items = list(db.scalars(q.order_by(WorkPlan.plan_date, WorkPlan.id)).all())
-    facts = {(f.fact_date, f.work_type_id, f.foreman_id): float(f.volume or 0)
-             for f in db.scalars(select(WorkFact).where(WorkFact.fact_date.between(d1, d2))).all()}
     return {"items": [{
         "id": p.id, "plan_date": p.plan_date.isoformat(),
         "work_type": p.work_type.name if p.work_type else None,
@@ -565,7 +531,6 @@ def list_plans(db: DbDep, user=Depends(current_user), date_from: str | None = No
         "foreman": p.foreman.full_name if p.foreman else None, "foreman_id": p.foreman_id,
         "section": p.section.name if p.section else None,
         "album": p.album.code if p.album else None,
-        "fact_volume": round(facts.get((p.plan_date, p.work_type_id, p.foreman_id), 0.0), 2),
         "note": p.note,
     } for p in items]}
 

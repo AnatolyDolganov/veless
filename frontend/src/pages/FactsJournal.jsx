@@ -74,8 +74,7 @@ export default function FactsJournal() {
       <div className="grid cols-4 workflow-metrics" data-workflow-group style={{ marginBottom: 12 }}>
         <Kpi label="Фактов" value={data ? data.total : '—'} sub={`на странице: ${items.length}`} />
         <Kpi label="Скрытые работы" value={totals.hidden || 0} kind={(totals.hidden || 0) ? 'info' : undefined} />
-        <Kpi label="С отклонением" value={totals.deviations || 0} kind={(totals.deviations || 0) ? 'warn' : 'ok'}
-          sub="причина обязательна" />
+        <Kpi label="С примечанием к объёму" value={totals.deviations || 0} kind={(totals.deviations || 0) ? 'warn' : 'ok'} />
         <Kpi label="Объёмы по единицам"
           value={Object.keys(totals.volume_by_unit || {}).length || 0}
           sub={Object.entries(totals.volume_by_unit || {}).map(([u, v]) => `${u}: ${nf(v, 1)}`).join(' · ') || '—'} />
@@ -116,7 +115,7 @@ export default function FactsJournal() {
           </ActionSteps>
         </div>
         <div className="row">
-          <Check label="Только с отклонением от плана" checked={deviation}
+          <Check label="Только с примечанием к объёму" checked={deviation}
             onChange={(e) => { setDeviation(e.target.checked); setOffset(0); }} />
           {app.can.office && (
             <Check label="Только мои факты" checked={mine} onChange={(e) => { setMine(e.target.checked); setOffset(0); }} />
@@ -139,11 +138,9 @@ export default function FactsJournal() {
             </> },
             { key: 'zone', title: 'Зона', cls: 'detailed', render: (r) => r.zone || '—' },
             { key: 'volume', title: 'Объём', num: true, render: (r) => `${nf(r.volume, 2)} ${r.unit || ''}` },
-            { key: 'planned_volume', title: 'План', num: true, render: (r) => (r.planned_volume ? nf(r.planned_volume, 2) : '—') },
-            { key: 'percent', title: '%', num: true, render: (r) => nf(r.percent, 0) },
             { key: 'status', title: 'Статус', render: (r) => <Badge>{r.status}</Badge> },
             { key: 'foreman', title: 'Прораб', cls: 'detailed' },
-            { key: 'deviation_reason', title: 'Причина отклонения', render: (r) => (r.deviation_reason
+            { key: 'deviation_reason', title: 'Примечание к объёму', render: (r) => (r.deviation_reason
               ? <span className="tiny" style={{ color: 'var(--warn)' }}>{r.deviation_reason}</span> : '—') },
             { key: 'report_id', title: 'Отчёт', cls: 'detailed', render: (r) => (r.report_id ? <Link to={`/reports/${r.report_id}`}>#{r.report_id}</Link> : '—') },
           ]} />
