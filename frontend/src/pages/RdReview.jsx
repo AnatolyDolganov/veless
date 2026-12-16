@@ -14,6 +14,7 @@ const STATUS = {
 const KIND = {
   spec_concrete: 'Бетон', spec_rebar: 'Арматура', spec_coupler: 'Муфты',
   spec_embedded: 'Закладные', spec_anchor: 'Анкерные блоки', spec_assembly: 'Каркасы',
+  spec_aux: 'Вспомогательные материалы',
   vrs: 'ВРС', vrs_opening: 'ВРС · обрамление', details: 'Ведомость деталей',
 };
 const FIELDS = [
@@ -26,7 +27,8 @@ const FIELDS = [
   ['uncertain', 'Неопределённо'], ['length_variable', 'Переменная длина'], ['length_is_total', 'Погонная длина'],
 ];
 const MiB = 1024 * 1024;
-const sheetLabel = (s) => s.sheet_no > 0 ? `Лист ${s.sheet_no}` : `PDF ${s.page_index + 1}`;
+const sheetLabel = (s) => s.stamp?.sheet_label ? `Лист ${s.stamp.sheet_label}`
+  : s.sheet_no > 0 ? `Лист ${s.sheet_no}` : `PDF ${s.page_index + 1}`;
 const label = (value) => value === null || value === undefined || value === '' ? '—' : String(value);
 
 async function uploadPdf(file, onProgress) {
@@ -523,7 +525,8 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
           {!table && <p className="rd-empty">{data ? 'На этом листе нет таблиц.' : 'Загрузка позиций…'}</p>}
           {!!table?.rows.length && <div className="rd-table-scroll"><table className="rd-table">
             <thead><tr><th>Марка / группа</th><th>Наименование</th><th>Ø</th><th>Количество</th>
-              <th>{table.kind === 'spec_concrete' ? 'Объём работ по РД (м³)' : hasReferenceVolume ? 'Масса, кг / объём, м³' : 'Масса всего, кг'}</th>
+              {table.kind !== 'spec_aux' && <th>{table.kind === 'spec_concrete' ? 'Объём работ по РД (м³)' : hasReferenceVolume ? 'Масса, кг / объём, м³' : 'Масса всего, кг'}</th>}
+              {table.kind === 'spec_aux' && <th>Примечание</th>}
               <th>Проверка</th></tr></thead>
             <tbody>{table.rows.map((r) => (
               <tr key={r.id} className={focus?.id === r.id || hovered === r.id ? 'rd-selected' : ''}
@@ -533,7 +536,7 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
                 <td>{r.name}{r.group === 'Материалы' && <small>Справочно, без переноса в объёмы</small>}
                   {r.uncertain && <span className="rd-pill rd-warning">Неопределённо</span>}</td>
                 <td>{label(r.diameter_mm)}</td><td>{r.qty ? `${r.qty} ${r.unit || ''}` : '—'}</td>
-                <td>{r.group === 'Материалы' && r.volume_m3 != null
+                <td>{table.kind === 'spec_aux' ? label(r.note) : r.group === 'Материалы' && r.volume_m3 != null
                   ? `${r.volume_m3} м³` : label(r.volume_m3 ?? r.mass_total_kg)}</td>
                 <td>{r.verified ? <span title="Проверено">✓</span> : reviewing && <button disabled={busy} onClick={() =>
                   task(async () => { await post(`${BASE}/items/${r.id}/verify`); await refresh(); })}>Принять</button>}

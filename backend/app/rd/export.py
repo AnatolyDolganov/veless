@@ -10,6 +10,7 @@ from .schemas import Group
 SPECS = {
     "spec_concrete": "Бетон", "spec_rebar": "Арматура", "spec_assembly": "Арматура",
     "spec_coupler": "Муфты", "spec_embedded": "Закладные", "spec_anchor": "Закладные",
+    "spec_aux": "Вспомогательные материалы",
 }
 SPEC_FIELDS = (
     "group", "element_mark", "parent_pos", "pos", "name", "designation", "concrete_class", "concrete_grade",
@@ -48,14 +49,16 @@ def workbook(db, r, order_only):
     for key, label in (("cipher_norm", "Шифр"), ("revision", "Ревизия"), ("filename", "Файл"),
                        ("file_sha256", "SHA256"), ("status", "Статус")):
         append(passport, (label, r[key]))
-    specs = {name: sheet(name, ("Лист", "Тип", *SPEC_HEADERS)) for name in dict.fromkeys(SPECS.values())}
+    aux_name = SPECS["spec_aux"]
+    specs = {name: sheet(name, ("Лист", "Тип", *SPEC_HEADERS))
+             for name in dict.fromkeys(SPECS.values()) if name != aux_name}
     vrs = sheet("ВРС", ("Лист", "Область", "Марка", "Класс", "Диаметр", "Масса, кг", "Подытог", "Всего, кг", "Итого по классу, кг"))
     details = sheet("Детали", ("Лист", "Позиция", "Вариант", "Параметры", "Переменные"))
     findings = sheet("Проблемы", ("Лист", "Код", "Важность", "Позиция", "Описание", "Закрыто", "Обоснование"))
     for row in sheets(db, r["id"]):
         s = unpack_sheet(row)
         stamp = s["stamp"]
-        label = s["sheet_no"] if s["sheet_no"] > 0 else f"PDF {s['page_index'] + 1}"
+        label = stamp.get("sheet_label") or (s["sheet_no"] if s["sheet_no"] > 0 else f"PDF {s['page_index'] + 1}")
         append(passport, ("Лист", stamp["title"], label))
         for key in ("issued_date", "designer_org", "elevation", "object_name", "section", "format_label"):
             if stamp[key] is not None:
@@ -75,7 +78,10 @@ def workbook(db, r, order_only):
                         values[n] = float(values[n])
                     elif isinstance(values[n], list):
                         values[n] = " × ".join(map(str, values[n]))
-                append(specs[SPECS[t["kind"]]], (label, t["kind"], *values))
+                name = SPECS[t["kind"]]
+                if name not in specs:
+                    specs[name] = sheet(name, ("Лист", "Тип", *SPEC_HEADERS))
+                append(specs[name], (label, t["kind"], *values))
             if not order_only:
                 for item in t["vrs"]:
                     subtotal = item["subtotal_label"]

@@ -1,11 +1,15 @@
 """Reference assertions from the issue handoff against the tracked vector PDF."""
 from collections import Counter
 from decimal import Decimal as D
+from io import BytesIO
 from pathlib import Path
 
 import pymupdf
 import pytest
+from openpyxl import load_workbook
 
+from app.rd import repository
+from app.rd.export import workbook
 from app.rd.extract import Grid, Text, trim_frame
 from app.rd.pipeline import parse_document
 from app.rd.schemas import TableKind
@@ -15,6 +19,51 @@ VERTICAL_SAMPLE = SAMPLE.with_name("2026.10.30 АГА02-03226-001-КЖ-40-РД.p
 PLATE_SAMPLE = SAMPLE.with_name("АГА02-03226-001-КЖ-41-РД.pdf")
 ROUND_COLUMN_SAMPLE = SAMPLE.with_name("АГА02-03226-001-КЖ-37-РД.pdf")
 BEAM_SAMPLE = SAMPLE.with_name("АГА02-03226-001-КЖ-33-РД.pdf")
+FOUNDATION_SAMPLE = SAMPLE.with_name("АГА02-03226-001-КЖ-05-РД.pdf")
+
+
+def test_foundation_album_material_schedules(tmp_path, monkeypatch):
+    doc = parse_document(FOUNDATION_SAMPLE)
+    concrete = spec(doc, 2, "spec_concrete")
+    assert len(concrete) == 9
+    assert sum(r.volume_m3 for r in concrete if r.volume_m3 is not None) == D("1372.65")
+    assert {r.pos for r in concrete if r.volume_m3 is None and r.uncertain} == {"Ст1", "Ст2", "Ст3", "Ст4"}
+    assert any(i.sheet_no == 2 and "Ст2: объём бетона" in i.message for i in doc.issues)
+    assert not next(s for s in doc.sheets if s.page_index == 5).tables
+
+    supports = spec(doc, 5, "spec_rebar")
+    assert [(r.pos, r.element_mark, r.qty, r.unit, r.mass_total_kg) for r in supports] == [
+        ("1", "КП1", D("7313.94"), "м", D("6509.41")), ("Л1", "Л1", 74, "шт", D("42.92")),
+    ]
+    assert {r.diameter_mm: r.mass_kg for r in vrs(doc, 5)} == {10: D("42.92"), 12: D("6509.41")}
+    assert [r.pos for r in spec(doc, 8, "spec_rebar")] == ["СК2", "СК1", "СК3"]
+    assert {r.diameter_mm: r.mass_kg for r in vrs(doc, 12)} == {6: D("2526.48"), 12: D("6573.79")}
+
+    auxiliary = spec(doc, 14, "spec_aux")
+    assert len(auxiliary) == 15
+    assert (auxiliary[0].qty, auxiliary[0].unit, auxiliary[-1].qty) == (D("208.5"), "м3", D("176.2"))
+    foundation = spec(doc, 15, "spec_rebar")
+    assert len(foundation) == 11
+    mesh = next(r for r in foundation if r.pos == "С1")
+    assert (mesh.qty, mesh.unit, mesh.mass_total_kg) == (D("5.17"), "м²", D("5.9"))
+    assert len(vrs(doc, 15)) == 4
+    assert len(spec(doc, 16, "spec_rebar")) == 12
+    assert not any(i.code == "E114" and "Не удалось разобрать таблицу" in i.message for i in doc.issues)
+    numbered = {s.stamp.sheet_label: s for s in doc.sheets if s.stamp.sheet_label}
+    assert {"2.1", "7.1", "7.2", "7.3", "15.1"} <= numbered.keys()
+    assert len({numbered[k].sheet_no for k in ("7.1", "7.2", "7.3")}) == 3
+
+    monkeypatch.setenv("RD_DATA_DIR", str(tmp_path / "rd"))
+    repository.initialize(repository.root())
+    with repository.connection(write=True) as db:
+        rid = db.execute("INSERT INTO rd_revision(filename,file_sha256) VALUES (?,?)",
+                         (doc.filename, doc.file_sha256)).lastrowid
+        repository.persist(db, rid, doc)
+        data = workbook(db, repository.revision(db, rid), order_only=False)
+    export = load_workbook(BytesIO(data), read_only=True)
+    assert export["Вспомогательные материалы"].max_row == 16
+    assert any(row[2] == "7.1" for row in export["Паспорт"].values)
+    export.close()
 
 
 def test_beam_album_recovers_ruled_panels_and_visible_vrs():

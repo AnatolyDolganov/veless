@@ -29,6 +29,7 @@ class TableKind(StrEnum):
     spec_embedded = "spec_embedded"
     spec_anchor = "spec_anchor"
     spec_assembly = "spec_assembly"
+    spec_aux = "spec_aux"
     vrs = "vrs"
     vrs_opening = "vrs_opening"
     details = "details"
@@ -56,6 +57,7 @@ class Stamp(BaseModel):
     cipher_norm: str
     stage: Literal["Р", "П", "РД"] = "Р"
     sheet_no: int
+    sheet_label: str | None = None
     sheets_total: int | None = None
     title: str
     object_name: str | None = None
