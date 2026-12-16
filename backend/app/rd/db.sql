@@ -7,11 +7,17 @@ CREATE TABLE IF NOT EXISTS rd_document (
 );
 CREATE TABLE IF NOT EXISTS rd_revision (
     id INTEGER PRIMARY KEY, document_id INTEGER REFERENCES rd_document(id) ON DELETE CASCADE,
-    revision TEXT, issued_date TEXT, filename TEXT NOT NULL, file_sha256 TEXT NOT NULL UNIQUE,
+    revision TEXT, issued_date TEXT, filename TEXT NOT NULL, file_sha256 TEXT NOT NULL,
+    reparse_of INTEGER CHECK(reparse_of IS NULL OR reparse_of <> id),
     pages INTEGER, pages_done INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN ('queued','parsing','review','committed','failed')),
     uploaded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, parsed_at TEXT, committed_at TEXT, failure TEXT
 );
+CREATE UNIQUE INDEX IF NOT EXISTS ix_rd_revision_original_pdf ON rd_revision(file_sha256)
+    WHERE reparse_of IS NULL;
+CREATE INDEX IF NOT EXISTS ix_rd_revision_pdf ON rd_revision(file_sha256);
+CREATE UNIQUE INDEX IF NOT EXISTS ix_rd_revision_open_draft ON rd_revision(reparse_of)
+    WHERE reparse_of IS NOT NULL AND status <> 'committed';
 CREATE INDEX IF NOT EXISTS ix_rd_revision_queue ON rd_revision(status, id);
 CREATE INDEX IF NOT EXISTS ix_rd_revision_document ON rd_revision(document_id, id);
 CREATE TABLE IF NOT EXISTS rd_reparse_job (

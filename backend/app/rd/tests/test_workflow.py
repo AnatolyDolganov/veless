@@ -438,3 +438,44 @@ def test_delete_does_not_remove_pdf_if_reuploaded_during_cleanup(client, monkeyp
     assert api.delete(f"revisions/{rid}").json()["deleted"]
     assert new_ids[0] > rid
     assert pdf_path(digest).read_bytes() == content
+
+
+def test_reparse_draft_can_be_edited_and_published_without_replacing_source(client, tmp_path):
+    api, _ = client
+    source = next(Path(__file__).resolve().parents[4].glob("*45-РД*.pdf"))
+    with pymupdf.open(source) as original, pymupdf.open() as sample:
+        sample.insert_pdf(original, from_page=2, to_page=2)
+        content = sample.tobytes()
+    files = {"file": ("sample.pdf", content)}
+    original_id = api.post("documents", files=files).json()["revision_id"]
+    run_worker()
+
+    def sheet_and_item(revision_id):
+        sheet, = api.get(f"revisions/{revision_id}/sheets").json()
+        row = api.get(f"sheets/{sheet['id']}/items").json()["tables"][0]["rows"][0]
+        return sheet, row
+
+    original_sheet, original_row = sheet_and_item(original_id)
+    assert api.patch(f"items/{original_row['id']}", json={"note": "Исходная правка"}).status_code == 200
+    assert api.post(f"sheets/{original_sheet['id']}/accept").status_code == 200
+    assert api.post(f"revisions/{original_id}/commit").status_code == 200
+    path = f"revisions/{original_id}/reparse-draft"
+    draft_id = api.post(path).json()["revision_id"]
+    assert draft_id != original_id
+    assert api.post(path).json()["revision_id"] == draft_id
+    assert api.post("documents", files=files).json()["revision_id"] == original_id
+    run_worker()
+
+    draft, row = sheet_and_item(draft_id)
+    assert not draft["accepted"]
+    assert api.post(f"revisions/{draft_id}/commit").status_code == 409
+    assert api.patch(f"items/{row['id']}", json={"note": "Новая правка"}).status_code == 200
+    table_id = api.get(f"sheets/{draft['id']}/items").json()["tables"][0]["id"]
+    added = api.post(f"tables/{table_id}/items", json={"pos": "К99", "name": "Дополнение", "volume_m3": "1"})
+    assert added.status_code == 201, added.text
+    assert api.post(f"sheets/{draft['id']}/accept").status_code == 200
+    assert api.post(f"revisions/{draft_id}/commit").status_code == 200
+    assert sheet_and_item(original_id)[1]["note"] == "Исходная правка"
+    assert sheet_and_item(draft_id)[1]["note"] == "Новая правка"
+    with connection() as db:
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []

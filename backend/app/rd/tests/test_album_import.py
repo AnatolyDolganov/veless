@@ -1255,3 +1255,19 @@ def test_archive_published_pdf_keeps_applied_album_and_its_source(env):
     assert api.post(rd_url + "/unarchive").json() == {"archived": False}
     assert api.get(sources).json()["revisions"][0]["id"] == rid
     assert api.post(route(rid, "preview"), json=opts).json()["already_applied"] is True
+
+    with staging.connection(write=True) as store:
+        digest = store.execute("SELECT file_sha256 FROM rd_revision WHERE id=?", (rid,)).fetchone()[0]
+        draft_id = store.execute("""INSERT INTO rd_revision(filename,file_sha256,reparse_of)
+            VALUES(?,?,?)""", (doc.filename, digest, rid)).lastrowid
+        row = next(row for sheet in doc.sheets for table in sheet.tables if table.kind == "spec_concrete"
+                   for row in table.rows if row.volume_m3 is not None)
+        row.volume_m3 += 1
+        staging.persist(store, draft_id, doc)
+        store.execute("UPDATE rd_revision SET status='committed' WHERE id=?", (draft_id,))
+    updated = api.post(route(draft_id, "preview"), json=opts).json()
+    assert not updated["already_applied"]
+    assert updated["can_apply"], updated
+    assert api.post(route(draft_id, "apply"), json=dict(opts, token=updated["token"])).status_code == 200
+    with Session(engine) as db:
+        assert db.get(AlbumRdPublication, 1).options["rd_revision_id"] == draft_id
