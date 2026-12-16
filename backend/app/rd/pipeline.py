@@ -73,9 +73,10 @@ def parse_document(path: Path, *, filename: str | None = None, file_sha256: str 
                             if row.pos in variable:
                                 row.length_variable = row.uncertain = True
                     sheet.placements = placements_from(lines, sheet.tables, index)
-                    for table in failed:
-                        doc.issues.append(issue("E114", f"Не удалось разобрать таблицу: {table.title_raw}",
-                                                sheet, bbox=table.prov.bbox, kind=table.kind))
+                    for table, unread in failed:
+                        message = (f"{table.title_raw}: {unread}." if unread else
+                                   f"Не удалось разобрать таблицу: {table.title_raw}")
+                        doc.issues.append(issue("E114", message, sheet, bbox=table.prov.bbox, kind=table.kind))
                     doc.sheets.append(sheet)
                     if render:
                         render(page, index, sheet)

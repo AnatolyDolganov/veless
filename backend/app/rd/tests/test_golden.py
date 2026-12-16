@@ -6,12 +6,42 @@ from pathlib import Path
 import pymupdf
 import pytest
 
+from app.rd.extract import Grid, Text, trim_frame
 from app.rd.pipeline import parse_document
+from app.rd.schemas import TableKind
 
 SAMPLE = Path(__file__).resolve().parents[4] / "2026.11.19 АГА02-03226-001-КЖ-44-РД-РЕВ00.pdf"
 VERTICAL_SAMPLE = SAMPLE.with_name("2026.10.30 АГА02-03226-001-КЖ-40-РД.pdf")
 PLATE_SAMPLE = SAMPLE.with_name("АГА02-03226-001-КЖ-41-РД.pdf")
 ROUND_COLUMN_SAMPLE = SAMPLE.with_name("АГА02-03226-001-КЖ-37-РД.pdf")
+BEAM_SAMPLE = SAMPLE.with_name("АГА02-03226-001-КЖ-33-РД.pdf")
+
+
+def test_beam_album_recovers_ruled_panels_and_visible_vrs():
+    doc = parse_document(BEAM_SAMPLE)
+    start, end = tables(doc, 3, "details")
+    assert [r.pos for r in start.details] == ["П1", "П2", "П3", "П4", "П5", "Л1"]
+    assert [r.pos for r in end.details] == ["Л2", "Л3", "Д1", "Д2", "Д3", "Д4", "Д5"]
+    assert start.prov.bbox[2] <= end.prov.bbox[0]
+    assert [len(t.details) for t in tables(doc, 6, "details")] == [31, 31, 25]
+
+    rows = spec(doc, 6, "spec_rebar")
+    assert len(rows) == 87
+    assert (rows[-1].pos, rows[-1].qty, rows[-1].mass_total_kg) == ("Ш12", 249, D("255.46"))
+    coupler, = spec(doc, 7, "spec_coupler")
+    assert (coupler.pos, coupler.diameter_mm, coupler.qty, coupler.mass_total_kg) == ("Мф4", 20, 30, D("7.350"))
+
+    beams, = tables(doc, 6, "vrs")
+    pits, = tables(doc, 9, "vrs")
+    assert len(beams.vrs) == 191 and len(pits.vrs) == 20
+    assert any(r.element_mark == "Бм1.2" and r.subtotal_label == "Итого"
+               and r.mass_kg == D("2515.55") for r in beams.vrs)
+    assert any(r.element_mark == "Пп1" and r.subtotal_label == "Всего"
+               and r.mass_kg == D("3296.42") for r in pits.vrs)
+    assert not any(r.element_mark == "Бм11" and r.steel_class == "А500СЕ"
+                   and r.subtotal_label == "Итого" for r in beams.vrs)
+    finding, = [i for i in doc.issues if i.code == "E114"]
+    assert finding.sheet_no == 6 and "Бм11" in finding.message and "6817/03" in finding.message
 
 
 def test_round_column_album_schedules():
@@ -157,6 +187,45 @@ def spec(doc, number, kind):
 def vrs(doc, number, scope="main"):
     return [r for t in tables(doc, number, "vrs" if scope == "main" else "vrs_opening")
             for r in t.vrs if not r.is_subtotal]
+
+
+@pytest.mark.parametrize(("source", "page_index", "number", "kind", "caption"), [
+    (ROUND_COLUMN_SAMPLE, 8, 4, "spec_rebar", ("Спецификация на колонну", "К4")),
+    (PLATE_SAMPLE, 5, 3, "vrs", ("Ведомость", "расхода стали")),
+])
+def test_wrapped_schedule_captions_preserve_data(tmp_path, source, page_index, number, kind, caption):
+    baseline = tmp_path / source.name
+    updated = tmp_path / "wrapped" / source.name
+    updated.parent.mkdir()
+    with pymupdf.open(source) as original, pymupdf.open() as pdf:
+        pdf.insert_pdf(original, from_page=page_index, to_page=page_index)
+        pdf.save(baseline)
+        page = pdf[0]
+        rect, = page.search_for(" ".join(caption))
+        page.add_redact_annot(rect, fill=False)
+        page.apply_redactions(images=0, graphics=0)
+        font_path = Path(__file__).resolve().parents[2] / "static/fonts/DejaVuSans.ttf"
+        font = pymupdf.Font(fontfile=str(font_path))
+        for offset, line in zip((-12, 4), caption):
+            left = (rect.x0 + rect.x1 - font.text_length(line, fontsize=11)) / 2
+            page.insert_text((left, rect.y1 + offset), line, fontname="cyr", fontfile=str(font_path), fontsize=11)
+        pdf.save(updated)
+
+    expected, = tables(parse_document(baseline), number, kind)
+    parsed = parse_document(updated)
+    actual, = tables(parsed, number, kind)
+    assert actual.title_raw == expected.title_raw == " ".join(caption)
+    assert actual.rows == expected.rows and actual.vrs == expected.vrs
+    assert actual.prov.bbox == expected.prov.bbox
+    assert not any(i.code == "E114" for i in parsed.issues)
+
+
+def test_frame_rule_does_not_remove_a_column_with_data():
+    grid = Grid([0, 1, 20, 40, 60, 80, 100, 120], [0, 10, 30])
+    header = Text((8, 2, 12, 8), "Поз.")
+    assert trim_frame(grid, TableKind.spec_rebar, [header]).box == (1, 0, 120, 30)
+    content = Text((.2, 12, .8, 20), "1")
+    assert trim_frame(grid, TableKind.spec_rebar, [header, content]) == grid
 
 
 def test_concrete_total(doc):

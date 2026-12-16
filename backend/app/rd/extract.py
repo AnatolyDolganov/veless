@@ -25,6 +25,20 @@ EDGE_TOL = 0.65
 BASELINE_TOL = 1.5
 EMBEDDED_TITLE = "спецификация на закладную деталь"
 COUPLER_TITLE = "спецификация на муфты"
+TABLE_PREFIXES = (
+    ("ведомость расхода стали на обрамление", TableKind.vrs_opening),
+    ("ведомость расхода стали", TableKind.vrs),
+    ("ведомость деталей", TableKind.details),
+    ("спецификация к схеме расположения", TableKind.spec_concrete),
+    (COUPLER_TITLE, TableKind.spec_coupler),
+    (EMBEDDED_TITLE, TableKind.spec_embedded),
+    ("спецификация на анкерный блок", TableKind.spec_anchor),
+    ("спецификация на каркас", TableKind.spec_assembly),
+)
+SPEC_COLUMNS = {
+    TableKind.spec_concrete: 6, TableKind.spec_rebar: 6, TableKind.spec_coupler: 6,
+    TableKind.spec_embedded: 6, TableKind.spec_anchor: 7, TableKind.spec_assembly: 4,
+}
 COLUMN_MARK = r"[кk]м?\s*\d+(?:\.\d+)?[а-я]?"
 COLUMN_SPEC = re.compile(rf"спецификация на колонну\s+({COLUMN_MARK})(?!\w)", re.I)
 COLUMN_HEADING = re.compile(rf"колонна\s+{COLUMN_MARK}", re.I)
@@ -150,6 +164,18 @@ class Grid:
                 for left, right in zip(self.xs, self.xs[1:])]
 
 
+def trim_frame(grid, kind, words):
+    # Remove only one unambiguous, empty sliver at the edge of a known layout.
+    if len(grid.xs) != SPEC_COLUMNS.get(kind, 0) + 2:
+        return grid
+    candidates = []
+    for left, right, xs in ((grid.xs[0], grid.xs[1], grid.xs[1:]),
+                            (grid.xs[-2], grid.xs[-1], grid.xs[:-1])):
+        if right - left <= 1.5 and not any(left <= p.x < right and grid.ys[0] <= p.y < grid.ys[-1] for p in words):
+            candidates.append(xs)
+    return Grid(candidates[0], grid.ys) if len(candidates) == 1 else grid
+
+
 def find_grid(title, horizontal, vertical, kind, words):
     min_cols = 2 if kind == TableKind.details else 4
     candidates = []
@@ -164,7 +190,9 @@ def find_grid(title, horizontal, vertical, kind, words):
         tolerance = 3.0
         bottom = min(max(v[2] for v in sides if abs(v[0] - edge) < EDGE_TOL) for edge in (left, right))
         while kind == TableKind.spec_rebar:
-            extended = [bb for x, tt, bb in vertical if abs(x - right) <= tolerance
+            extended = [bb for x, tt, bb in vertical if (abs(x - right) <= tolerance or (abs(x - left) < EDGE_TOL
+                            and any(abs(yy - tt) <= EDGE_TOL and abs(l - left) < EDGE_TOL
+                                    and abs(r - right) < EDGE_TOL for yy, l, r in horizontal)))
                         and bottom - EDGE_TOL <= tt <= bottom + 25 and bb > bottom + 8]
             if not extended:
                 break
@@ -205,22 +233,41 @@ def find_grid(title, horizontal, vertical, kind, words):
     return min(candidates, key=lambda g: (g.ys[0], abs(title.x - (g.xs[0] + g.xs[-1]) / 2)), default=None)
 
 
+def detail_grid(title, horizontal, vertical, words):
+    grid = find_grid(title, horizontal, vertical, TableKind.details, words)
+    if grid and len(grid.xs) == 3:
+        return grid
+    # A frame or adjacent panels may share one horizontal rule. Recover each
+    # panel's bounds from its own ruled «Поз. / Эскиз» header.
+    for pos in words:
+        if clean(pos.text).casefold().rstrip(".") != "поз" or not title.y < pos.y < title.box[3] + 55:
+            continue
+        for sketch in words:
+            if (clean(sketch.text).casefold().rstrip(".") != "эскиз"
+                    or abs(pos.y - sketch.y) > BASELINE_TOL or not 0 < sketch.x - pos.x < 180):
+                continue
+            edges = sorted({x for x, top, bottom in vertical
+                            if top < pos.y < bottom and abs(x - title.x) < 250})
+            left = max((x for x in edges if x < pos.x), default=pos.x)
+            middle = [x for x in edges if pos.x < x < sketch.x]
+            right = min((x for x in edges if x > sketch.x), default=sketch.x)
+            if len(middle) != 1 or not left < title.x < right or right - left <= 75:
+                continue
+            clipped = [(y, left, right) for y, a, b in horizontal
+                       if a <= left + EDGE_TOL and b >= right - EDGE_TOL]
+            candidate = find_grid(title, clipped, vertical, TableKind.details, words)
+            if candidate and len(candidate.xs) == 3:
+                return candidate
+    return None
+
+
 def title_kind(line):
     s = clean(line).casefold()
     if re.match(r"спецификация муфт\b", s):
         return TableKind.spec_coupler
     if COLUMN_SPEC.match(s) or WALL_SPEC.match(s) or STARTER_BAR_SPEC.match(s):
         return TableKind.spec_rebar
-    for prefix, kind in (
-        ("ведомость расхода стали на обрамление", TableKind.vrs_opening),
-        ("ведомость расхода стали", TableKind.vrs),
-        ("ведомость деталей", TableKind.details),
-        ("спецификация к схеме расположения", TableKind.spec_concrete),
-        (COUPLER_TITLE, TableKind.spec_coupler),
-        (EMBEDDED_TITLE, TableKind.spec_embedded),
-        ("спецификация на анкерный блок", TableKind.spec_anchor),
-        ("спецификация на каркас", TableKind.spec_assembly),
-    ):
+    for prefix, kind in TABLE_PREFIXES:
         if ratio(s[:len(prefix)], prefix) >= 85:
             return kind
     if ratio(s.split(" ", 1)[0], "спецификация") >= 85 and "армирован" in s:
@@ -351,7 +398,7 @@ def extract_spec(table, grid, words, lines):
     outcomes = []
     anchor = kind == TableKind.spec_anchor
     assembly = kind == TableKind.spec_assembly
-    if len(grid.xs) != (8 if anchor else 5 if assembly else 7):
+    if len(grid.xs) != SPEC_COLUMNS[kind] + 1:
         return False
     anchor_total = None
     if anchor:
@@ -466,19 +513,23 @@ def extract_spec(table, grid, words, lines):
 
 
 def vrs_cell(parts, overlay_layers):
-    if len(parts) == 2 and all(NUMBER.fullmatch(clean(p.text)) or p.text == "-" for p in parts):
+    if len(parts) == 2 and all(NUMBER.fullmatch(clean(p.text)) or p.text == "-"
+                               or re.fullmatch(r"\d+/\d+", p.text) for p in parts):
         # PDF edits can paint an opaque patch and replacement over the old value.
         # Require paint order and a patch covering both words before discarding either.
         patches, spans = overlay_layers()
         for rect, seq in patches:
-            if not all(rect.x0 - 1 <= p.box[0] and p.box[2] <= rect.x1 + 1
+            if not all(rect.x0 - 1.5 <= p.box[0] and p.box[2] <= rect.x1 + 1.5
                        and rect.y0 <= p.y <= rect.y1 for p in parts):
                 continue
 
             def starts_at(span, word):
-                return any(char == ord(word.text[0]) and abs(x - word.box[0]) < 0.1
+                chars = span["chars"]
+                codes = tuple(map(ord, word.text))
+                return any(char == codes[0] and abs(x - word.box[0]) < 0.1
                            and word.box[1] <= y <= word.box[3]
-                           for char, _, (x, y), _ in span["chars"])
+                           and tuple(c[0] for c in chars[i:i + len(codes)]) == codes
+                           for i, (char, _, (x, y), _) in enumerate(chars))
 
             replacement = spans.get(seq + 1)
             if replacement is None:
@@ -494,7 +545,7 @@ def vrs_cell(parts, overlay_layers):
     return parts
 
 
-def extract_vrs(table, grid, words, vertical, overlay_layers):
+def extract_vrs(table, grid, words, vertical, overlay_layers, unread):
     scope = "opening" if table.kind == TableKind.vrs_opening else "main"
     header = grid.cells(words, grid.ys[0], grid.ys[1])
     classes = [p for c in header for p in c if CLASS_RE.fullmatch(p.text)]
@@ -536,8 +587,14 @@ def extract_vrs(table, grid, words, vertical, overlay_layers):
             return False
         visible = {n: vrs_cell(cells[n], overlay_layers) for n in cols}
         numbers = {n: number(visible[n]) for n in cols}
-        if any(numbers[n] is None and visible[n] and value(visible[n]) != "-" for n in cols):
-            return False
+        for n, (_, _, label) in cols.items():
+            if numbers[n] is not None or not visible[n] or value(visible[n]) == "-":
+                continue
+            # A printed malformed subtotal does not invalidate the other cells.
+            raw = value(visible[n])
+            if not label or not re.fullmatch(r"\d+/\d+", raw):
+                return False
+            unread.append(f"{element}, «{label}»: «{raw}» не является числом")
         declared = next((numbers[n] for n, (_, _, label) in cols.items() if label == "Всего"), None)
         for n, (diameter, steel, label) in cols.items():
             if numbers[n] is not None:
@@ -587,10 +644,12 @@ def table_anchors(lines):
         if index in consumed:
             continue
         prefix = clean(line.text).casefold()
-        fixed_titles = tuple(title for title in (EMBEDDED_TITLE, COUPLER_TITLE) if title.startswith(prefix + " "))
+        fixed_titles = tuple(title for title, kind in TABLE_PREFIXES
+                             if kind != TableKind.spec_assembly and title.startswith(prefix + " "))
+        column = prefix in ("спецификация на", "спецификация на колонну")
         rebar = prefix.startswith("спецификация к схеме ") and elevation(prefix) is None
         assembly = prefix in ("спецификация на", "спецификация на каркас")
-        if fixed_titles or rebar or assembly:
+        if fixed_titles or rebar or assembly or column:
             for other_index in range(index + 1, len(lines)):
                 other = lines[other_index]
                 if other.y - line.y > 24:
@@ -601,7 +660,9 @@ def table_anchors(lines):
                     continue
                 raw = f"{line.text} {other.text}"
                 continuation = clean(other.text).casefold()
-                if ((fixed_titles and f"{prefix} {continuation}" in fixed_titles)
+                joined = f"{prefix} {continuation}"
+                if (any(joined == title or joined.startswith(title + " ") for title in fixed_titles)
+                        or (column and COLUMN_SPEC.fullmatch(joined))
                         or (assembly and title_kind(raw) == TableKind.spec_assembly
                             and re.fullmatch(r"(?:каркас )?[кk]\s*[рp]\s*\d+(?:\.\d+)?", continuation))
                         or (rebar and re.fullmatch(
@@ -632,25 +693,31 @@ def read_tables(page, words, lines, index):
     tables, failed = [], []
     variants = Counter()
     for title, kind in anchors:
-        grid = find_grid(title, horizontal, vertical, kind, words)
+        grid = (detail_grid(title, horizontal, vertical, words) if kind == TableKind.details
+                else find_grid(title, horizontal, vertical, kind, words))
+        if grid:
+            grid = trim_frame(grid, kind, words)
         raw = title.text
         table = Table(kind=kind, title_raw=raw, title_elevation=elevation(raw),
                       prov=Provenance(page=index, bbox=grid.box if grid else title.box, raw=raw))
         tables.append(table)
         if not grid:
-            failed.append(table)
+            failed.append((table, None))
             continue
+        unread = []
         inside = [p for p in words if grid.box[0] - 3 <= p.x <= grid.box[2] + 3 and grid.box[1] <= p.y < grid.box[3]]
         if kind == TableKind.details:
             success = extract_details(table, grid, inside, variants)
         elif kind in (TableKind.vrs, TableKind.vrs_opening):
-            success = extract_vrs(table, grid, inside, vertical, overlay_layers)
+            success = extract_vrs(table, grid, inside, vertical, overlay_layers, unread)
         else:
             success = extract_spec(table, grid, inside, lines)
             if kind == TableKind.spec_embedded and any("Наименоваание" in p.text for p in inside):
                 table.prov.raw += " | Наименоваание"
         if not success:
-            failed.append(table)
+            failed.append((table, None))
+        elif unread:
+            failed.append((table, "; ".join(unread)))
     return tables, failed
 
 
