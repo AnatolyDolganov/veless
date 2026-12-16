@@ -44,14 +44,15 @@ COLUMN_SPEC = re.compile(rf"спецификация на колонну\s+({COL
 COLUMN_HEADING = re.compile(rf"колонна\s+{COLUMN_MARK}", re.I)
 KG_TOTAL = re.compile(r"(\d+(?:[.,]\d+)?)\s*кг", re.I)
 WALL_SPEC = re.compile(r"спецификация на стены\b", re.I)
-BEAM_SPEC = re.compile(r"спецификация к схеме армирования балок\b", re.I)
+BEAM_SPEC = re.compile(r"спецификация к (?:схеме )?армирования балок\b", re.I)
 BEAM_MARK = re.compile(r"Бм\d+(?:\.\d+)?[а-я]?", re.I)
-STARTER_BAR_SPEC = re.compile(r"спецификация к схеме (?:расположения )?выпусков\b", re.I)
+STARTER_BAR_SPEC = re.compile(r"спецификация (?:к схеме (?:расположения )?выпусков|на выпуски)\b", re.I)
 METAL_PROFILE_SPEC = re.compile(r"спецификация металлопроката\b", re.I)
 SUPPORT_SPEC = re.compile(r"спецификация на поддерживающие каркасы\b", re.I)
 SPECIAL_REBAR_SPEC = re.compile(r"спецификация (?:на приямок|к схеме расположения п-образных элементов)\b", re.I)
 AUX_SPEC = re.compile(r"спецификация на вспомогательные материалы\b", re.I)
 CONCRETE = re.compile(r"Бетон\s*([BВ]\s*\d+(?:[.,]\d+)?)\s*(W\s*\d+\s*F\s*\d+)?", re.I)
+CONCRETE_GRADE = re.compile(r"(?:^|[,;]\s*)([BВ]\s*\d+(?:[.,]\d+)?)\s*(W\s*\d+\s*F\s*\d+)?$", re.I)
 VOLUME_M3 = re.compile(r"(\d+[.,]\d+|\d+)\s*м[³3]")
 
 
@@ -164,6 +165,7 @@ def vector_edges(page):
 class Grid:
     xs: list[float]
     ys: list[float]
+    overlaps: tuple[tuple[list[float], list[float]], ...] = ()
 
     @property
     def box(self) -> BBox:
@@ -183,7 +185,7 @@ def trim_frame(grid, kind, words):
                             (grid.xs[-2], grid.xs[-1], grid.xs[:-1])):
         if right - left <= 1.5 and not any(left <= p.x < right and grid.ys[0] <= p.y < grid.ys[-1] for p in words):
             candidates.append(xs)
-    return Grid(candidates[0], grid.ys) if len(candidates) == 1 else grid
+    return Grid(candidates[0], grid.ys, grid.overlaps) if len(candidates) == 1 else grid
 
 
 def find_grid(title, horizontal, vertical, kind, words):
@@ -199,6 +201,8 @@ def find_grid(title, horizontal, vertical, kind, words):
         # Adjacent panels can continue the same grid after a small gutter or shift.
         tolerance = 3.0
         bottom = min(max(v[2] for v in sides if abs(v[0] - edge) < EDGE_TOL) for edge in (left, right))
+        overlaps = []
+        beam = kind == TableKind.spec_rebar and BEAM_SPEC.match(clean(title.text))
 
         def full_rule_at(at):
             return any(abs(yy - at) <= EDGE_TOL and abs(l - left) < EDGE_TOL
@@ -219,7 +223,22 @@ def find_grid(title, horizontal, vertical, kind, words):
             extended = [bb for x, tt, bb in vertical if bottom - EDGE_TOL <= tt <= bottom + 25
                         and bb > bottom + 8 and (abs(x - right) <= tolerance or left_continuation(x, tt, bb))]
             if not extended:
-                break
+                # Some beam panels overlap vertically but have separately drawn
+                # right borders and row rules. Keep the two rule series apart.
+                continuations = [(x, tt, bb) for x, tt, bb in vertical if EDGE_TOL < abs(x - right) <= tolerance
+                                 and 8 < bottom - tt <= 50 and bb > bottom + 23] if beam else []
+                if len(continuations) != 1:
+                    break
+                other_right, start, end = continuations[0]
+                old = sorted({yy for yy, l, r in horizontal if start < yy <= bottom + EDGE_TOL
+                              and abs(l - left) < EDGE_TOL and abs(r - right) < EDGE_TOL})
+                new = sorted({yy for yy, l, r in horizontal if start < yy <= end + EDGE_TOL
+                              and abs(l - left) < EDGE_TOL and abs(r - other_right) < EDGE_TOL})
+                stop = next((n + 1 for n, yy in enumerate(new) if yy > bottom + EDGE_TOL), None)
+                if not old or abs(old[-1] - bottom) > EDGE_TOL or stop is None:
+                    break
+                overlaps.append(([start, *old], [start, *new[:stop]]))
+                extended.append(end)
             bottom = max(extended)
         if kind == TableKind.details:
             # A continuation can start at the same horizontal rule with slightly shifted sides.
@@ -253,7 +272,7 @@ def find_grid(title, horizontal, vertical, kind, words):
             if bottom > y0 + EDGE_TOL:
                 ys.append(bottom)
         if len(ys) >= 3:
-            candidates.append(Grid(xs, ys))
+            candidates.append(Grid(xs, ys, tuple(overlaps)))
     return min(candidates, key=lambda g: (g.ys[0], abs(title.x - (g.xs[0] + g.xs[-1]) / 2)), default=None)
 
 
@@ -464,7 +483,21 @@ def extract_spec(table, grid, words, lines, unread):
         vals = grid.cells(words, grid.ys[1], grid.ys[-1])
         anchor_total = number(vals[5])
     row_spans = []
+    repairs = {old[0]: (old, new) for old, new in grid.overlaps}
     for top, bottom in zip(grid.ys[1:], grid.ys[2:]):
+        if top in repairs:
+            old, new = repairs[top]
+            recovered = Counter()
+            for panel in (old, new):
+                for a, b in zip(panel, panel[1:]):
+                    center = (a + b) / 2
+                    cells = grid.cells(words, max(a, center - 3), min(b, center + 3))
+                    recovered.update(p for cell in cells for p in cell)
+                    row_spans.append((a, b, cells))
+            if recovered != Counter(p for cell in grid.cells(words, top, new[-1]) for p in cell):
+                return False  # Do not silently omit or duplicate ambiguous text.
+        if any(old[0] <= top < new[-1] for old, new in grid.overlaps):
+            continue
         cells = grid.cells(words, top, bottom)
         overlay = split_overlaid_spec(grid, words, top, bottom, cells) if kind == TableKind.spec_rebar else None
         row_spans.extend((top, bottom, row) for row in (overlay if overlay else [cells]))
@@ -579,15 +612,20 @@ def extract_spec(table, grid, words, lines, unread):
         linear = bool(printed_length or re.search(r"[LЛ]\s*общ", text, re.I))
         variable = bool(re.search(r"перемен|<вариан", text, re.I))
         concrete = CONCRETE.search(text)
+        if concrete is None and kind == TableKind.spec_concrete:
+            concrete = CONCRETE_GRADE.search(text)
         dims = re.search(r"(\d{3,})\s*[хx×]\s*(\d{2,})", text, re.I) if concrete else None
         thickness = re.search(r"\bt\s*=\s*(\d+)", text, re.I) if concrete else None
         m3 = VOLUME_M3.search(note)
-        if kind == TableKind.spec_concrete and not concrete:
+        if kind == TableKind.spec_concrete and not (concrete or m3):
             return False
         missing_volume = kind == TableKind.spec_concrete and not m3
+        missing_class = kind == TableKind.spec_concrete and not concrete
         if missing_volume:
             unread.append(f"{short_pos}: объём бетона в м³ не указан или не читается")
             mass_one = None
+        if missing_class:
+            unread.append(f"{short_pos}: класс бетона не указан")
         unit = "м³" if m3 else "м²" if mesh_area else "м" if linear else "шт"
         if kind == TableKind.spec_concrete:
             # The quantity counts structures; the volume in the note has its own field.
@@ -601,7 +639,7 @@ def extract_spec(table, grid, words, lines, unread):
             length_mm=int(length[1].replace(" ", "")) if length and not printed_length else None,
             length_is_total=linear, length_variable=variable, qty=qty, unit=unit,
             mass_unit_kg=mass_one, mass_total_kg=mass_total, note=row_note, parent_pos=parent,
-            element_mark=scope, uncertain=missing_volume or bool(UNCERTAIN.search(raw)),
+            element_mark=scope, uncertain=missing_volume or missing_class or bool(UNCERTAIN.search(raw)),
             concrete_class=canon_class(concrete[1]) if concrete else None, concrete_grade=concrete[2] if concrete else None,
             volume_m3=num(m3[1]) if m3 else None, section_mm=(int(dims[1]), int(dims[2])) if dims else None,
             plate_thickness_mm=int(thickness[1]) if thickness else None,

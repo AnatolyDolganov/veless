@@ -20,6 +20,38 @@ PLATE_SAMPLE = SAMPLE.with_name("АГА02-03226-001-КЖ-41-РД.pdf")
 ROUND_COLUMN_SAMPLE = SAMPLE.with_name("АГА02-03226-001-КЖ-37-РД.pdf")
 BEAM_SAMPLE = SAMPLE.with_name("АГА02-03226-001-КЖ-33-РД.pdf")
 FOUNDATION_SAMPLE = SAMPLE.with_name("АГА02-03226-001-КЖ-05-РД.pdf")
+FLOOR_R1_SAMPLE = SAMPLE.with_name("2026.12.08 АГА02-03226-001-КЖ-42-РД-РЕВ01.pdf")
+
+
+def test_floor_revision_recovers_concrete_beams_and_wall_starters():
+    doc = parse_document(FLOOR_R1_SAMPLE)
+    assert doc.revision == "01"
+    concrete = spec(doc, 2, "spec_concrete")
+    assert len(concrete) == 20
+    assert sum(r.volume_m3 for r in concrete) == D("627.23")
+    by_mark = {r.pos: r for r in concrete}
+    assert (by_mark["Бм2.1"].concrete_class, by_mark["Бм2.1"].volume_m3) == ("В30", D("9.55"))
+    unknown = by_mark["Бм2.15"]
+    assert (unknown.concrete_class, unknown.volume_m3, unknown.uncertain) == (None, D("2.58"), True)
+    finding, = [i for i in doc.issues if i.code == "E114"]
+    assert finding.sheet_no == 2 and "Бм2.15: класс бетона не указан" in finding.message
+
+    left, right = sorted(tables(doc, 9, "spec_rebar"), key=lambda t: t.prov.bbox[0])
+    assert Counter(r.element_mark for r in left.rows) == {
+        "Бм2.1": 11, "Бм2.2": 16, "Бм2.3": 4, "Бм2.4": 15, "Бм2.5": 3,
+        "Бм2.6": 5, "Бм2.7": 5, "Бм2.8": 14, "Бм2.9": 5,
+    }
+    assert Counter(r.element_mark for r in right.rows) == {
+        "Бм2.10": 19, "Бм2.11": 8, "Бм2.12": 6, "Бм2.13": 8, "Бм2.14": 5, "Бм2.15": 4,
+    }
+    assert [(r.pos, r.element_mark, r.qty, r.mass_total_kg) for r in left.rows[9:12]] == [
+        ("Ш1.171", "Бм2.1", 180, D("131.4")),
+        ("Ш1.17", "Бм2.1", 654, D("444.72")),
+        ("2.1", "Бм2.2", D("848.1"), D("4099.72")),
+    ]
+    assert right.rows[0].qty == D("4988.46")
+    assert len(tables(doc, 9, "spec_coupler")) == 1
+    assert [r.pos for r in spec(doc, 11, "spec_rebar")] == ["Г1", "Г2", "Г3", "Г4"]
 
 
 def test_foundation_album_material_schedules(tmp_path, monkeypatch):
