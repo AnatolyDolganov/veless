@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { del, download, get, patch, post, request, upload } from '../api';
 import RdAlbumApply from '../components/RdAlbumApply';
 import { RdSketchImage } from '../components/RdSketches';
+import { findingLocation, findingParagraphs, findingText } from './rdFindings';
 import './rdReview.css';
 
 const BASE = '/api/rd';
@@ -15,7 +16,6 @@ const KIND = {
   spec_embedded: 'Закладные', spec_anchor: 'Анкерные блоки', spec_assembly: 'Каркасы',
   vrs: 'ВРС', vrs_opening: 'ВРС · обрамление', details: 'Ведомость деталей',
 };
-const SEVERITY = { error: 'Ошибка', warning: 'Предупреждение', info: 'Информация' };
 const FIELDS = [
   ['pos', 'Марка'], ['name', 'Наименование'], ['group', 'Группа'],
   ['designation', 'Обозначение'], ['element_mark', 'Марка элемента'], ['parent_pos', 'Родительская позиция'],
@@ -49,6 +49,14 @@ async function uploadPdf(file, onProgress) {
   }
 }
 
+function FindingsText({ findings, empty = 'Замечаний нет.' }) {
+  if (!findings) return <p className="rd-empty" role="status">Загрузка замечаний…</p>;
+  if (!findings.length) return <p className="rd-empty">{empty}</p>;
+  return <div className="rd-findings-text">
+    {findingParagraphs(findings).map(({ location, text }) => <p key={location}><strong>{location}.</strong> {text}</p>)}
+  </div>;
+}
+
 function ComparisonReport({ comparison }) {
   if (!comparison) return null;
   const { status, report, failure } = comparison;
@@ -73,10 +81,8 @@ function ComparisonReport({ comparison }) {
       </div>)}
     </details>
     <details open>
-      <summary>Ошибки нового разбора: {report.errors.length}</summary>
-      {report.errors.map((row, index) => <p key={index}>
-        <strong>{row.code}</strong>{row.sheet_no > 0 ? ` · Лист ${row.sheet_no}` : ''}{row.pos ? ` · ${row.pos}` : ''}: {row.message}
-      </p>)}
+      <summary>Проверка нового разбора</summary>
+      <FindingsText findings={report.errors ?? []} empty="Новый разбор не выявил ошибок." />
     </details>
   </section>;
 }
@@ -240,8 +246,7 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
   const [sheetId, setSheetId] = useState(null);
   const [data, setData] = useState(null);
   const [tableId, setTableId] = useState(null);
-  const [issues, setIssues] = useState([]);
-  const [severity, setSeverity] = useState('');
+  const [issues, setIssues] = useState(null);
   const [focus, setFocus] = useState(null);
   const [hovered, setHovered] = useState(null);
   const [editing, setEditing] = useState(null);
@@ -324,14 +329,14 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
 
   function selectRevision(id) {
     setNotice('');
-    setMeta(null); setSheets([]); setData(null); setIssues([]); setFocus(null);
+    setMeta(null); setSheets([]); setData(null); setIssues(null); setFocus(null);
     setSheetId(null); setTableId(null); setEditing(null); setResolving(null); setDiff(null); setRevisionId(id);
   }
 
-  function selectSheet(id, resetFocus = true) {
+  function selectSheet(id) {
     setError('');
     if (sheetId !== id) { setData(null); setTableId(null); setEditing(null); setHovered(null); setSheetId(id); }
-    if (resetFocus) setFocus(null);
+    setFocus(null);
   }
 
   async function task(fn) {
@@ -371,7 +376,7 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
     selectSheet(id);
     document.querySelector('.rd-workspace')?.scrollIntoView({ block: 'start' });
   }
-  const activeIssues = issues.filter((f) => !severity || f.severity === severity);
+  const openIssues = issues?.filter((f) => !f.resolved) || [];
   const totals = table?.rows.length ? table.rows.reduce((total, r) =>
     total + Number(table.kind === 'spec_concrete' ? r.volume_m3 : r.mass_total_kg), 0) : null;
 
@@ -443,11 +448,10 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
         setNotice('Ревизия возвращена из архива.');
       })}>Вернуть из архива</button>}
       {ready && <div className="rd-actions">
-        <span className={errors ? 'rd-pill rd-error' : 'rd-pill'}>Ошибки: {errors}</span>
         <button onClick={() => task(() => download(`${revision}/export.xlsx`))} disabled={busy}>XLSX</button>
         {reviewing && <button disabled={busy} onClick={() => task(async () => {
           await post(`${revision}/reparse`);
-          setSheets([]); setData(null); setIssues([]); setSheetId(null); setTableId(null); setFocus(null);
+          setSheets([]); setData(null); setIssues(null); setSheetId(null); setTableId(null); setFocus(null);
           setEditing(null); setResolving(null); setDiff(null);
           setMeta((old) => ({ ...old, status: 'queued', pages_done: 0, failure: null }));
           setPollVersion((value) => value + 1);
@@ -518,12 +522,8 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
           {!table && <p className="rd-empty">{data ? 'На этом листе нет таблиц.' : 'Загрузка позиций…'}</p>}
           {!!table?.rows.length && <div className="rd-table-scroll"><table className="rd-table">
             <thead><tr><th>Марка / группа</th><th>Наименование</th><th>Ø</th><th>Количество</th><th>{table.kind === 'spec_concrete' ? 'Объём работ по РД (м³)' : 'Масса всего, кг'}</th><th>Проверка</th></tr></thead>
-            <tbody>{table.rows.map((r) => {
-              const linked = issues.filter((f) => !f.resolved && f.sheet_no === sheet.sheet_no && f.pos === r.pos &&
-                (!f.payload.bbox || String(f.payload.bbox) === String(r.prov.bbox)));
-              const style = linked.some((i) => i.severity === 'error') ? 'rd-row-error'
-                : linked.length || r.prov.confidence < .9 ? 'rd-row-warning' : '';
-              return <tr key={r.id} className={`${style} ${focus?.id === r.id || hovered === r.id ? 'rd-selected' : ''}`}
+            <tbody>{table.rows.map((r) => (
+              <tr key={r.id} className={focus?.id === r.id || hovered === r.id ? 'rd-selected' : ''}
                 onClick={() => setFocus({ id: r.id, bbox: r.prov.bbox })}
                 onMouseEnter={() => setHovered(r.id)} onMouseLeave={() => setHovered(null)}>
                 <td><button className="rd-link" onClick={() => setFocus({ id: r.id, bbox: r.prov.bbox })}>{r.pos}</button><small>{r.element_mark || r.parent_pos || r.group}</small></td>
@@ -532,8 +532,8 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
                 <td>{r.verified ? <span title="Проверено">✓</span> : reviewing && <button disabled={busy} onClick={() =>
                   task(async () => { await post(`${BASE}/items/${r.id}/verify`); await refresh(); })}>Принять</button>}
                   {reviewing && <button disabled={busy} onClick={() => setEditing({ row: r })}>Правка</button>}</td>
-              </tr>;
-            })}</tbody>
+              </tr>
+            ))}</tbody>
           </table></div>}
           {!!table?.vrs.length && [false, true].map((subtotal) => {
             const rows = table.vrs.filter((r) => r.is_subtotal === subtotal);
@@ -587,36 +587,26 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
         </section>
       </div>}
       <section className="rd-panel rd-issues" aria-label="Замечания">
-        <header className="rd-panel-header"><div><strong>Замечания</strong><small>Открытые ошибки после публикации доступны в комментариях к альбому.</small></div>
-          <label>Важность <select aria-label="Важность" value={severity} onChange={(e) => setSeverity(e.target.value)}>
-            <option value="">Все</option>
-            {Object.entries(SEVERITY).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-          </select></label>
-        </header>
-        {!activeIssues.length && <p className="rd-empty">Замечаний нет.</p>}
-        {activeIssues.map((f) => <article className="rd-issue" key={f.id}>
-          <span className={`rd-pill rd-${f.resolved ? 'done' : f.severity}`}>{f.code} · {f.resolved ? 'Закрыто' : SEVERITY[f.severity]}</span>
-          <div><strong>{f.message}</strong><small>{f.sheet_no > 0 ? `Лист ${f.sheet_no}` : 'Комплект'}{f.pos ? ` · ${f.pos}` : ''}</small>
-            {f.resolution_note && <small>{f.resolution_note}</small>}</div>
-          <div className="rd-actions">
-            {sheets.some((s) => s.sheet_no === f.sheet_no || s.page_index === f.payload.page_index) &&
-              <button onClick={() => {
-                const target = sheets.find((s) => s.sheet_no === f.sheet_no || s.page_index === f.payload.page_index);
-                selectSheet(target.id, false); setFocus({ bbox: f.payload.bbox });
-                document.querySelector('.rd-workspace')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-              }}>К листу</button>}
-            {reviewing && !f.resolved && <button disabled={busy} onClick={() => { setResolving(f.id); setReason(''); }}>Закрыть</button>}
-          </div>
-          {resolving === f.id && <form className="rd-resolution" onSubmit={(e) => {
-            e.preventDefault();
-            task(async () => { await post(`${BASE}/issues/${f.id}/resolve`, { note: reason }); setResolving(null); await refresh(); });
-          }}>
-            <input required maxLength={2000} aria-label="Обоснование" placeholder="Обоснование закрытия" value={reason} onChange={(e) => setReason(e.target.value)} />
-            <button className="rd-primary" disabled={busy || !reason.trim()}>Подтвердить</button>
-            <button type="button" onClick={() => setResolving(null)}>Отмена</button>
-          </form>}
-        </article>)}
+        <header className="rd-panel-header"><strong>Замечания</strong></header>
+        <FindingsText findings={issues} />
       </section>
+      {reviewing && openIssues.length > 0 && <details key={revisionId} className="rd-panel rd-findings-actions">
+        <summary>Закрыть замечание с обоснованием</summary>
+        <form className="rd-resolution" onSubmit={(e) => {
+          e.preventDefault();
+          if (!resolving || !reason.trim()) return;
+          task(async () => { await post(`${BASE}/issues/${resolving}/resolve`, { note: reason }); setResolving(null); setReason(''); await refresh(); });
+        }}>
+          <select aria-label="Замечание для закрытия" value={resolving ?? ''} disabled={busy}
+            onChange={(e) => { setResolving(e.target.value || null); setReason(''); }}>
+            <option value="">Выберите замечание</option>
+            {openIssues.map((f) => <option key={f.id} value={f.id}>{findingLocation(f)}. {findingText(f)}</option>)}
+          </select>
+          <input required maxLength={2000} aria-label="Обоснование" placeholder="Обоснование закрытия"
+            value={reason} disabled={busy || !resolving} onChange={(e) => setReason(e.target.value)} />
+          <button type="submit" className="rd-primary" disabled={busy || !resolving || !reason.trim()}>Закрыть</button>
+        </form>
+      </details>}
     </>}
   </div>;
 }

@@ -25,8 +25,10 @@ EDGE_TOL = 0.65
 BASELINE_TOL = 1.5
 EMBEDDED_TITLE = "спецификация на закладную деталь"
 COUPLER_TITLE = "спецификация на муфты"
-COLUMN_MARK = r"км\s*\d+(?:\.\d+)?[а-я]?"
+COLUMN_MARK = r"[кk]м?\s*\d+(?:\.\d+)?[а-я]?"
 COLUMN_SPEC = re.compile(rf"спецификация на колонну\s+({COLUMN_MARK})(?!\w)", re.I)
+COLUMN_HEADING = re.compile(rf"колонна\s+{COLUMN_MARK}", re.I)
+KG_TOTAL = re.compile(r"(\d+(?:[.,]\d+)?)\s*кг", re.I)
 WALL_SPEC = re.compile(r"спецификация на стены\b", re.I)
 BEAM_SPEC = re.compile(r"спецификация к схеме армирования балок\b", re.I)
 BEAM_MARK = re.compile(r"Бм\d+(?:\.\d+)?[а-я]?", re.I)
@@ -392,9 +394,15 @@ def extract_spec(table, grid, words, lines):
             continue
         if (not short_pos and not designation and not any(raw_cells[4:])
                 and group == Group.none and (
-                    column and re.fullmatch(r"колонна\s+[кk]м?\s*\d+(?:\.\d+)?[а-я]?", name, re.I)
+                    column and COLUMN_HEADING.fullmatch(name)
                     or wall and re.fullmatch(r"стены\s+на отм\.?\s*[+-]?\d+[.,]\d+", name, re.I))):
             continue  # Heading with number of elements, not a material row.
+        if (column and bottom == grid.ys[-1] and not name and not raw_cells[qty_ix]
+                and re.fullmatch(r"(?:итого|всего)\s*:?", raw_cells[unit_ix], re.I)
+                and KG_TOTAL.fullmatch(clean(raw_cells[-1]))
+                and re.match(r"^генеральный подрядчик\b", clean(f"{pos} {designation}"), re.I)):
+            # The contractor stamp can overlap the first cells of the totals row.
+            continue
         if not short_pos or not name or not (MARK.fullmatch(short_pos) or re.fullmatch(COLUMN_MARK, short_pos, re.I)):
             # Section totals are not positions.
             if re.match(r"^(?:итого|всего|сборочные единицы)\b", name.casefold()) or (
@@ -407,7 +415,7 @@ def extract_spec(table, grid, words, lines):
         qty, mass_one = number(cells[qty_ix]), number(cells[unit_ix])
         mass_total = number(cells[total_ix]) if total_ix is not None else None
         if kind == TableKind.spec_rebar and mass_total is None:
-            kg = re.fullmatch(r"(\d+(?:[.,]\d+)?)\s*кг", clean(note), re.I)
+            kg = KG_TOTAL.fullmatch(clean(note))
             if kg:
                 mass_total = num(kg[1])
         if ((cells[qty_ix] and qty is None) or (cells[unit_ix] and mass_one is None)

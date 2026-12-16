@@ -11,6 +11,35 @@ from app.rd.pipeline import parse_document
 SAMPLE = Path(__file__).resolve().parents[4] / "2026.11.19 АГА02-03226-001-КЖ-44-РД-РЕВ00.pdf"
 VERTICAL_SAMPLE = SAMPLE.with_name("2026.10.30 АГА02-03226-001-КЖ-40-РД.pdf")
 PLATE_SAMPLE = SAMPLE.with_name("АГА02-03226-001-КЖ-41-РД.pdf")
+ROUND_COLUMN_SAMPLE = SAMPLE.with_name("АГА02-03226-001-КЖ-37-РД.pdf")
+
+
+def test_round_column_album_schedules():
+    doc = parse_document(ROUND_COLUMN_SAMPLE)
+    concrete = spec(doc, 2, "spec_concrete")
+    assert len(concrete) == 11
+    assert {r.pos: r.volume_m3 for r in concrete} == {
+        "К4": D("4.94"), "К4.1": D("14.82"), "К5": D("24.70"), "К5.1": D("9.88"),
+        "К6": D("6.24"), "К6а": D("3.60"), "К7": D("3.12"), "К7.1": D("6.24"),
+        "К8": D("3.12"), "К9": D("8.58"), "Ст2": D("48.24"),
+    }
+    assert all((r.concrete_class, r.concrete_grade) == ("В30", "W8 F150") for r in concrete)
+    assert next(r for r in concrete if r.pos == "Ст2").qty is None
+
+    columns = ("К4", "К4.1", "К5", "К5.1", "К6", "К6а", "К7", "К7.1", "К8", "К9")
+    for number, mark, count in zip(range(4, 14), columns, (4, 5, 6, 7, 4, 3, 4, 5, 4, 4)):
+        schedule, = tables(doc, number, "spec_rebar")
+        assert schedule.title_raw == f"Спецификация на колонну {mark}"
+        assert len(schedule.rows) == count
+        assert {r.element_mark for r in schedule.rows} == {mark}
+    assert [(r.pos, r.qty, r.mass_total_kg) for r in spec(doc, 4, "spec_rebar")] == [
+        ("1", 24, D("696.0")), ("Х1", 88, D("488.4")), ("Ш1", 44, D("50.2")), ("Ш2", 176, D("179.5")),
+    ]
+    assert [(r.pos, r.qty, r.mass_total_kg) for r in spec(doc, 5, "spec_rebar")] == [
+        ("Г1", 12, D("285.4")), ("Г2", 12, D("381.7")), ("Х1", 88, D("488.4")),
+        ("Ш1", 44, D("50.2")), ("Ш2", 176, D("179.5")),
+    ]
+    assert not any(i.code == "E114" for i in doc.issues)
 
 
 @pytest.fixture(scope="module")
