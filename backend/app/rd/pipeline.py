@@ -7,6 +7,7 @@ import pymupdf
 
 from .extract import CIPHER, METAL_PROFILE_SPEC, REF, SHEET_REF, page_words, placements_from, read_tables, stamp_from
 from .normalize import UNCERTAIN, canon_cipher, clean
+from .pdf_text import repair_text_layer
 from .schemas import Document, Sheet
 from .validate import document_issues, issue
 
@@ -26,6 +27,7 @@ def parse_document(path: Path, *, filename: str | None = None, file_sha256: str 
     with pymupdf.open(path) as pdf:
         if not pdf.is_pdf or pdf.needs_pass or not 1 <= pdf.page_count <= MAX_PAGES:
             raise ValueError(f"Нужен PDF без пароля, от 1 до {MAX_PAGES} страниц.")
+        repair_text_layer(pdf)
         for index, page in enumerate(pdf):
             words, lines, removed = page_words(page)
             signature = sha256(repr((round(page.rect.width, 1), round(page.rect.height, 1),

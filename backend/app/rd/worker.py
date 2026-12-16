@@ -16,6 +16,7 @@ import pymupdf
 from .pipeline import parse_document
 from . import comparison
 from .extract import page_words, read_tables
+from .pdf_text import repair_text_layer
 from .repository import clear_reparsed_data, connection, dumps, initialize, link_sketch, pdf_path, persist, preview_path, revision, root
 
 log = logging.getLogger(__name__)
@@ -150,6 +151,7 @@ def backfill_sketches(revision_id):
     if not pages:
         return added
     with pymupdf.open(pdf_path(record["file_sha256"])) as pdf:
+        repair_text_layer(pdf, pages)
         for index, rows in pages.items():
             page = pdf[index]
             words, lines, _ = page_words(page)

@@ -1,4 +1,4 @@
-"""Read vector table cells in PDF coordinates; text outside those cells is not a table row."""
+"""Read vector table cells in displayed page coordinates."""
 from __future__ import annotations
 
 import re
@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from functools import cache
 
+import pymupdf
 from rapidfuzz.fuzz import ratio
 
 from .normalize import (
@@ -80,7 +81,10 @@ def page_words(page):
     grouped = defaultdict(list)
     words = []
     count = 0
+    rotation = page.rotation_matrix if page.rotation else None
     for x0, y0, x1, y1, value, block, line, _ in page.get_text("words"):
+        if rotation is not None:
+            x0, y0, x1, y1 = pymupdf.Rect(x0, y0, x1, y1) * rotation
         key = (round(x0, 1), round(y0, 1), value)
         if key in seen:
             count += 1
@@ -139,8 +143,11 @@ def merge_segments(segments):
 
 def vector_edges(page):
     horizontal, vertical = [], []
+    rotation = page.rotation_matrix if page.rotation else None
 
     def add(a, b):
+        if rotation is not None:
+            a, b = a * rotation, b * rotation
         if abs(a.y - b.y) < 0.15:
             horizontal.append((round(a.y, 1), round(min(a.x, b.x), 1), round(max(a.x, b.x), 1)))
         if abs(a.x - b.x) < 0.15:
@@ -189,7 +196,7 @@ def trim_frame(grid, kind, words):
 
 
 def find_grid(title, horizontal, vertical, kind, words):
-    min_cols = 2 if kind == TableKind.details else 4
+    min_cols = 3 if kind is None else 2 if kind == TableKind.details else 4
     candidates = []
     for y, left, right in horizontal:
         if not (title.y < y < title.box[3] + 42 and left < title.x < right and right - left > 75):
@@ -829,17 +836,39 @@ def read_tables(page, words, lines, index):
         return [], []
     horizontal, vertical = vector_edges(page)
 
+    index_boxes = []
+    for caption in lines:
+        if clean(caption.text).casefold() != "ведомость спецификаций":
+            continue
+        grid = find_grid(caption, horizontal, vertical, None, words)
+        if grid and tuple(clean(value(cell)).casefold() for cell in grid.cells(words, *grid.ys[:2])) == (
+            "лист", "наименование", "примечание",
+        ):
+            index_boxes.append(grid.box)
+
     @cache
     def overlay_layers():
         patches = [(d["rect"], d["seqno"]) for d in page.get_drawings()
                    if d["type"] == "f" and d["fill_opacity"] == 1 and len(d["items"]) == 1
                    and d["items"][0][0] == "re"]
         spans = {s["seqno"]: s for s in page.get_texttrace()} if patches else {}
+        if page.rotation:
+            rotation = page.rotation_matrix
+            patches = [(rect * rotation, seq) for rect, seq in patches]
+            spans = {
+                seq: {**span, "bbox": tuple(pymupdf.Rect(span["bbox"]) * rotation),
+                      "chars": [(code, glyph, tuple(pymupdf.Point(origin) * rotation),
+                                 tuple(pymupdf.Rect(box) * rotation))
+                                for code, glyph, origin, box in span["chars"]]}
+                for seq, span in spans.items()
+            }
         return patches, spans
 
     tables, failed = [], []
     variants = Counter()
     for title, kind in anchors:
+        if any(x0 <= title.x <= x1 and y0 <= title.y <= y1 for x0, y0, x1, y1 in index_boxes):
+            continue  # A listed title refers to a table on another sheet.
         grid = (detail_grid(title, horizontal, vertical, words) if kind == TableKind.details
                 else find_grid(title, horizontal, vertical, kind, words))
         if grid:
