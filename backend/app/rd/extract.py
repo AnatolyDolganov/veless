@@ -46,7 +46,10 @@ KG_TOTAL = re.compile(r"(\d+(?:[.,]\d+)?)\s*кг", re.I)
 WALL_SPEC = re.compile(r"спецификация на стены\b", re.I)
 BEAM_SPEC = re.compile(r"спецификация к схеме армирования балок\b", re.I)
 BEAM_MARK = re.compile(r"Бм\d+(?:\.\d+)?[а-я]?", re.I)
-STARTER_BAR_SPEC = re.compile(r"спецификация к схеме расположения выпусков\b", re.I)
+STARTER_BAR_SPEC = re.compile(r"спецификация к схеме (?:расположения )?выпусков\b", re.I)
+METAL_PROFILE_SPEC = re.compile(r"спецификация металлопроката\b", re.I)
+CONCRETE = re.compile(r"Бетон\s*([BВ]\s*\d+(?:[.,]\d+)?)\s*(W\s*\d+\s*F\s*\d+)?", re.I)
+VOLUME_M3 = re.compile(r"(\d+[.,]\d+|\d+)\s*м[³3]")
 
 
 @dataclass(frozen=True)
@@ -445,8 +448,31 @@ def extract_spec(table, grid, words, lines):
             scope = short_pos
             continue
         group_name = name.rstrip(":").strip()
-        if group_name in {g.value for g in Group if g} or "\u0332" in ("".join(raw_cells)):
-            found = next((g for g in Group if g and g.value.casefold() == group_name.casefold()), None)
+        contractor_stamp = column and (
+            re.match(r"^генеральный подрядчик\b", clean(f"{pos} {designation}"), re.I)
+            or (clean(pos).casefold() == "генеральный"
+                and re.search(r"^подрядчик\b", designation, re.I | re.M))
+        )
+        if (column and group_name == Group.materials and not any(raw_cells[3:])
+                and (not pos and not designation or contractor_stamp)):
+            group = Group.materials
+            continue
+        if (column and group == Group.materials and not any(raw_cells[3:5])
+                and (not short_pos or contractor_stamp)):
+            concrete = CONCRETE.fullmatch(name)
+            volume = VOLUME_M3.fullmatch(clean(raw_cells[-1]))
+            standard = re.search(r"\bГОСТ\s+\d+[-–]\d{4}\b", designation, re.I)
+            if concrete and volume and standard:
+                outcomes.append(SpecRow(
+                    pos=scope, element_mark=scope, name=name, group=group, designation=standard[0],
+                    concrete_class=canon_class(concrete[1]), concrete_grade=concrete[2],
+                    volume_m3=num(volume[1]), unit="м³",
+                    prov=Provenance(page=table.prov.page, bbox=(grid.xs[0], top, grid.xs[-1], bottom),
+                                    raw=" | ".join(raw_cells)),
+                ))
+                continue
+        if group_name in {g.value for g in Group if g and g != Group.materials} or "\u0332" in ("".join(raw_cells)):
+            found = next((g for g in Group if g and g != Group.materials and g.value.casefold() == group_name.casefold()), None)
             if found is None:
                 return False
             group = found
@@ -491,10 +517,10 @@ def extract_spec(table, grid, words, lines):
         length = re.search(r"\b[LЛ]\s*=\s*(\d[\d ]*)", text, re.I)
         linear = bool(re.search(r"[LЛ]\s*общ", text, re.I))
         variable = bool(re.search(r"перемен|<вариан", text, re.I))
-        concrete = re.search(r"Бетон\s*([BВ]\s*\d+(?:[.,]\d+)?)\s*(W\s*\d+\s*F\s*\d+)?", text, re.I)
+        concrete = CONCRETE.search(text)
         dims = re.search(r"(\d{3,})\s*[хx×]\s*(\d{2,})", text, re.I) if concrete else None
         thickness = re.search(r"\bt\s*=\s*(\d+)", text, re.I) if concrete else None
-        m3 = re.search(r"(\d+[.,]\d+|\d+)\s*м[³3]", note)
+        m3 = VOLUME_M3.search(note)
         if kind == TableKind.spec_concrete and not (concrete and m3):
             return False
         unit = "м³" if m3 else "м" if linear else "шт"

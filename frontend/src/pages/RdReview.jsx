@@ -178,7 +178,7 @@ function EditRow({ row, onSave, onCancel, busy }) {
         {['uncertain', 'length_is_total', 'length_variable'].includes(key)
           ? <input type="checkbox" checked={!!form[key]} onChange={(e) => change(e.target.checked)} />
           : key === 'group' ? <select value={form[key] || ''} onChange={(e) => change(e.target.value)}>
-            {['', 'Детали', 'Сборочные единицы', 'Изделия арматурные', 'Монолитные конструкции'].map((g) =>
+            {['', 'Детали', 'Сборочные единицы', 'Изделия арматурные', 'Монолитные конструкции', 'Материалы'].map((g) =>
               <option key={g} value={g}>{g || 'Без группы'}</option>)}</select>
             : <input value={form[key] ?? ''} required={key === 'pos' || key === 'name'} onChange={(e) => change(e.target.value)} />}
       </label>;
@@ -377,6 +377,7 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
     document.querySelector('.rd-workspace')?.scrollIntoView({ block: 'start' });
   }
   const openIssues = issues?.filter((f) => !f.resolved) || [];
+  const hasReferenceVolume = table?.rows.some((r) => r.group === 'Материалы' && r.volume_m3 != null);
   const totals = table?.rows.length ? table.rows.reduce((total, r) =>
     total + Number(table.kind === 'spec_concrete' ? r.volume_m3 : r.mass_total_kg), 0) : null;
 
@@ -521,14 +522,19 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
           </header>
           {!table && <p className="rd-empty">{data ? 'На этом листе нет таблиц.' : 'Загрузка позиций…'}</p>}
           {!!table?.rows.length && <div className="rd-table-scroll"><table className="rd-table">
-            <thead><tr><th>Марка / группа</th><th>Наименование</th><th>Ø</th><th>Количество</th><th>{table.kind === 'spec_concrete' ? 'Объём работ по РД (м³)' : 'Масса всего, кг'}</th><th>Проверка</th></tr></thead>
+            <thead><tr><th>Марка / группа</th><th>Наименование</th><th>Ø</th><th>Количество</th>
+              <th>{table.kind === 'spec_concrete' ? 'Объём работ по РД (м³)' : hasReferenceVolume ? 'Масса, кг / объём, м³' : 'Масса всего, кг'}</th>
+              <th>Проверка</th></tr></thead>
             <tbody>{table.rows.map((r) => (
               <tr key={r.id} className={focus?.id === r.id || hovered === r.id ? 'rd-selected' : ''}
                 onClick={() => setFocus({ id: r.id, bbox: r.prov.bbox })}
                 onMouseEnter={() => setHovered(r.id)} onMouseLeave={() => setHovered(null)}>
                 <td><button className="rd-link" onClick={() => setFocus({ id: r.id, bbox: r.prov.bbox })}>{r.pos}</button><small>{r.element_mark || r.parent_pos || r.group}</small></td>
-                <td>{r.name}{r.uncertain && <span className="rd-pill rd-warning">Неопределённо</span>}</td>
-                <td>{label(r.diameter_mm)}</td><td>{r.qty ? `${r.qty} ${r.unit || ''}` : '—'}</td><td>{label(r.volume_m3 ?? r.mass_total_kg)}</td>
+                <td>{r.name}{r.group === 'Материалы' && <small>Справочно, без переноса в объёмы</small>}
+                  {r.uncertain && <span className="rd-pill rd-warning">Неопределённо</span>}</td>
+                <td>{label(r.diameter_mm)}</td><td>{r.qty ? `${r.qty} ${r.unit || ''}` : '—'}</td>
+                <td>{r.group === 'Материалы' && r.volume_m3 != null
+                  ? `${r.volume_m3} м³` : label(r.volume_m3 ?? r.mass_total_kg)}</td>
                 <td>{r.verified ? <span title="Проверено">✓</span> : reviewing && <button disabled={busy} onClick={() =>
                   task(async () => { await post(`${BASE}/items/${r.id}/verify`); await refresh(); })}>Принять</button>}
                   {reviewing && <button disabled={busy} onClick={() => setEditing({ row: r })}>Правка</button>}</td>

@@ -19,6 +19,7 @@ from ..models import (
 )
 from ..rd import repository as rd
 from ..rd.normalize import canon_cipher, canon_class
+from ..rd.schemas import Group
 from .album_pdf_plan import intersects, row_ids, scope_key
 from .album_specialty_plan import plan_rows, unit_factor
 from .catalog_identity import material_identity
@@ -269,9 +270,10 @@ def normalized_quantity(value):
 
 def eligible_rows(source):
     blocked_marks = {(sheet, kind, row["pos"]) for sheet, kind, row in source
-                     if row["uncertain"] or row["length_variable"]}
+                     if row.get("group") != Group.materials and (row["uncertain"] or row["length_variable"])}
     for sheet, kind, row in source:
-        if (row["verified"] and (sheet, kind, row["pos"]) not in blocked_marks
+        if (row["verified"] and row.get("group") != Group.materials
+                and (sheet, kind, row["pos"]) not in blocked_marks
                 and (sheet, kind, row["parent_pos"]) not in blocked_marks):
             yield sheet, kind, row
 

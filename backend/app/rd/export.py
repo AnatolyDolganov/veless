@@ -5,6 +5,7 @@ from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
 
 from .repository import dumps, issues, sheet_tables, sheets, unpack_sheet
+from .schemas import Group
 
 SPECS = {
     "spec_concrete": "Бетон", "spec_rebar": "Арматура", "spec_assembly": "Арматура",
@@ -66,7 +67,7 @@ def workbook(db, r, order_only):
             for item in t["rows"]:
                 if order_only and (item["uncertain"] or item["length_variable"] or not item["verified"]
                                    or item["parent_pos"] in uncertain_parents or item["pos"] in variable_details
-                                   or t["kind"] == "spec_assembly"):
+                                   or item["group"] == Group.materials or t["kind"] == "spec_assembly"):
                     continue
                 values = [item[field] for field in SPEC_FIELDS]
                 for n, field in enumerate(SPEC_FIELDS):

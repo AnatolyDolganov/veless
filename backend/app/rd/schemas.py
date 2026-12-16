@@ -39,6 +39,7 @@ class Group(StrEnum):
     assembly = "Сборочные единицы"
     products = "Изделия арматурные"
     monolith = "Монолитные конструкции"
+    materials = "Материалы"
     none = ""
 
 
