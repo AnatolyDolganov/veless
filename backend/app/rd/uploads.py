@@ -39,7 +39,7 @@ def enqueue(db, path, filename, *, compare=False):
         digest = file_digest(f, "sha256").hexdigest()
     old = db.execute("""SELECT r.id,r.status,a.revision_id IS NOT NULL AS archived
         FROM rd_revision r LEFT JOIN rd_archived_revision a ON a.revision_id=r.id
-        WHERE r.file_sha256=?""", (digest,)).fetchone()
+        WHERE r.file_sha256=? AND r.reparse_of IS NULL""", (digest,)).fetchone()
     if old:
         if old["archived"]:
             raise HTTPException(409, "Этот PDF уже в архиве РД. Верните ревизию из архива или загрузите новую версию PDF.")

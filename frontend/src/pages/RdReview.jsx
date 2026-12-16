@@ -410,7 +410,7 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
         <label className="rd-list">{showArchive ? 'Архивные комплекты' : 'Ранее загруженные комплекты'}
           <select value={revisionId} onChange={(e) => selectRevision(e.target.value)} disabled={busy}>
             <option value="">Выберите комплект</option>
-            {list.map((r) => <option key={r.id} value={r.id}>{r.filename} · {r.archived ? 'В архиве' : STATUS[r.status]}</option>)}
+            {list.map((r) => <option key={r.id} value={r.id}>{r.filename}{r.reparse_of != null && ` · Повторный разбор №${r.id}`} · {r.archived ? 'В архиве' : STATUS[r.status]}</option>)}
           </select>
         </label>
         {!album && <label><input type="checkbox" checked={showArchive} disabled={busy} onChange={(e) => {
@@ -422,7 +422,7 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
     {notice && <div className="rd-panel" role="status">{notice}</div>}
     {meta && <div className="rd-panel rd-status" aria-live="polite">
       <div><strong>{meta.cipher_norm || meta.filename}</strong>
-        <small>{meta.revision && `Ревизия ${meta.revision} · `}{meta.archived ? 'В архиве' : STATUS[meta.status]}
+        <small>{meta.reparse_of != null && `Повторный разбор №${meta.id} · `}{meta.revision && `Ревизия ${meta.revision} · `}{meta.archived ? 'В архиве' : STATUS[meta.status]}
           {meta.pages > 0 && ` · ${meta.pages_done}/${meta.pages} страниц`}</small></div>
       {meta.failure && <p>{meta.failure}</p>}
       {meta.status !== 'committed' && <button disabled={busy || !['review', 'failed'].includes(meta.status)
@@ -453,13 +453,19 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
       })}>Вернуть из архива</button>}
       {ready && <div className="rd-actions">
         <button onClick={() => task(() => download(`${revision}/export.xlsx`))} disabled={busy}>XLSX</button>
+        {!meta.archived && !(reviewing && meta.reparse_of != null) && <button disabled={busy} onClick={() => task(async () => {
+          const { revision_id: draftId } = await post(`${revision}/reparse-draft`);
+          selectRevision(String(draftId));
+          setNotice('Повторный разбор откроется для проверки. Примите листы перед публикацией.');
+          await loadList();
+        })}>Выполнить повторный разбор</button>}
         {!meta.archived && <button disabled={busy || comparing}
           title="Сравнить результат с сохранёнными данными ревизии" onClick={() => task(async () => {
           await post(`${revision}/compare`);
           setMeta((old) => ({ ...old, comparison: { status: 'queued' } }));
           setPollVersion((value) => value + 1);
-        })}>Выполнить повторный разбор</button>}
-        {reviewing && <button disabled={busy || comparing} onClick={() => task(async () => {
+        })}>Сравнить с новым разбором</button>}
+        {reviewing && meta.reparse_of == null && <button disabled={busy || comparing} onClick={() => task(async () => {
           await post(`${revision}/reparse`);
           setSheets([]); setData(null); setIssues(null); setSheetId(null); setTableId(null); setFocus(null);
           setEditing(null); setResolving(null); setDiff(null);
@@ -468,7 +474,7 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
         })}>Повторить разбор</button>}
         {reviewing && <button className="rd-primary" disabled={busy || meta.sheets_unaccepted > 0}
           title={meta.sheets_unaccepted ? 'Примите все листы' : undefined}
-          onClick={() => task(async () => { await post(`${revision}/commit`); await refresh(); })}>{album ? 'Завершить проверку' : 'Опубликовать'}</button>}
+          onClick={() => task(async () => { await post(`${revision}/commit`); await refresh(); await loadList(); })}>{album ? 'Завершить проверку' : 'Опубликовать'}</button>}
         {!reviewing && !meta.archived && <button onClick={() => task(() => download(`${revision}/export.xlsx`, { order_only: true }))} disabled={busy || errors > 0}
           title={errors ? 'Закройте ошибки в комментариях альбома' : undefined}>XLSX для заказа</button>}
       </div>}
@@ -504,7 +510,7 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
           if (!base) setDiff(null);
           else task(async () => setDiff({ base, items: await get(`${revision}/diff`, { base_id: base }) }));
         }}><option value="">Выберите ревизию</option>
-          {meta.related.map((r) => <option key={r.id} value={r.id}>РЕВ {r.revision} · {r.filename}</option>)}</select></label>}
+          {meta.related.map((r) => <option key={r.id} value={r.id}>РЕВ {r.revision} · {r.filename}{r.reparse_of != null && ` · Повторный разбор №${r.id}`}</option>)}</select></label>}
       </div>
       {tables.length > 1 && <nav className="rd-actions" aria-label="Таблицы листа">
         {tables.map((t) => <button key={t.id} type="button" title={t.title} disabled={busy}

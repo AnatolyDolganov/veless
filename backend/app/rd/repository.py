@@ -21,8 +21,34 @@ def root():
 @lru_cache(maxsize=4)
 def initialize(path):
     path.mkdir(parents=True, exist_ok=True)
+    schema = SCHEMA.read_text(encoding="utf-8")
     with connection(path) as db:
-        db.executescript(SCHEMA.read_text(encoding="utf-8"))
+        migrate_reparse_drafts(db, schema)
+        db.executescript(schema)
+
+
+def migrate_reparse_drafts(db, schema):
+    # Rebuild the table to remove the old inline UNIQUE constraint. Child rows
+    # keep their IDs and foreign keys to rd_revision throughout the upgrade.
+    db.execute("PRAGMA foreign_keys=OFF")
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        columns = [row["name"] for row in db.execute("PRAGMA table_info(rd_revision)")]
+        if columns and "reparse_of" not in columns:
+            ddl = schema.split("CREATE TABLE IF NOT EXISTS rd_revision (", 1)[1].split(";", 1)[0]
+            db.execute("CREATE TABLE rd_revision_new (" + ddl)
+            names = ",".join(columns)
+            db.execute(f"INSERT INTO rd_revision_new({names}) SELECT {names} FROM rd_revision")
+            db.execute("DROP TABLE rd_revision")
+            db.execute("ALTER TABLE rd_revision_new RENAME TO rd_revision")
+            if db.execute("PRAGMA foreign_key_check").fetchone():
+                raise sqlite3.IntegrityError("RD revision migration would leave invalid references")
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+    finally:
+        db.execute("PRAGMA foreign_keys=ON")
 
 
 @contextmanager

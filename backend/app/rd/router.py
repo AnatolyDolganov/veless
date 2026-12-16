@@ -95,7 +95,7 @@ def drop_upload(token: str, path: DBPath, actor: Reviewer):
 def documents(path: DBPath, archived: bool = False):
     with rd.connection(path) as db:
         return [dict(row) for row in db.execute("""
-            SELECT r.id,r.filename,r.revision,r.status,d.cipher_norm,
+            SELECT r.id,r.filename,r.revision,r.status,r.reparse_of,d.cipher_norm,
                    a.revision_id IS NOT NULL AS archived
             FROM rd_revision r LEFT JOIN rd_document d ON d.id=r.document_id
             LEFT JOIN rd_archived_revision a ON a.revision_id=r.id
@@ -107,7 +107,7 @@ def get_revision(revision_id: int, path: DBPath):
     with rd.connection(path) as db:
         r = found(rd.revision(db, revision_id), "Ревизия")
         other = [dict(row) for row in db.execute("""
-            SELECT id,revision,filename FROM rd_revision WHERE document_id=? AND id<>? ORDER BY id DESC
+            SELECT id,revision,filename,reparse_of FROM rd_revision WHERE document_id=? AND id<>? ORDER BY id DESC
             """, (r["document_id"], revision_id))]
         remaining = db.execute("SELECT count(*) FROM rd_sheet WHERE revision_id=? AND accepted=0", (revision_id,)).fetchone()[0]
         comparison = db.execute("SELECT status,report_json,failure FROM rd_comparison WHERE revision_id=?",
@@ -192,6 +192,29 @@ def compare_revision(revision_id: int, path: DBPath, actor: Reviewer):
             raise HTTPException(409, "Сравнение доступно для ревизии на проверке или опубликованной ревизии.")
         queue_comparison(db, revision_id)
     return {"revision_id": revision_id}
+
+
+@router.post("/revisions/{revision_id}/reparse-draft", status_code=202)
+def reparse_draft(revision_id: int, path: DBPath, actor: Reviewer):
+    with rd.connection(path, write=True) as db:
+        source = found(rd.revision(db, revision_id), "Ревизия")
+        if source["archived"] or source["status"] not in ("review", "committed"):
+            raise HTTPException(409, "Выберите ревизию на проверке или опубликованную ревизию вне архива.")
+        if source["reparse_of"] is not None and source["status"] == "review":
+            raise HTTPException(409, "Завершите проверку текущего черновика.")
+        draft = db.execute("""SELECT id,status FROM rd_revision
+            WHERE reparse_of=? AND status<>'committed'""", (revision_id,)).fetchone()
+        if draft:
+            if draft["status"] == "failed":
+                db.execute("UPDATE rd_revision SET status='queued',failure=NULL WHERE id=?", (draft["id"],))
+            return {"revision_id": draft["id"]}
+        draft_id = rd.next_review_id(db, "rd_revision")
+        db.execute("""INSERT INTO rd_revision(id,document_id,revision,filename,file_sha256,reparse_of)
+            VALUES(?,?,?,?,?,?)""",
+            (draft_id, source["document_id"], source["revision"], source["filename"],
+             source["file_sha256"], revision_id))
+        rd.audit(db, draft_id, actor.id, "create_reparse_draft", draft_id, after={"source_revision_id": revision_id})
+        return {"revision_id": draft_id}
 
 
 @router.post("/revisions/{revision_id}/reparse", status_code=202)

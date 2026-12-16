@@ -77,7 +77,7 @@ def run_next():
     try:
         with TemporaryDirectory(prefix="veles-sketches-") as temp:
             source = pdf_path(digest)
-            if reparse:
+            if reparse or row["reparse_of"] is not None:
                 with source.open("rb") as pdf:
                     if file_digest(pdf, "sha256").hexdigest() != digest:
                         raise ValueError("Сохранённый PDF не совпадает с исходным файлом ревизии.")

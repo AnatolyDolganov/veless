@@ -102,7 +102,7 @@ def candidates(db, site_id, cipher):
 def list_revisions(db, album):
     with rd.connection(initialized_rd()) as store:
         rows = store.execute("""
-            SELECT r.id, r.filename, r.revision, r.status, d.cipher_norm
+            SELECT r.id, r.filename, r.revision, r.status, r.reparse_of, d.cipher_norm
             FROM rd_revision r JOIN rd_document d ON d.id=r.document_id
             WHERE r.status IN ('review','committed')
                 AND NOT EXISTS (SELECT 1 FROM rd_archived_revision a WHERE a.revision_id=r.id)
@@ -155,17 +155,27 @@ def change_album_issue(catalog, album, issue_id, actor_id, *, note=None, close=F
         return {**row, **patch}
 
 
+def same_revision(publication, record):
+    if not publication or publication.file_sha256 != record["file_sha256"]:
+        return False
+    saved_id = publication.options.get("rd_revision_id")
+    # Before repeat drafts were supported, a PDF uniquely identified its original revision.
+    return record["id"] == saved_id if saved_id is not None else record.get("reparse_of") is None
+
+
 def approved_album_revisions(catalog, album, store):
     publication = catalog.get(AlbumRdPublication, album.id)
+    applied_id = publication.options.get("rd_revision_id") if publication else None
     rows = store.execute("""
-        SELECT r.id, r.file_sha256, r.revision, d.cipher_norm,
+        SELECT r.id, r.file_sha256, r.revision, r.reparse_of, d.cipher_norm,
             (SELECT s.stamp_json FROM rd_sheet s WHERE s.revision_id=r.id AND s.sheet_no>0
              ORDER BY s.page_index LIMIT 1) AS stamp_json
         FROM rd_revision r JOIN rd_document d ON d.id=r.document_id
-        WHERE r.status='committed' AND (r.file_sha256=? OR NOT EXISTS (
-            SELECT 1 FROM rd_archived_revision a WHERE a.revision_id=r.id))
+        WHERE r.status='committed' AND (
+            r.id=? OR (? IS NULL AND r.reparse_of IS NULL AND r.file_sha256=?)
+            OR NOT EXISTS (SELECT 1 FROM rd_archived_revision a WHERE a.revision_id=r.id))
         ORDER BY r.id DESC
-        """, (publication.file_sha256 if publication else None,)).fetchall()
+        """, (applied_id, applied_id, publication.file_sha256 if publication else None)).fetchall()
     allowed = {}
     target = NUMBERED_SECTION.fullmatch(normalize(album.section.name)) if album.section else None
     for row in rows:
@@ -193,7 +203,7 @@ def rebar_status(db, album):
                 JOIN rd_sheet s ON s.id=t.sheet_id WHERE s.revision_id=? AND t.kind='spec_rebar' LIMIT 1
                 """, (revision["id"],)).fetchone()
             if has_rebar:
-                return "check_transfer" if publication and revision["file_sha256"] == publication.file_sha256 else "ready"
+                return "check_transfer" if same_revision(publication, dict(revision)) else "ready"
     return "not_found"
 
 
@@ -378,7 +388,9 @@ def backfill_published_shop_positions(db):
                 archived = store.execute("""
                     SELECT r.id FROM rd_revision r JOIN rd_document d ON d.id=r.document_id
                     WHERE r.file_sha256=? AND d.cipher_norm=? AND r.status='committed'
-                """, (publication.file_sha256, publication.cipher_norm)).fetchone()
+                      AND (r.id=? OR (? IS NULL AND r.reparse_of IS NULL))
+                """, (publication.file_sha256, publication.cipher_norm,
+                      publication.options.get("rd_revision_id"), publication.options.get("rd_revision_id"))).fetchone()
             if archived is None:
                 continue
             _, source = source_snapshot(archived["id"], allow_archived=True)
@@ -562,7 +574,7 @@ def work_options(db, album, record, source):
                   for ref in refs if ref.unit and any(work_factor(ref, family)
                       for family in {entry["family"] for entry in entries.values()})],
         "options": publication.options if publication else {},
-        "same_file": bool(publication and publication.file_sha256 == record["file_sha256"]),
+        "same_file": bool(same_revision(publication, record)),
     }
 
 
@@ -607,7 +619,7 @@ def normalized_bindings(options, publication, record):
     if bindings is None:
         # Older clients may omit the field when reopening a saved revision.
         bindings = publication.options.get("work_bindings", {}) if (
-            publication and publication.file_sha256 == record["file_sha256"]) else {}
+            same_revision(publication, record)) else {}
     return {int(k): sorted(set(v)) for k, v in bindings.items() if v}
 
 
@@ -615,7 +627,7 @@ def normalized_manual(options, publication, record):
     if options.manual_quantities is not None:
         return options.manual_quantities
     saved = publication.options.get("manual_quantities", {}) if (
-        publication and publication.file_sha256 == record["file_sha256"]) else {}
+        same_revision(publication, record)) else {}
     return {int(k): ManualQuantity.model_validate(value) for k, value in saved.items()}
 
 
@@ -652,7 +664,7 @@ def prepare(db, album, record, source, options):
     removed_works = set() if restore else removed_work_scopes(publication)
     same_publication = (not restore and same_mapping and publication.options.get("work_bindings", {}) == {str(k): v for k, v in bindings.items()}
             and publication.options.get("manual_quantities", {}) == manual_json(manual)
-            and publication.file_sha256 == record["file_sha256"]
+            and same_revision(publication, record)
             and (not options.replace_existing or publication.options.get("replace_existing")))
     if same_publication and not shop_refresh and not bindings and "pdf_plan_rows" in publication.options:
         return {"already_applied": True, "rows": [], "excluded": {}, "issues": [],
@@ -892,7 +904,7 @@ def prepare(db, album, record, source, options):
         "counts": counts, "work_warnings": work_warnings, "can_apply": bool(rows or fabrication) and not issues,
         "shop_positions": fabrication,
         "token": digest([album.id, album.site_id, album.section_id, album.code, album.former_codes,
-                         record["file_sha256"], options.model_dump() | {
+                         record["id"], record["file_sha256"], options.model_dump() | {
                              "work_bindings": bindings, "manual_quantities": manual_json(manual)},
                          rows, issues, work_warnings, fabrication, publication.file_sha256 if publication else None]),
     }
@@ -987,6 +999,7 @@ def apply(db, album, record, options, preview):
     removed = [] if options.restore_removed_works else sorted(removed_work_scopes(publication))
     publication.options = options.model_dump(mode="json", exclude={"restore_removed_works"}) | {
         "removed_work_scopes": removed, "pdf_plan_rows": pdf_plan, "shop_positions_synced": True,
+        "rd_revision_id": record["id"],
         "work_bindings": {str(k): v for k, v in bindings.items()}, "manual_quantities": manual_json(manual)}
     publication.managed = [{"kind": k, "id": i, "hash": h} for (k, i), h in managed.items()]
     db.flush()
