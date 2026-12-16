@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 import pymupdf
 import pytest
 from sqlalchemy import create_engine, delete, func, select
@@ -21,6 +21,7 @@ from app.models import (
     Unit, User, WorkbookCatalogLink, WorkFact, WorkType,
 )
 from app.rd import repository as staging
+from app.rd.export import workbook
 from app.rd.pipeline import parse_document
 from app.rd.router import router as rd_router
 from app.rd.schemas import DetailSketch, SpecRow, Table
@@ -30,6 +31,7 @@ from app.routers import excel_history, reports, shop, work_places
 from app.security import current_user
 from app.services.concrete import concrete_fact_buckets, concrete_view
 from app.services.rebar import native_install_events, rebar_view
+from app.services.rd_album_import import eligible_rows
 from app.services.workbook_catalog import bind_rows
 
 from test_golden import PLATE_SAMPLE, SAMPLE
@@ -47,6 +49,46 @@ def save_revision(document, status, *, sha=None):
         staging.persist(store, rid, document)
         store.execute("UPDATE rd_revision SET status=? WHERE id=?", (status, rid))
     return rid
+
+
+def test_column_schedules_keep_reference_concrete_out_of_quantities(tmp_path, monkeypatch):
+    monkeypatch.setenv("RD_DATA_DIR", str(tmp_path / "rd"))
+    staging.initialize(staging.root())
+    doc = parse_document(SAMPLE.with_name("АГА02-03226-001-КЖ-29-РД.pdf"))
+    marks = ("К1", "К2", "К3", "К4", "К5", "К6", "К6а", "К7", "К8")
+    counts = (4, 3, 4, 4, 6, 3, 3, 4, 3)
+    volumes = tuple(map(Decimal, ("3.20", "3.20", "3.69", "5.89", "5.80", "3.63", "4.05", "3.63", "3.20")))
+    source = []
+    for number, mark, count, volume in zip(range(4, 13), marks, counts, volumes):
+        sheet = next(s for s in doc.sheets if s.sheet_no == number)
+        table, = [t for t in sheet.tables if t.kind == "spec_rebar"]
+        *steel, reference = table.rows
+        assert len(steel) == count and all(r.element_mark == mark and r.diameter_mm for r in steel)
+        assert (reference.pos, reference.group, reference.designation, reference.concrete_class, reference.volume_m3) == (
+            mark, "Материалы", "ГОСТ 26633-2015", "В30", volume,
+        )
+        for row in table.rows:
+            row.verified = True
+            source.append((number, table.kind, row.model_dump()))
+    assert len(list(eligible_rows(source))) == sum(counts)
+    concrete, = [t for s in doc.sheets if s.sheet_no == 2 for t in s.tables if t.kind == "spec_concrete"]
+    assert next(r for r in concrete.rows if r.pos == "К4").volume_m3 == Decimal("23.56")
+
+    starters, = [t for s in doc.sheets if s.sheet_no == 14 for t in s.tables if t.kind == "spec_rebar"]
+    assert len(starters.rows) == 28
+    assert (starters.rows[0].pos, starters.rows[0].mass_total_kg) == ("Г44", Decimal("148.45"))
+    assert (starters.rows[-1].pos, starters.rows[-1].mass_total_kg) == ("Г35", Decimal("124.65"))
+    unsupported, = [i for i in doc.issues if i.code == "E114"]
+    assert unsupported.sheet_no == 16 and "металлопроката" in unsupported.message
+
+    revision = save_revision(doc, "committed")
+    with staging.connection() as store:
+        for order_only, reference_count in ((False, 9), (True, 0)):
+            data = workbook(store, staging.revision(store, revision), order_only)
+            export = load_workbook(BytesIO(data), read_only=True)
+            rows = list(export["Арматура"].values)
+            assert sum(row[2] == "Материалы" for row in rows) == reference_count
+            export.close()
 
 
 @pytest.fixture
