@@ -189,11 +189,25 @@ def find_grid(title, horizontal, vertical, kind, words):
         # Adjacent panels can continue the same grid after a small gutter or shift.
         tolerance = 3.0
         bottom = min(max(v[2] for v in sides if abs(v[0] - edge) < EDGE_TOL) for edge in (left, right))
+
+        def full_rule_at(at):
+            return any(abs(yy - at) <= EDGE_TOL and abs(l - left) < EDGE_TOL
+                       and abs(r - right) < EDGE_TOL for yy, l, r in horizontal)
+
+        def left_continuation(x, top, end):
+            if abs(x - left) >= EDGE_TOL:
+                return False
+            if full_rule_at(top):
+                return True
+            # One border may restart just below the last row rule while the
+            # opposite border continues uninterrupted through both panels.
+            return (top <= bottom + 4 and full_rule_at(bottom)
+                    and any(abs(xr - right) < EDGE_TOL and tr <= bottom + EDGE_TOL
+                            and br >= end - EDGE_TOL for xr, tr, br in vertical))
+
         while kind == TableKind.spec_rebar:
-            extended = [bb for x, tt, bb in vertical if (abs(x - right) <= tolerance or (abs(x - left) < EDGE_TOL
-                            and any(abs(yy - tt) <= EDGE_TOL and abs(l - left) < EDGE_TOL
-                                    and abs(r - right) < EDGE_TOL for yy, l, r in horizontal)))
-                        and bottom - EDGE_TOL <= tt <= bottom + 25 and bb > bottom + 8]
+            extended = [bb for x, tt, bb in vertical if bottom - EDGE_TOL <= tt <= bottom + 25
+                        and bb > bottom + 8 and (abs(x - right) <= tolerance or left_continuation(x, tt, bb))]
             if not extended:
                 break
             bottom = max(extended)

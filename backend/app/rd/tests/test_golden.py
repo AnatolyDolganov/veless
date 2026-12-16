@@ -25,6 +25,19 @@ def test_beam_album_recovers_ruled_panels_and_visible_vrs():
     assert start.prov.bbox[2] <= end.prov.bbox[0]
     assert [len(t.details) for t in tables(doc, 6, "details")] == [31, 31, 25]
 
+    floor, = tables(doc, 3, "spec_rebar")
+    assert [r.pos for r in floor.rows] == [
+        "1", "Д1", "Д2", "Д4", "Д3", "Д5", "П4", "П5", "П1", "П2", "П3", "Л1", "Л2", "Л3", "Кр1", "Кр2",
+    ]
+    assert [(r.qty, r.mass_total_kg) for r in floor.rows[-5:]] == [
+        (1988, D("1361.52")), (4089, D("2169.75")), (1420, D("753.48")),
+        (110, D("1348.60")), (67, D("802.66")),
+    ]
+    assert [r.pos for r in floor.rows if r.group == "Сборочные единицы"] == ["Кр1", "Кр2"]
+    coupler_table, = tables(doc, 3, "spec_coupler")
+    assert floor.prov.bbox[3] < coupler_table.prov.bbox[1]
+    assert len(coupler_table.rows) == 1
+
     rows = spec(doc, 6, "spec_rebar")
     assert len(rows) == 87
     assert (rows[-1].pos, rows[-1].qty, rows[-1].mass_total_kg) == ("Ш12", 249, D("255.46"))
