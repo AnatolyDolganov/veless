@@ -722,7 +722,7 @@ class WorkFact(Base):
     is_hidden: Mapped[bool] = mapped_column(Boolean, default=False)  # скрытые работы
     weather: Mapped[str | None] = mapped_column(String(32))
     temperature: Mapped[float | None] = mapped_column(Float)
-    deviation_reason: Mapped[str | None] = mapped_column(Text)       # обязательная причина (5.7)
+    deviation_reason: Mapped[str | None] = mapped_column(Text)       # примечание к объёму; историческое имя поля
     description: Mapped[str | None] = mapped_column(Text)
     is_auto: Mapped[bool] = mapped_column(Boolean, default=False)    # авто-факт из журнала цеха
     source: Mapped[str] = mapped_column(String(16), default="manual")  # manual|offline|auto

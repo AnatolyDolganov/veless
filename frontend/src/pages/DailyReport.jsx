@@ -62,7 +62,7 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
   const workName = item?.manual_name || localize('work', item?.work_type_id, item?.work_type);
   const empty = {
     work_type_id: '', mode: 'db', manual_name: '', manual_unit_id: '', construction_id: '', inherits_place: true, section_id: '', album_id: '', zone_id: '', volume: '',
-    planned_volume: '', status: 'in_progress', is_hidden: false, hours: '',
+    status: 'in_progress', is_hidden: false, hours: '',
     deviation_reason: '', description: '', workers: [], rebar_items: [],
   };
   const [f, setF] = useState(empty);
@@ -70,8 +70,6 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
   const [pfound, setPfound] = useState([]);
   const [loadedRebar, setLoadedRebar] = useState(null);
   const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
-  const { hasActionRole } = useApp();
-  const [devBusy, setDevBusy] = useState(false);
   useEffect(() => {
     if (!open) return;
     if (item) {
@@ -82,7 +80,7 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
         manual_name: item.manual_name || '', manual_unit_id: item.manual_unit_id || '',
         work_type_id: item.work_type_id || '', section_id: item.section_id || '',
         album_id: item.album_id || '', zone_id: item.zone_id || '',
-        volume: item.volume ?? '', planned_volume: item.planned_volume ?? '',
+        volume: item.volume ?? '',
         status: item.status || 'in_progress', is_hidden: !!item.is_hidden,
         hours: item.hours ?? '', deviation_reason: item.deviation_reason || '',
         description: item.description || '',
@@ -106,7 +104,6 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
   const rebarKg = f.rebar_items.reduce((sum, row) => sum + rebarWeight(row), 0);
   const rebarIncomplete = !manual && f.rebar_items.some((row) => row.position_id
     && !(Number(row.length) > 0 && Number(row.weight_per_meter) > 0));
-  const needDeviation = f.planned_volume !== '' && Number(f.volume || 0) < Number(f.planned_volume || 0);
   const showRebar = wt && (wt.is_rebar || (wt.category || '').toLowerCase().includes('арматур'));
 
   const rebarUrl = open && showRebar && f.construction_id
@@ -156,7 +153,6 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
       album_id: f.album_id ? Number(f.album_id) : null,
       zone_id: f.zone_id ? Number(f.zone_id) : null,
       volume: Number(f.volume || 0),
-      planned_volume: num(f.planned_volume),
       status: f.status,
       is_hidden: wt ? (wt.is_hidden ? true : f.is_hidden) : f.is_hidden,
       hours: num(f.hours),
@@ -181,7 +177,7 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
       <Field label={`${t('fact.volume')}${showRebar && f.rebar_items.length ? ', кг' : wt?.unit ? `, ${localize('unit', wt.unit_id, wt.unit)}` : ''}`}>
         <Num value={f.volume} min="0" onChange={(e) => set('volume', e.target.value)} />
       </Field>
-      {/* План, статус и часы задаются сервером или рассчитываются из матрицы. */}
+      {/* Статус и часы задаются сервером или рассчитываются из матрицы. */}
       <Field>
         <Check label={t('fact.hidden')} checked={!!f.is_hidden}
           onChange={(e) => set('is_hidden', e.target.checked)} />
@@ -195,7 +191,7 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
       footer={(
         <>
           <Btn kind="ghost" onClick={onClose}>{t('common.cancel')}</Btn>
-          <Btn kind="primary" busy={saving} disabled={scopeMissing || rebarIncomplete || !(manual ? f.manual_name.trim() && f.manual_unit_id : f.work_type_id) || (needDeviation && !f.deviation_reason.trim())}
+          <Btn kind="primary" busy={saving} disabled={scopeMissing || rebarIncomplete || !(manual ? f.manual_name.trim() && f.manual_unit_id : f.work_type_id)}
             onClick={() => onSave(payload())}>{t('common.save')}</Btn>
         </>
       )}>
@@ -229,32 +225,8 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
       </div> : <CatalogSelect entries={entries} albumId={albumId} scopeId={f.construction_id}
         value={f.work_type_id} currentLabel={workName} translationKind="work" onChange={(e) => set('work_type_id', e.target.value)} />}
       {scrollForm && measures}
-      {needDeviation && (
-        <Notice kind="warn">
-          {t('daily.deviationRequired')}
-        </Notice>
-      )}
-      <Field label={t('fact.deviation')}>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
-          <div style={{ flex: 1 }}>
-            <Area value={f.deviation_reason} onChange={(e) => set('deviation_reason', e.target.value)}
-              placeholder={t('daily.deviationHint')} />
-          </div>
-          {hasActionRole && <Btn kind="ghost" busy={devBusy} onClick={async () => {
-            setDevBusy(true);
-            try {
-              const d = await post('/api/assistant/draft', {
-                kind: 'deviation',
-                work_item_id: item && item.id ? item.id : undefined,
-                report_id: reportId,
-                volume: Number(f.volume) || 0,
-                planned_volume: Number(f.planned_volume) || 0,
-              });
-              set('deviation_reason', d.draft);
-            } catch { /* помощник деградирует молча */ }
-            finally { setDevBusy(false); }
-          }}>✨ {t('daily.draft')}</Btn>}
-        </div>
+      <Field label={t('daily.volumeNote')}>
+        <Area value={f.deviation_reason} onChange={(e) => set('deviation_reason', e.target.value)} />
       </Field>
       <Field label={t('daily.description')}>
         <Area value={f.description} onChange={(e) => set('description', e.target.value)} />
@@ -1096,8 +1068,6 @@ export default function DailyReport({ shopWorkflow = false }) {
                 : (r.work_place_path || '—')
             ) },
             { key: 'volume', title: t('fact.volume'), num: true, render: (r) => nf(r.volume, r.is_shop ? 3 : 2) },
-            /* Столбцы «План», «%», «Арматура, кг», «Причина отклонения» из
-                списка убраны — эти данные доступны в карточке работы (✎). */
             { key: 'status', title: t('daily.status'), render: (r) => <Badge kind={r.status === 'done' || r.status === 'accepted' ? 'ok' : 'info'}>{t(STATUS_KEYS[r.status] || r.status)}</Badge> },
             { key: 'workers', title: t('fact.workers'), num: true, render: (r) => `${r.workers.length} / ${nf(r.hours_total, 1)} ч` },
             canEdit && { key: 'act', title: '', render: (r) => (
@@ -1114,8 +1084,7 @@ export default function DailyReport({ shopWorkflow = false }) {
           ].filter(Boolean)} rows={data.work_items} empty={t('daily.emptyWorks')} />
           {!mobile && !!data.work_items.length && (
             <div className="muted small" style={{ marginTop: 8 }}>
-              Итого: {data.totals.works} работ · часы исполнителей по работам {nf(data.totals.matrix_hours, 1)} ч ·
-              отклонений {data.totals.deviations}
+              Итого: {data.totals.works} работ · часы исполнителей по работам {nf(data.totals.matrix_hours, 1)} ч
             </div>
           )}
         </Card>
@@ -1460,7 +1429,6 @@ function ReportAssistant({ data, st, worksTitle, isReinforcement, gotoTab, openS
   /* Вкладка «Смена и погода» убрана из системы: подсказка без перехода на вкладку. */
   if (!st.works) steps.push({ tab: 'works', title: worksTitle, hint: t('assistant.works') });
   if (data.totals.idle_hours > 0) steps.push({ tab: 'machinery', title: t('assistant.idleTitle'), hint: t('assistant.idle', { hours: nf(data.totals.idle_hours, 1) }) });
-  if (data.totals.deviations > 0) steps.push({ tab: 'works', title: t('assistant.deviations'), hint: t('assistant.deviationsHint', { count: data.totals.deviations }) });
   if (!st.timesheet) steps.push({ tab: 'timesheet', title: t('report.timesheet'), hint: t('assistant.timesheet') });
   if (!st.machinery) steps.push({ tab: 'machinery', title: t('report.machinery'), hint: t('assistant.machinery'), optional: true });
   if (!isReinforcement && !st.materials) steps.push({ tab: 'materials', title: t('report.materials'), hint: t('assistant.materials'), optional: true });

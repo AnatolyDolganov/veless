@@ -29,12 +29,12 @@ from ..models import (
     Site,
     User,
     WorkFact,
-    WorkPlan,
     WorkType,
 )
 from ..security import FOREMAN, OFFICE_ROLES, current_user, ensure_page_read_roles, has_granted_page_read
 from ..services.concrete import concrete_view
 from ..services.rebar import rebar_kpi, rebar_view
+from ..services.album_accounting import rd_work_rows
 from ..services.excel_history import dated_work, workbook_entries
 from ..services.report_center import DAY_SHIFT_DEADLINE, NIGHT_SHIFT_DEADLINE
 
@@ -68,9 +68,6 @@ def _foreman_day(db: Session, user: User, day: _date) -> dict:
     week_reports = list(db.scalars(select(ShiftReport).where(
         ShiftReport.foreman_id == user.id,
         ShiftReport.report_date.between(week_from, day))).all())
-    plans = list(db.scalars(select(WorkPlan).where(
-        WorkPlan.foreman_id == user.id, WorkPlan.plan_date.between(day, day + timedelta(days=3)),
-        WorkPlan.is_active.is_(True))).all())
     return {
         "date": day.isoformat(),
         "reports": [report_brief(r) for r in reports],
@@ -83,11 +80,6 @@ def _foreman_day(db: Session, user: User, day: _date) -> dict:
             "returned": sum(1 for r in week_reports if r.status == "returned"),
             "draft": sum(1 for r in week_reports if r.status == "draft"),
         },
-        "plans_next": [{
-            "id": p.id, "date": p.plan_date.isoformat(),
-            "work_type": p.work_type.name if p.work_type else None,
-            "planned_volume": p.planned_volume,
-        } for p in plans],
     }
 
 
@@ -205,35 +197,10 @@ def _discipline(db: Session, d1: _date, d2: _date) -> list[dict]:
 @router.get("/dashboard/progress")
 def progress(db: DbDep, user=Depends(current_user), date_from: str | None = None,
              date_to: str | None = None):
-    """Прогресс: план/факт по видам работ, зоны, альбомы РД, бетон, арматура."""
+    """Прогресс по ведомостям РД, бетону и арматуре."""
     ensure_page_read_roles(user, OFFICE_ROLES)
     d2 = parse_date(date_to) or _date.today()
     d1 = parse_date(date_from) or (d2 - timedelta(days=30))
-
-    plans = db.execute(
-        select(WorkType.name, func.coalesce(func.sum(WorkPlan.planned_volume), 0.0))
-        .join(WorkPlan, WorkPlan.work_type_id == WorkType.id)
-        .where(WorkPlan.plan_date.between(d1, d2)).group_by(WorkType.name)).all()
-    facts = db.execute(
-        select(WorkType.name, func.coalesce(func.sum(WorkFact.volume), 0.0),
-               func.count(WorkFact.id))
-        .join(WorkFact, WorkFact.work_type_id == WorkType.id)
-        .where(WorkFact.fact_date.between(d1, d2)).group_by(WorkType.name)).all()
-    plan_map = {n: float(v or 0) for n, v in plans}
-    by_type = []
-    combined = {n: [v, c] for n, v, c in facts}
-    for row in dated_work(db, d1, d2):
-        entry = combined.setdefault(row["work_type"], [0, 0])
-        entry[0] += row["volume"]
-        entry[1] += 1
-    for n, (v, c) in combined.items():
-        p = plan_map.get(n, 0.0)
-        by_type.append({
-            "work_type": n, "plan": round(p, 2), "fact": round(float(v or 0), 2),
-            "facts": int(c), "percent": round(float(v or 0) / p * 100, 1) if p else None,
-            "deviation": round(float(v or 0) - p, 2),
-        })
-    by_type.sort(key=lambda x: -(x["fact"] or 0))
 
     from collections import defaultdict
 
@@ -264,7 +231,7 @@ def progress(db: DbDep, user=Depends(current_user), date_from: str | None = None
     historical_shop = [r for _, r in workbook_entries(db, ("rebar_shop",))]
     return {
         "period": {"from": d1.isoformat(), "to": d2.isoformat()},
-        "by_work_type": by_type,
+        "rd_work": rd_work_rows(db),
         "albums": albums,
         "rebar": rebar_kpi(db),
         "shop": {
@@ -279,12 +246,9 @@ def progress(db: DbDep, user=Depends(current_user), date_from: str | None = None
 
 @router.get("/dashboard/overdue")
 def overdue(db: DbDep, user=Depends(current_user), days: int = 30):
-    """Просрочки: планы работ и дедлайны отчётов."""
+    """Просрочки сменных отчётов."""
     ensure_page_read_roles(user, OFFICE_ROLES)
     d1 = _date.today() - timedelta(days=days)
-    plans = list(db.scalars(select(WorkPlan).where(
-        WorkPlan.plan_date >= d1, WorkPlan.status != "done",
-        WorkPlan.plan_date < _date.today())).all())
     reports = []
     for r in db.scalars(select(ShiftReport).where(ShiftReport.report_date >= d1)).all():
         hh, mm = DAY_SHIFT_DEADLINE if r.shift == "night" else NIGHT_SHIFT_DEADLINE
@@ -296,15 +260,8 @@ def overdue(db: DbDep, user=Depends(current_user), days: int = 30):
             reports.append({"report": report_brief(r), "deadline": dl.isoformat(),
                             "state": "отправлен с опозданием"})
     return {
-        "plans": [{
-            "id": p.id, "date": p.plan_date.isoformat(),
-            "work_type": p.work_type.name if p.work_type else None,
-            "foreman": p.foreman.full_name if p.foreman else None,
-            "planned_volume": p.planned_volume,
-            "days_overdue": (_date.today() - p.plan_date).days,
-        } for p in plans],
         "reports": reports,
-        "counts": {"plans": len(plans), "reports": len(reports)},
+        "counts": {"reports": len(reports)},
     }
 
 

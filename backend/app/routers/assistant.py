@@ -26,7 +26,7 @@ from ..config import settings
 from ..database import get_db
 from ..models import (
     AssistantChat, AssistantEvent, AssistantReminder,
-    ReportDelivery, ShiftReport, ShiftWorkItem, ShopRecord, User,
+    ReportDelivery, ShiftReport, ShopRecord, User,
 )
 from ..security import current_user
 from .reports import (_deadline_dt, ensure_report_access, report_dict,
@@ -82,16 +82,6 @@ def report_remarks(db: Session, r: ShiftReport) -> list[dict]:
             "title": "Простой техники без причины",
             "detail": f"Машин с простоем без причины: {len(idle)} — укажите причину по каждой.",
             "action": {"type": "goto_tab", "to": "/daily-report", "tab": "machinery"},
-        })
-    dev = [w for w in works
-           if abs((w.get("volume") or 0) - (w.get("planned_volume") or 0)) > 1e-6
-           and not (w.get("deviation_reason") or "").strip()]
-    if dev:
-        out.append({
-            "key": "check.deviation_desc", "kind": "check", "severity": "warn",
-            "title": "Отклонения от плана без пояснения",
-            "detail": f"Работ с объёмом ≠ план и без причины отклонения: {len(dev)}.",
-            "action": {"type": "goto_tab", "to": "/daily-report", "tab": "works"},
         })
     return out
 
@@ -385,7 +375,6 @@ def chat_history(db: DbDep, user=Depends(current_user), limit: int = 10):
 # этап 2: черновики текстов (правила + полировка локальной моделью)
 # --------------------------------------------------------------------------- #
 DRAFT_ROLES = {
-    "deviation": ("foreman", "admin"),
     "return_reason": ("engineer", "manager", "admin"),
     "reply_return": ("foreman", "admin"),
 }
@@ -394,14 +383,11 @@ DRAFT_ROLES = {
 class DraftIn(BaseModel):
     kind: str
     report_id: int | None = None
-    work_item_id: int | None = None
-    volume: float | None = None
-    planned_volume: float | None = None
 
 
 @router.post("/draft")
 def draft(payload: DraftIn, request: Request, db: DbDep, user=Depends(current_user)):
-    """Черновик текста: причина отклонения / возврата / ответ на возврат.
+    """Черновик текста: причина возврата или ответ на возврат.
 
     Факты берёт детерминированный слой; при ASSISTANT_LLM=on локальная модель
     лишь переформулирует текст (числа и смысл не меняются). Черновик всегда
@@ -413,42 +399,25 @@ def draft(payload: DraftIn, request: Request, db: DbDep, user=Depends(current_us
     if user.effective_role not in roles:
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             f"Черновик «{payload.kind}» недоступен вашей роли")
-    item: ShiftWorkItem | None = None
-    if payload.kind == "deviation":
-        if payload.work_item_id:
-            item = db.get(ShiftWorkItem, payload.work_item_id)
-            if not item:
-                raise HTTPException(404, "Позиция работ не найдена")
-            r = db.get(ShiftReport, item.report_id)
-        elif payload.report_id:
-            r = db.get(ShiftReport, payload.report_id)
-        else:
-            raise HTTPException(422, "Нужен work_item_id или report_id")
-        if not r:
-            raise HTTPException(404, "Отчёт не найден")
-        ensure_report_access(db, user, r, write=True)
-        text, facts = drafts.draft_deviation(db, r, item, payload.volume,
-                                             payload.planned_volume)
+    if not payload.report_id:
+        raise HTTPException(422, "Нужен report_id")
+    r = db.get(ShiftReport, payload.report_id)
+    if not r:
+        raise HTTPException(404, "Отчёт не найден")
+    ensure_report_access(db, user, r, write=False)
+    if payload.kind == "return_reason":
+        if r.status != "submitted":
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                "Черновик возврата доступен только для "
+                                "отправленного отчёта")
+        text, facts = drafts.draft_return_reason(db, r)
     else:
-        if not payload.report_id:
-            raise HTTPException(422, "Нужен report_id")
-        r = db.get(ShiftReport, payload.report_id)
-        if not r:
-            raise HTTPException(404, "Отчёт не найден")
-        ensure_report_access(db, user, r, write=False)
-        if payload.kind == "return_reason":
-            if r.status != "submitted":
-                raise HTTPException(status.HTTP_409_CONFLICT,
-                                    "Черновик возврата доступен только для "
-                                    "отправленного отчёта")
-            text, facts = drafts.draft_return_reason(db, r)
-        else:
-            if r.status != "returned":
-                raise HTTPException(status.HTTP_409_CONFLICT,
-                                    "Черновик ответа доступен только для "
-                                    "возвращённого отчёта")
-            ensure_report_access(db, user, r, write=True)
-            text, facts = drafts.draft_reply_return(db, r)
+        if r.status != "returned":
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                "Черновик ответа доступен только для "
+                                "возвращённого отчёта")
+        ensure_report_access(db, user, r, write=True)
+        text, facts = drafts.draft_reply_return(db, r)
     provider = "rules"
     if settings.assistant_llm == "on":
         try:

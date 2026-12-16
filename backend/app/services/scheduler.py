@@ -175,14 +175,17 @@ def _recipients(db: Session, sched: ReportSchedule) -> list[dict]:
 
 def run_schedule_once(db: Session, sched: ReportSchedule, *, trigger: str = "scheduler",
                       user=None) -> dict:
-    filters = rc.report_config(sched.report_code, sched.config)
+    config = rc.report_config(sched.report_code, sched.config)
+    # The constructor saves filters in a nested object; older schedules use flat keys.
+    nested_filters = config.get("filters")
+    filters = {**config, **nested_filters} if isinstance(nested_filters, dict) else dict(config)
     filters.setdefault("date_to", datetime.now().date().isoformat())
     filters.setdefault("date_from",
                        (datetime.now().date() - timedelta(days=6)).isoformat())
     try:
         rows = rc.run_report(db, sched.report_code, filters,
-                             (filters.get("groupings") or None),
-                             (filters.get("columns") or None))
+                             (config.get("groupings") or None),
+                             (config.get("columns") or None))
         columns = (filters.get("columns") or (list(rows[0].keys()) if rows else []))
         title = rc.REPORTS[sched.report_code]["title"]
         files = {}

@@ -121,19 +121,6 @@ def brief_section(s: Section | None) -> dict | None:
     return {"id": s.id, "name": s.name, "code": s.code, "is_subobject": s.is_subobject}
 
 
-def auto_percent(volume, planned, percent=None):
-    """Процент выполнения: volume/planned×100, если пользователь не задал свой."""
-    if percent is not None:
-        return round(float(percent), 1)
-    try:
-        v, pl = float(volume or 0), float(planned or 0)
-    except (TypeError, ValueError):
-        return None
-    if pl <= 0:
-        return None
-    return round(min(v / pl * 100, 999.9), 1)
-
-
 def work_place(section: Section | None, album: DrawingAlbum | None) -> str:
     """«Секция 1, альбом КЖ-15.1» — человекочитаемое место выполнения работ."""
     parts = []

@@ -1,4 +1,4 @@
-/* «Работы на сегодня» (п. 5.1): сменное задание + внесённые факты прораба.
+/* «Работы на сегодня» (п. 5.1): внесённые факты прораба.
  * Факт можно ввести и без связи — он уйдёт в офлайн-очередь. */
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -15,7 +15,7 @@ export default function FactsToday() {
   const { refs } = useRefs();
   const [date, setDate] = useState(todayIso());
   const [shift, setShift] = useState('day');
-  const [form, setForm] = useState(null);   // null | {} | {fact} | {prefill}
+  const [form, setForm] = useState(null);   // null | {} | {fact}
   const { data, loading, error, reload } = useLoad(
     () => get('/api/facts/today', { on_date: date, shift }), [date, shift]);
 
@@ -40,7 +40,7 @@ export default function FactsToday() {
         <PageHeader title="Работы на сегодня" subtitle={data.message}
           right={<Btn kind="ghost" icon="⟳" onClick={reload}>Обновить</Btn>} />
         <Notice kind="warn" title="Раздел прораба">
-          «Работы на сегодня» — экран прораба: сменное задание и его факты за день.
+          «Работы на сегодня» — экран прораба: внесённые факты за день.
           Офису доступны сводные разделы.
         </Notice>
         <div className="grid cols-3" style={{ marginTop: 12 }}>
@@ -82,38 +82,13 @@ export default function FactsToday() {
         </Notice>
       )}
 
-      <div className="grid cols-4" style={{ marginBottom: 12 }}>
+      <div className="grid cols-3" style={{ marginBottom: 12 }}>
           <Kpi label="Фактов за смену" value={totals.facts} />
           <Kpi label="Часы исполнителей" value={nf(totals.hours, 1)} />
-          <Kpi label="Планов (сменное задание)" value={data.plans.length}
-            sub={data.plans.filter((p) => p.status === 'done').length + ' закрыто'} />
           <Kpi label="Отчёт за смену" value={data.report ? (data.report.status === 'draft' ? 'черновик' : data.report.status) : 'не создан'}
             kind={data.report ? (data.report.status === 'draft' ? 'warn' : 'ok') : undefined}
             sub={data.report ? `#${data.report.id}` : 'откроется при перекличке'} />
       </div>
-
-      <Card title="Сменное задание (план)"
-        subtitle="Планы ставит инженер ПТО; прораб закрывает их фактами"
-        flat>
-        <Table compact rows={data.plans} empty="Планов на эту дату нет" columns={[
-          { key: 'work_type', title: 'Вид работ' },
-          { key: 'planned_volume', title: 'План', num: true, render: (r) => `${nf(r.planned_volume, 2)} ${r.unit || ''}` },
-          { key: 'section', title: 'Секция', render: (r) => r.section || '—' },
-          { key: 'album', title: 'Альбом РД', render: (r) => r.album || '—' },
-          { key: 'status', title: 'Статус', render: (r) => <Badge>{r.status}</Badge> },
-          { key: 'note', title: 'Примечание', render: (r) => r.note || '—' },
-          !data.frozen && {
-            key: 'act', title: '', render: (r) => (
-              <Btn sm onClick={() => setForm({
-                prefill: {
-                  work_type_id: r.work_type_id, section_id: '', album_id: '',
-                  planned_volume: r.planned_volume, volume: r.planned_volume,
-                },
-              })}>Закрыть фактом</Btn>
-            ),
-          },
-        ].filter(Boolean)} />
-      </Card>
 
       <Card title={`Факты за ${dmy(data.date)} (${data.facts.length})`}
         right={!data.frozen && (
@@ -133,10 +108,8 @@ export default function FactsToday() {
           ) },
           { key: 'work_place_path', title: 'Место выполнения' },
           { key: 'volume', title: 'Объём', num: true, render: (r) => `${nf(r.volume, 2)} ${r.unit || ''}` },
-          { key: 'planned_volume', title: 'План', num: true, render: (r) => (r.planned_volume ? nf(r.planned_volume, 2) : '—') },
-          { key: 'percent', title: '%', num: true, render: (r) => nf(r.percent, 0) },
           { key: 'status', title: 'Статус', render: (r) => <Badge>{r.status}</Badge> },
-          { key: 'deviation_reason', title: 'Отклонение', render: (r) => (r.deviation_reason
+          { key: 'deviation_reason', title: 'Примечание к объёму', render: (r) => (r.deviation_reason
             ? <span className="tiny" style={{ color: 'var(--warn)' }}>{r.deviation_reason}</span> : '—') },
           { key: 'source', title: 'Источник', cls: 'detailed', render: (r) => (r.source === 'auto' ? 'авто (цех)' : 'вручную') },
           !data.frozen && {
@@ -156,14 +129,14 @@ export default function FactsToday() {
 
       {form && (
         <FactLoader id={form.fact} refs={refs} onClose={() => setForm(null)} onSaved={reload}
-          prefill={form.prefill} date={date} shift={shift} />
+          date={date} shift={shift} />
       )}
     </div>
   );
 }
 
 /* Подгружает полный факт перед правкой (в списке нет исполнителей/техники). */
-function FactLoader({ id, refs, onClose, onSaved, prefill, date, shift }) {
+function FactLoader({ id, refs, onClose, onSaved, date, shift }) {
   const [fact, setFact] = React.useState(id ? undefined : null);
   const [err, setErr] = React.useState(null);
   React.useEffect(() => {
@@ -178,6 +151,6 @@ function FactLoader({ id, refs, onClose, onSaved, prefill, date, shift }) {
   if (!refs) return <Loading />;
   return (
     <FactForm open onClose={onClose} onSaved={onSaved} fact={fact} refs={refs}
-      prefill={prefill} defaultDate={date} defaultShift={shift} />
+      defaultDate={date} defaultShift={shift} />
   );
 }

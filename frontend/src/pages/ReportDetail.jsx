@@ -7,7 +7,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { del, download, dt, get, nf, openPrint, patch, post, errText } from '../api';
 import { useApp, useLoad, useToast } from '../store';
 import {
-  Area, Badge, Bar, Btn, Card, Field, Input, Kpi, Loading, Modal, Notice, PageHeader, Select, Table,
+  Area, Badge, Btn, Card, Field, Input, Kpi, Loading, Modal, Notice, PageHeader, Select, Table,
 } from '../components/ui';
 
 import { WorkItemModal } from './DailyReport';
@@ -146,7 +146,7 @@ function ReportDetailForId({ rid }) {
         <Kpi label="Часы табеля" value={nf(d.totals.timesheet_hours, 1)} sub={`матрица: ${nf(d.totals.matrix_hours, 1)}`} />
         <Kpi label="Машино-часы" value={nf(d.totals.machinery_hours, 1)} sub={`простой: ${nf(d.totals.idle_hours, 1)}`} />
         <Kpi label="Арматура" value={`${nf(d.totals.rebar_kg, 1)} кг`} sub="по позициям свода" />
-        <Kpi label="Отклонения" value={d.totals.deviations} kind={d.totals.deviations ? 'warn' : 'ok'} sub="с причиной" />
+        <Kpi label="Работы с примечаниями" value={d.totals.deviations} kind={d.totals.deviations ? 'warn' : 'ok'} />
       </div>
 
       <Card title="Смена" flat>
@@ -237,19 +237,12 @@ function ReportDetailForId({ rid }) {
           ) },
           { key: 'work_place_path', title: 'Место выполнения' },
           { key: 'volume', title: 'Объём', num: true, render: (r) => `${nf(r.volume, r.is_shop ? 3 : 2)} ${r.unit || ''}` },
-          { key: 'planned_volume', title: 'План', num: true, render: (r) => (r.planned_volume ? nf(r.planned_volume, 2) : '—') },
-          { key: 'percent', title: '%', num: true, render: (r) => (
-            <div style={{ minWidth: 74 }}>
-              <div>{nf(r.percent, 0)} %</div>
-              <Bar value={r.percent} kind={r.percent >= 100 ? 'ok' : 'warn'} />
-            </div>
-          ) },
           { key: 'status', title: 'Статус', render: (r) => <Badge>{r.status}</Badge> },
           { key: 'hours_total', title: 'Часы исполнителей', num: true, render: (r) => nf(r.hours_total, 1) },
           { key: 'workers', title: 'Исполнители', render: (r) => (r.workers.length
             ? <span className="tiny">{r.workers.map((w) => `${w.full_name} (${nf(w.hours, 1)}ч)`).join(', ')}</span> : '—') },
           { key: 'rebar_total_kg', title: 'Арматура, кг', num: true, render: (r) => (r.rebar_total_kg ? nf(r.rebar_total_kg, 1) : '—') },
-          { key: 'deviation_reason', title: 'Причина отклонения', render: (r) => r.deviation_reason
+          { key: 'deviation_reason', title: 'Примечание к объёму', render: (r) => r.deviation_reason
             ? <span className="tiny" style={{ color: 'var(--warn)' }}>{r.deviation_reason}</span> : '—' },
           { key: 'description', title: 'Описание', cls: 'detailed', render: (r) => r.description || '—' },
           { key: 'fact_id', title: 'Факт', render: (r) => (r.fact_id ? <Link to={`/facts/${r.fact_id}`}>#{r.fact_id}</Link> : '—') },

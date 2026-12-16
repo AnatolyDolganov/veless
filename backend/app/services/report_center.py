@@ -33,10 +33,10 @@ from ..models import (
     User,
     Worker,
     WorkFact,
-    WorkPlan,
     WorkType,
     Zone,
 )
+from .album_accounting import rd_work_rows
 from .excel_history import dated_work
 from .material_accounting import material_usage
 from . import pdf as pdf_svc
@@ -164,8 +164,6 @@ def r_work_journal(db: Session, f: dict) -> list[dict]:
             "Место работ": place_path(x.section, x.album, x.zone),
             "Объём": _n(x.volume, 2),
             "Ед.": (x.work_type.unit.name if x.work_type and x.work_type.unit else ""),
-            "План": _n(x.planned_volume, 2),
-            "%": _n(x.percent, 1),
             "Статус": FACT_STATUS.get(x.status, x.status),
             "Скрытые работы": "да" if x.is_hidden else "нет",
             "Источник": "авто (цех)" if x.is_auto else ("офлайн" if x.source == "offline" else "вручную"),
@@ -178,52 +176,22 @@ def r_work_journal(db: Session, f: dict) -> list[dict]:
             out.append({"Дата": fmt_date(date.fromisoformat(row["fact_date"])), "Смена": row["shift"],
                         "Прораб": row["foreman"], "Вид работ": row["work_type"], "Секция": row["section"],
                         "Альбом РД": row["album"], "Зона": "", "Место работ": row["work_place_path"],
-                        "Объём": _n(row["volume"], 3), "Ед.": row["unit"], "План": None, "%": None,
+                        "Объём": _n(row["volume"], 3), "Ед.": row["unit"],
                         "Статус": "история", "Скрытые работы": "", "Источник": "Excel", "ID": row["id"]})
     return out
 
 
-def r_plan_fact(db: Session, f: dict) -> list[dict]:
-    """3. План / факт."""
-    d1, d2 = period(f)
-    plans = db.scalars(scoped(select(WorkPlan).where(WorkPlan.plan_date.between(d1, d2)),
-                             db, WorkPlan, **_branch(f))).all()
-    facts = db.scalars(scoped(select(WorkFact).where(WorkFact.fact_date.between(d1, d2)),
-                             db, WorkFact, **_branch(f))).all()
-    agg: dict[tuple, dict] = {}
-    for p in plans:
-        k = (p.plan_date, p.work_type_id, p.foreman_id, p.section_id, p.album_id)
-        a = agg.setdefault(k, {"plan": 0.0, "fact": 0.0})
-        a["plan"] += float(p.planned_volume or 0)
-    for x in facts:
-        k = (x.fact_date, x.work_type_id, x.foreman_id, x.section_id, x.album_id)
-        a = agg.setdefault(k, {"plan": 0.0, "fact": 0.0})
-        a["fact"] += float(x.volume or 0)
-    wt = {w.id: w for w in db.scalars(select(WorkType)).all()}
-    users = {u.id: u for u in db.scalars(select(User)).all()}
-    sections = {s.id: s for s in db.scalars(select(Section)).all()}
-    albums = {a.id: a for a in db.scalars(select(DrawingAlbum)).all()}
-    out = []
-    for (d, wtid, uid, sid, aid), a in sorted(agg.items(), key=lambda kv: (kv[0][0], kv[0][1] or 0)):
-        plan, fact = a["plan"], a["fact"]
-        out.append({
-            "Дата": fmt_date(d),
-            "Вид работ": wt[wtid].name if wtid in wt else "",
-            "Прораб": users[uid].full_name if uid in users else "",
-            "Секция": sections[sid].name if sid in sections else "",
-            "Альбом РД": albums[aid].code if aid in albums else "",
-            "Место работ": place_path(sections.get(sid), albums.get(aid)),
-            "План": _n(plan, 2),
-            "Факт": _n(fact, 2),
-            "Отклонение": _n(fact - plan, 2),
-            "% выполнения": _n(fact / plan * 100 if plan else (100 if fact else 0), 1),
-        })
-    for row in dated_work(db, d1, d2, **_branch(f)):
-        out.append({"Дата": fmt_date(date.fromisoformat(row["fact_date"])), "Вид работ": row["work_type"],
-                    "Прораб": row["foreman"], "Секция": row["section"], "Альбом РД": row["album"],
-                    "Место работ": row["work_place_path"], "План": None, "Факт": _n(row["volume"], 3),
-                    "Отклонение": None, "% выполнения": None})
-    return out
+RD_COLUMNS = ["Альбом РД", "Секция", "Конструкция", "Вид работ", "Ед.",
+              "Объём работ по РД", "Выполнено всего", "Остаток по РД"]
+
+
+def r_rd_work(db: Session, f: dict) -> list[dict]:
+    return [{
+        "Альбом РД": r["album"], "Секция": r["section"], "Конструкция": r["construction"],
+        "Вид работ": r["work_type"], "Ед.": r["unit"],
+        "Объём работ по РД": r["rd_volume"], "Выполнено всего": r["actual"],
+        "Остаток по РД": r["remaining"],
+    } for r in rd_work_rows(db, **_branch(f))]
 
 
 def r_machinery(db: Session, f: dict) -> list[dict]:
@@ -340,7 +308,7 @@ def r_photos(db: Session, f: dict) -> list[dict]:
 
 
 def r_deviations(db: Session, f: dict) -> list[dict]:
-    """8. Отклонения (с обязательной причиной)."""
+    """8. Примечания к объёмам и возвраты отчётов."""
     d1, d2 = period(f)
     out = []
     for x in db.scalars(select(WorkFact).where(WorkFact.fact_date.between(d1, d2),
@@ -349,10 +317,8 @@ def r_deviations(db: Session, f: dict) -> list[dict]:
             "Дата": fmt_date(x.fact_date),
             "Прораб": x.foreman.full_name if x.foreman else "",
             "Вид работ": x.work_type.name if x.work_type else "",
-            "План": _n(x.planned_volume, 2),
             "Факт": _n(x.volume, 2),
-            "Отклонение": _n(float(x.volume or 0) - float(x.planned_volume or 0), 2),
-            "Причина отклонения": x.deviation_reason,
+            "Примечание": x.deviation_reason,
             "Статус": FACT_STATUS.get(x.status, x.status),
         })
     for r in db.scalars(select(ShiftReport).where(ShiftReport.report_date.between(d1, d2),
@@ -361,8 +327,8 @@ def r_deviations(db: Session, f: dict) -> list[dict]:
             "Дата": fmt_date(r.report_date),
             "Прораб": r.foreman.full_name if r.foreman else "",
             "Вид работ": "Отчёт возвращён офисом",
-            "План": 0, "Факт": 0, "Отклонение": 0,
-            "Причина отклонения": r.return_reason or "",
+            "Факт": None,
+            "Примечание": r.return_reason or "",
             "Статус": REPORT_STATUS.get(r.status, r.status),
         })
     return out
@@ -466,23 +432,9 @@ def r_contractors(db: Session, f: dict) -> list[dict]:
 
 
 def r_deadlines(db: Session, f: dict) -> list[dict]:
-    """13. Сроки: просроченные планы и нарушенные дедлайны отчётов."""
+    """13. Сроки сдачи сменных отчётов."""
     d1, d2 = period(f)
     out = []
-    for p in db.scalars(select(WorkPlan).where(WorkPlan.plan_date.between(d1, d2),
-                                               WorkPlan.status != "done")).all():
-        days = (date.today() - p.plan_date).days
-        if days > 0:
-            out.append({
-                "Тип": "план работ",
-                "Дата": fmt_date(p.plan_date),
-                "Ответственный": p.foreman.full_name if p.foreman else "",
-                "Содержание": (p.work_type.name if p.work_type else "") +
-                              (f" · {p.section.name}" if p.section else ""),
-                "Просрочка, дней": days,
-                "Дедлайн": "—",
-                "Статус": p.status,
-            })
     for r in db.scalars(select(ShiftReport).where(ShiftReport.report_date.between(d1, d2))).all():
         hh, mm = NIGHT_SHIFT_DEADLINE if r.shift == "day" else DAY_SHIFT_DEADLINE
         deadline = datetime.combine(r.report_date, datetime.min.time()).replace(hour=hh, minute=mm)
@@ -581,8 +533,10 @@ REPORTS: dict[str, dict] = {
                         "module": "3.13", "desc": "Все отчёты прорабов за период со статусами и сроками"},
     "work_journal":    {"title": "Журнал работ", "fn": r_work_journal, "module": "3.13",
                         "desc": "Факты выполнения работ с местами выполнения (секция/альбом РД)"},
-    "plan_fact":       {"title": "План / факт", "fn": r_plan_fact, "module": "3.13",
-                        "desc": "Сопоставление плановых и фактических объёмов"},
+    "plan_fact":       {"title": "Выполнение работ по РД", "fn": r_rd_work, "module": "3.13",
+                        "desc": "Объёмы по ведомостям альбомов РД и накопленный факт за всё время",
+                        "static_columns": RD_COLUMNS, "numeric_columns": RD_COLUMNS[-3:],
+                        "mixed_units": True},
     "machinery":       {"title": "Техника", "fn": r_machinery, "module": "3.13",
                         "desc": "Машино-часы и простой техники"},
     "timesheet":       {"title": "Табель", "fn": r_timesheet, "module": "3.13",
@@ -591,8 +545,8 @@ REPORTS: dict[str, dict] = {
                         "desc": "Расход материалов, включая арматурные позиции в кг"},
     "photos":          {"title": "Фото (архив)", "fn": r_photos, "module": "3.13",
                         "desc": "Архив фотофиксации (UI отключён решением заказчика)"},
-    "deviations":      {"title": "Отклонения", "fn": r_deviations, "module": "3.13",
-                        "desc": "Отклонения объёмов с обязательной причиной и возвраты отчётов"},
+    "deviations":      {"title": "Примечания к работам и возвраты", "fn": r_deviations, "module": "3.13",
+                        "desc": "Примечания к фактическим объёмам и причины возврата отчётов"},
     "hidden":          {"title": "Скрытые работы", "fn": r_hidden, "module": "3.13",
                         "desc": "Реестр скрытых работ"},
     "statuses":        {"title": "Статусы работ", "fn": r_statuses, "module": "3.13",
@@ -602,7 +556,7 @@ REPORTS: dict[str, dict] = {
     "contractors":     {"title": "Подрядчики", "fn": r_contractors, "module": "3.13",
                         "desc": "Выработка в разрезе организаций"},
     "deadlines":       {"title": "Сроки", "fn": r_deadlines, "module": "3.13",
-                        "desc": "Просрочки планов и дедлайнов отчётов (08:30 / 20:00)"},
+                        "desc": "Просрочки сдачи отчётов (08:30 / 20:00)"},
     "site_summary":    {"title": "Сводка по объекту", "fn": r_site_summary, "module": "3.13",
                         "desc": "Ключевые показатели объекта за период"},
     "discipline":      {"title": "Дисциплина отчётности", "fn": r_discipline, "module": "3.13",
@@ -629,7 +583,7 @@ BRANCH_REPORTS = {"report_registry", "work_journal", "plan_fact", "timesheet",
 
 def report_filters(code):
     filters = ["search"]
-    if code != "rebar_registry":
+    if code not in {"rebar_registry", "plan_fact"}:
         filters.extend(("date_from", "date_to"))
     if code in BRANCH_REPORTS:
         filters.extend(("zone_id", "section_id", "album_id"))
@@ -645,6 +599,15 @@ def report_filters(code):
 def column_labels(code, labels):
     if code == "rebar_registry" and isinstance(labels, list):
         return [RD_WORK_WEIGHT if label == LEGACY_RD_WEIGHT else label for label in labels]
+    if not isinstance(labels, list):
+        return labels
+    if code == "plan_fact":
+        if any(label not in {*RD_COLUMNS, "Строк в группе"} for label in labels):
+            # Old templates describe a different comparison; use the current default columns.
+            return []
+    if code in {"work_journal", "deviations"}:
+        labels = ["Примечание" if code == "deviations" and label == "Причина отклонения" else label
+                  for label in labels if label not in {"План", "%", "Отклонение"}]
     return labels
 
 
@@ -658,14 +621,14 @@ def query_labels(code, value):
     if code == "rebar_registry":
         # The former label itself contains the query list separator.
         value = value.replace(LEGACY_RD_WEIGHT, RD_WORK_WEIGHT)
-    return [label for label in value.split(",") if label]
+    return column_labels(code, [label for label in value.split(",") if label])
 
 
 def columns_of(code: str, db: Session, filters: dict) -> list[str]:
-    rows = run_report(db, code, filters, groupings=None, columns=None, limit=1)
     spec = REPORTS.get(code) or {}
     if spec.get("static_columns"):
         return spec["static_columns"]
+    rows = run_report(db, code, filters, groupings=None, columns=None, limit=1)
     return list(rows[0].keys()) if rows else []
 
 
@@ -684,10 +647,17 @@ def run_report(db: Session, code: str, filters: dict | None = None,
     if search:
         s = str(search).lower()
         rows = [r for r in rows if any(s in str(v).lower() for v in r.values())]
-    if groupings:
-        rows = group_rows(rows, column_labels(code, groupings))
+    groupings = column_labels(code, groupings)
+    columns = column_labels(code, columns)
+    if groupings and code == "plan_fact":
+        # Keep units and unmatched actuals separate when adding volumes.
+        groupings = list(dict.fromkeys([*groupings, "Ед."]))
+        with_rd = [r for r in rows if r["Объём работ по РД"] is not None]
+        without_rd = [r for r in rows if r["Объём работ по РД"] is None]
+        rows = group_rows(with_rd, groupings) + group_rows(without_rd, groupings)
+    elif groupings:
+        rows = group_rows(rows, groupings)
     if columns:
-        columns = column_labels(code, columns)
         rows = [{c: r.get(c, "") for c in columns} for r in rows]
     if limit:
         rows = rows[:limit]

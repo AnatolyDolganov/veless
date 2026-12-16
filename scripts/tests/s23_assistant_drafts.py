@@ -1,6 +1,6 @@
 """Набор 23 — этап 2 концепта: черновики текстов помощника.
 
-deviation (причина отклонения по фактам дня), return_reason (причина
+return_reason (причина
 возврата офиса по этапам/замечаниям), reply_return (ответ прораба на
 возврат); ролевые и статусные гейты, путь «принять» (PATCH note),
 аудит assistant_draft и события kind=draft."""
@@ -33,7 +33,7 @@ def body(s: Suite) -> None:
     tcl = s.client(uname, "flow123")
     try:
         # -------------------------------------------------------------- #
-        s.section("черновик причины отклонения (факты дня)")
+        s.section("сменный отчёт без сравнения с планом")
         from sqlalchemy import select
         from app.database import SessionLocal
         from app.models import Worker
@@ -52,30 +52,12 @@ def body(s: Suite) -> None:
         rid = rr.json()["id"]
         wt = tcl.get("/api/refs/work-types?limit=1", ).json()["items"][0]
         wi = tcl.post(f"/api/reports/{rid}/work-items", json={
-            "work_type_id": wt["id"], "volume": 5, "planned_volume": 5,
+            "work_type_id": wt["id"], "volume": 3, "planned_volume": 10,
             "hours": 4, "status": "done"})
-        if not s.status("работа создана (объём = план)", wi, 201):
+        if not s.status("работа без обязательной причины создана", wi, 201):
             return
-        rep = wi.json()
-        iid = [x for x in rep["work_items"]
-               if x.get("work_type_id") == wt["id"]][-1]["id"]
-        d = tcl.post("/api/assistant/draft", json={
-            "kind": "deviation", "work_item_id": iid,
-            "volume": 3, "planned_volume": 10})
-        if s.status("черновик отклонения → 200", d, 200):
-            j = d.json()
-            s.check("погода попала в черновик", "дождь" in j["draft"].lower(), j["draft"])
-            s.check("неявка попала в черновик", "неполная явка" in j["draft"])
-            s.check("объёмы в черновике", "3.0" in j["draft"] and "10.0" in j["draft"])
-            s.check("facts: weather+rollcall",
-                    {"weather", "rollcall"} <= set(j["facts"]), str(j["facts"]))
-            s.check("provider=rules при ASSISTANT_LLM=off", j["provider"] == "rules")
-            pu = tcl.patch(f"/api/reports/{rid}/work-items/{iid}", json={
-                "work_type_id": wt["id"], "volume": 3, "planned_volume": 10,
-                "hours": 4, "status": "done", "deviation_reason": j["draft"]})
-            s.status("принять: PATCH позиции с черновиком → 200", pu, 200)
-        s.status("черновик отклонения инженеру → 403", eng.post(
-            "/api/assistant/draft", json={"kind": "deviation", "report_id": rid}), 403)
+        s.status("черновик сравнения с планом удалён", tcl.post(
+            "/api/assistant/draft", json={"kind": "deviation", "report_id": rid}), 422)
         s.status("черновик возврата прорабу → 403", tcl.post(
             "/api/assistant/draft", json={"kind": "return_reason", "report_id": rid}), 403)
         s.status("неизвестный вид черновика → 422", tcl.post(
@@ -131,14 +113,14 @@ def body(s: Suite) -> None:
         with SessionLocal() as db:
             n_aud = db.scalar(sel(fnc.count(AuditLog.id)).where(
                 AuditLog.action == "assistant_draft")) or 0
-            s.check("аудит assistant_draft пишется", n_aud >= 3, str(n_aud))
+            s.check("аудит assistant_draft пишется", n_aud >= 2, str(n_aud))
             n_ev = db.scalar(sel(fnc.count(AssistantEvent.id)).where(
                 AssistantEvent.kind == "draft")) or 0
-            s.check("события kind=draft пишутся", n_ev >= 3, str(n_ev))
+            s.check("события kind=draft пишутся", n_ev >= 2, str(n_ev))
             keys = db.scalars(sel(AssistantEvent.item_key).where(
                 AssistantEvent.kind == "draft")).all()
-            s.check("все три вида черновиков в событиях",
-                    {"draft.deviation", "draft.return_reason",
+            s.check("оба вида черновиков в событиях",
+                    {"draft.return_reason",
                      "draft.reply_return"} <= set(keys), str(sorted(set(keys))))
     finally:
         s.status("тестовый прораб отключён",

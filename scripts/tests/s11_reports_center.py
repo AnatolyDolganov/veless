@@ -557,13 +557,12 @@ def body(s: Suite) -> None:
     s.status("GET /api/dashboard/progress 200", rpr, 200)
     p = rpr.json()
     s.eq("период прогресса", p["period"]["to"], D_TO)
-    s.check("план/факт по видам работ", len(p["by_work_type"]) >= 1,
-            str(len(p["by_work_type"])))
-    s.check("процент и отклонение считаются",
-            all(("percent" in x and "deviation" in x) for x in p["by_work_type"]))
-    s.check("отклонение = факт − план",
-            all(abs(float(x["deviation"]) - (float(x["fact"]) - float(x["plan"]))) < 0.05
-                for x in p["by_work_type"]))
+    rd = p["rd_work"]
+    s.check("ведомости РД представлены в прогрессе", any(x["rd_volume"] is not None for x in rd))
+    s.check("остаток считается по РД, а без РД сравнения нет",
+            all(x["remaining"] is None and x["percent"] is None if x["rd_volume"] is None
+                else abs(x["remaining"] - (x["rd_volume"] - x["actual"])) < 0.001
+                for x in rd))
     s.eq("альбомов в прогрессе", len(p["albums"]), 18)
     a0 = p["albums"][0]
     for f in ("album", "name", "section", "rebar_planned", "rebar_manufactured",
@@ -581,12 +580,8 @@ def body(s: Suite) -> None:
     rov = eng.get("/api/dashboard/overdue", params={"days": 30})
     s.status("GET /api/dashboard/overdue 200", rov, 200)
     ov = rov.json()
-    s.check("структура просрочек", {"plans", "reports", "counts"} <= set(ov), str(list(ov.keys())))
-    s.eq("счётчики просрочек согласованы (планы)", ov["counts"]["plans"], len(ov["plans"]))
+    s.check("просрочки только по отчётам", "plans" not in ov and "plans" not in ov["counts"])
     s.eq("счётчики просрочек согласованы (отчёты)", ov["counts"]["reports"], len(ov["reports"]))
-    s.check("у просроченных планов число дней ≥ 1",
-            all(int(x["days_overdue"]) >= 1 for x in ov["plans"]),
-            str([x["days_overdue"] for x in ov["plans"]][:4]))
     s.check("у просрочек отчётов есть дедлайн и состояние",
             all({"deadline", "state", "report"} <= set(x) for x in ov["reports"]))
 
