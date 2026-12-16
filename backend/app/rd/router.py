@@ -15,7 +15,7 @@ from . import repository as rd
 from .export import workbook
 from .normalize import canon_class, canon_mark
 from .schemas import DetailSketch, Provenance, Severity, Source, SpecRow, VrsRow
-from .uploads import add_chunk, cancel_upload, direct_upload, start_upload
+from .uploads import add_chunk, cancel_upload, direct_upload, queue_comparison, start_upload
 
 reviewer = require_roles("engineer", "admin")
 Reviewer = Annotated[object, Depends(reviewer)]
@@ -180,6 +180,18 @@ def delete_revision(revision_id: int, path: DBPath, actor: Reviewer):
         removed = False
         logging.getLogger(__name__).exception("Could not remove RD files for deleted revision")
     return {"deleted": True, "files_removed": removed}
+
+
+@router.post("/revisions/{revision_id}/compare", status_code=202)
+def compare_revision(revision_id: int, path: DBPath, actor: Reviewer):
+    with rd.connection(path, write=True) as db:
+        record = found(rd.revision(db, revision_id), "Ревизия")
+        if record["archived"]:
+            raise HTTPException(409, "Верните ревизию из архива перед сравнением.")
+        if record["status"] not in ("review", "committed"):
+            raise HTTPException(409, "Сравнение доступно для ревизии на проверке или опубликованной ревизии.")
+        queue_comparison(db, revision_id)
+    return {"revision_id": revision_id}
 
 
 @router.post("/revisions/{revision_id}/reparse", status_code=202)

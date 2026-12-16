@@ -104,6 +104,16 @@ def test_reparse_review_is_atomic_and_preserves_checked_data(client, tmp_path):
     run_worker()
     assert api.get(path).json()["status"] == "committed"
     assert api.get(path).json()["comparison"]["status"] == "ready"
+    assert api.post(f"{path}/archive").status_code == 200
+    assert api.post(f"{path}/compare").status_code == 409
+    assert api.post(f"{path}/unarchive").status_code == 200
+    assert api.post(f"{path}/compare").status_code == 202
+    assert api.get(path).json()["comparison"]["status"] == "queued"
+    run_worker()
+    result = api.get(path).json()
+    assert result["status"] == "committed" and result["sheets_unaccepted"] == 0
+    assert result["comparison"]["status"] == "ready"
+    assert result["comparison"]["report"]["changes"][0]["before"][0]["note"] == "Ручная правка"
     assert api.get(f"sheets/{new_sheet}/items").json()["tables"][0]["rows"][0]["note"] == "Ручная правка"
     with connection() as db:
         assert db.execute("SELECT count(*) FROM rd_revision").fetchone()[0] == 1

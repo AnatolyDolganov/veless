@@ -23,6 +23,14 @@ def safe_filename(filename):
     return name
 
 
+def queue_comparison(db, revision_id):
+    db.execute("""
+        INSERT INTO rd_comparison(revision_id,status) VALUES (?,'queued')
+        ON CONFLICT(revision_id) DO UPDATE SET status='queued',report_json=NULL,failure=NULL
+        WHERE rd_comparison.status IN ('ready','failed')
+        """, (revision_id,))
+
+
 def enqueue(db, path, filename, *, compare=False):
     with path.open("rb") as f:
         if b"%PDF-" not in f.read(1024):
@@ -36,11 +44,7 @@ def enqueue(db, path, filename, *, compare=False):
         if old["archived"]:
             raise HTTPException(409, "Этот PDF уже в архиве РД. Верните ревизию из архива или загрузите новую версию PDF.")
         if compare and old["status"] in ("review", "committed"):
-            db.execute("""
-                INSERT INTO rd_comparison(revision_id,status) VALUES (?,'queued')
-                ON CONFLICT(revision_id) DO UPDATE SET status='queued',report_json=NULL,failure=NULL
-                WHERE rd_comparison.status IN ('ready','failed')
-                """, (old["id"],))
+            queue_comparison(db, old["id"])
         return {"revision_id": old["id"], "status": old["status"]}
     target = pdf_path(digest)
     target.parent.mkdir(parents=True, exist_ok=True)

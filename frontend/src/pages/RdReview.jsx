@@ -264,6 +264,7 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
   const revision = revisionId ? `${BASE}/revisions/${revisionId}` : null;
   const sheet = sheets.find((s) => s.id === sheetId);
   const reviewing = meta?.status === 'review';
+  const comparing = ['queued', 'parsing'].includes(meta?.comparison?.status);
   const ready = reviewing || meta?.status === 'committed';
   const table = data?.tables.find((t) => t.id === tableId) || data?.tables[0];
   const restoreCandidate = reviewing && table && meta?.comparison?.status === 'ready'
@@ -452,7 +453,13 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
       })}>Вернуть из архива</button>}
       {ready && <div className="rd-actions">
         <button onClick={() => task(() => download(`${revision}/export.xlsx`))} disabled={busy}>XLSX</button>
-        {reviewing && <button disabled={busy} onClick={() => task(async () => {
+        {!meta.archived && <button disabled={busy || comparing}
+          title="Сравнить результат с сохранёнными данными ревизии" onClick={() => task(async () => {
+          await post(`${revision}/compare`);
+          setMeta((old) => ({ ...old, comparison: { status: 'queued' } }));
+          setPollVersion((value) => value + 1);
+        })}>Выполнить повторный разбор</button>}
+        {reviewing && <button disabled={busy || comparing} onClick={() => task(async () => {
           await post(`${revision}/reparse`);
           setSheets([]); setData(null); setIssues(null); setSheetId(null); setTableId(null); setFocus(null);
           setEditing(null); setResolving(null); setDiff(null);
