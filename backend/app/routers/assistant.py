@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from datetime import date as _date
 from datetime import datetime, timedelta
+from hashlib import sha256
+import json
 from zoneinfo import ZoneInfo
 from typing import Annotated
 
@@ -86,9 +88,9 @@ def report_remarks(db: Session, r: ShiftReport) -> list[dict]:
     return out
 
 
-def _item(key: str, kind: str, severity: str, title: str, detail: str, action=None) -> dict:
+def _item(key: str, kind: str, severity: str, title: str, detail: str, action=None, *, situation=None) -> dict:
     return {"key": key, "kind": kind, "severity": severity,
-            "title": title, "detail": detail, "action": action}
+            "title": title, "detail": detail, "action": action, "_situation": situation}
 
 
 # --------------------------------------------------------------------------- #
@@ -109,14 +111,14 @@ def _brief_foreman(db: Session, user: User) -> list[dict]:
                 items.append(_item("rem.rollcall_late", "reminder", "err",
                                    "Перекличка не подана, дедлайн прошёл",
                                    f"Срок подачи переклички — {local_deadline}.",
-                                   {"type": "goto_tab", "to": "/daily-report", "tab": "rollcall"}))
+                                   {"type": "goto_tab", "to": "/daily-report", "tab": "rollcall"}, situation=(r.id, dl)))
             elif dl - now <= timedelta(hours=2):
                 left = int((dl - now).total_seconds() // 60)
                 items.append(_item("rem.rollcall_deadline", "reminder", "warn",
                                    "Ближайший шаг — перекличка",
                                    f"До срока подачи ({local_deadline}) меньше 2 часов ({left} мин).",
-                                   {"type": "goto_tab", "to": "/daily-report", "tab": "rollcall"}))
-        items.extend(report_remarks(db, r))
+                                   {"type": "goto_tab", "to": "/daily-report", "tab": "rollcall"}, situation=(r.id, dl)))
+        items.extend(dict(remark, _situation=r.id) for remark in report_remarks(db, r))
     yest = db.scalar(select(ShiftReport).where(
         ShiftReport.foreman_id == user.id, ShiftReport.report_date == today - timedelta(days=1),
         ShiftReport.status == "draft"))
@@ -133,7 +135,7 @@ def _brief_foreman(db: Session, user: User) -> list[dict]:
         items.append(_item(f"ret.{x.id}", "reminder", "err",
                            f"Отчёт за {x.report_date.isoformat()} возвращён офисом",
                            x.return_reason or "Причина не указана — уточните у инженера.",
-                           {"type": "goto", "to": f"/reports/{x.id}"}))
+                           {"type": "goto", "to": f"/reports/{x.id}"}, situation=x.returned_at))
     return items
 
 
@@ -195,7 +197,8 @@ def _brief_engineer(db: Session, user: User) -> list[dict]:
                   "Замечания: " + "; ".join(x["title"] for x in remarks[:3]))
         items.append(_item(f"queue.{r.id}", "check", "warn" if remarks else "ok",
                            f"Отчёт #{r.id} · {r.report_date.isoformat()} · {who}",
-                           detail, {"type": "goto", "to": f"/reports/{r.id}"}))
+                           detail, {"type": "goto", "to": f"/reports/{r.id}"},
+                           situation=(r.submitted_at, remarks)))
     return items
 
 
@@ -209,13 +212,15 @@ def _brief_manager(db: Session, user: User) -> list[dict]:
     items = [_item("digest.week", "digest", "info",
                    f"Неделя: отчётов {len(reps)}, отправлено {sent}, проверено {ver}, возвращено {len(ret)}",
                    "Сводка по отчётам с начала недели — развёртка по клику.",
-                   {"type": "goto", "to": "/dashboard"})]
+                   {"type": "goto", "to": "/dashboard"},
+                   situation=(week_start, sorted((r.id, r.status) for r in reps)))]
     if ret:
         names = sorted({(x.foreman.full_name if x.foreman else f"#{x.foreman_id}") for x in ret})
         items.append(_item("digest.returned", "digest", "warn",
                            f"Возвраты за неделю: {len(ret)}",
                            "Прорабы с возвратами: " + ", ".join(names[:5]) + ".",
-                           {"type": "goto", "to": "/reports"}))
+                           {"type": "goto", "to": "/reports"},
+                           situation=(week_start, sorted(r.id for r in ret))))
     from ..services.rebar import rebar_kpi
     steel = rebar_kpi(db)
     plan, made = steel["planned"], steel["manufactured"]
@@ -223,7 +228,7 @@ def _brief_manager(db: Session, user: User) -> list[dict]:
         items.append(_item("digest.rebar", "digest", "info",
                            f"Арматура: изготовлено {made / plan * 100:.0f}% объёма работ по РД",
                            f"{made:,.0f} кг из {plan:,.0f} кг по активным позициям.".replace(",", " "),
-                           {"type": "goto", "to": "/rebar"}))
+                           {"type": "goto", "to": "/rebar"}, situation=(plan, made)))
     return items
 
 
@@ -263,11 +268,35 @@ BUILDERS = {
 }
 
 
+def _hint_version(item: dict) -> str:
+    state = dict(item)
+    if item["key"] == "rem.rollcall_deadline":
+        # The countdown is presentation; the report and deadline identify the situation.
+        state.pop("detail")
+    return sha256(json.dumps(state, sort_keys=True, default=str).encode()).hexdigest()
+
+
 @router.get("/briefing")
 def briefing(db: DbDep, user=Depends(current_user)):
     """Персональный брифинг помощника: сценарий роли + подсказки по данным."""
     sc = scenario_for(user)
-    items = BUILDERS[sc](db, user)[:MAX_ITEMS]
+    candidates = BUILDERS[sc](db, user)
+    latest = select(func.max(AssistantEvent.id)).where(
+        AssistantEvent.user_id == user.id,
+        AssistantEvent.scenario == sc,
+        AssistantEvent.kind == "hint_dismissed",
+        AssistantEvent.item_key.in_([item["key"] for item in candidates]),
+    ).group_by(AssistantEvent.item_key)
+    dismissed = dict(db.execute(select(AssistantEvent.item_key, AssistantEvent.target)
+                                .where(AssistantEvent.id.in_(latest))).all()) if candidates else {}
+    items = []
+    for candidate in candidates:
+        version = _hint_version(candidate)
+        if dismissed.get(candidate["key"]) != version:
+            items.append({k: v for k, v in candidate.items() if k != "_situation"}
+                         | {"version": version})
+        if len(items) >= MAX_ITEMS:
+            break
     return {
         "scenario": sc,
         "title": SCENARIO_TITLES[sc],
@@ -282,6 +311,7 @@ class FeedbackIn(BaseModel):
     item_key: str
     target: str | None = None
     accepted: bool
+    version: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 @router.post("/feedback")
@@ -294,6 +324,11 @@ def feedback(payload: FeedbackIn, request: Request, db: DbDep, user=Depends(curr
         accepted=payload.accepted,
     )
     db.add(ev)
+    if payload.version is not None:
+        # Keep the feedback target intact for older clients and audit consumers.
+        db.add(AssistantEvent(user_id=user.id, role=user.role, scenario=ev.scenario,
+                              kind="hint_dismissed", item_key=ev.item_key,
+                              target=payload.version))
     db.commit()
     db.refresh(ev)
     write_audit(db, action="assistant_feedback", user=user, request=request,
