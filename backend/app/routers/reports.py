@@ -328,6 +328,16 @@ def get_or_create_report(db: Session, user: User, day: _date, shift: str) -> Shi
         ShiftReport.foreman_id == user.id, ShiftReport.report_date == day, ShiftReport.shift == shift))
     if r:
         return r
+    # A request authenticated before account deletion must not create a report
+    # after the deletion has collected the account's reports.
+    account = db.execute(select(User.is_active, User.is_deleted)
+                         .where(User.id == user.id).with_for_update()).one_or_none()
+    if account is None or not account.is_active or account.is_deleted:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Пользователь не найден или отключён")
+    r = db.scalar(select(ShiftReport).where(
+        ShiftReport.foreman_id == user.id, ShiftReport.report_date == day, ShiftReport.shift == shift))
+    if r:
+        return r
     site = db.scalar(select(Site).order_by(Site.id))
     project = db.scalar(select(Project).where(Project.site_id == site.id).order_by(Project.id)) \
         if site else None
@@ -1707,6 +1717,13 @@ def return_report(rid: int, payload: ReturnIn, request: Request, db: DbDep,
 
 @router.delete("/reports/{rid}")
 def delete_report(rid: int, request: Request, db: DbDep, user=Depends(require_roles(ADMIN))):
+    _delete_report(db, rid, request, user)
+    db.commit()
+    return {"ok": True, "deleted": rid}
+
+
+def _delete_report(db: Session, rid: int, request: Request, user: User) -> None:
+    """Delete one report and its report-owned facts within the caller's transaction."""
     report = get_report_or_404(db, rid, lock=True)
     # Submission also tags standalone facts for freezing. A report work row
     # identifies facts entered into the report itself; the shop has its own source.
@@ -1736,8 +1753,6 @@ def delete_report(rid: int, request: Request, db: DbDep, user=Depends(require_ro
                 entity_id=rid, detail={"foreman_id": report.foreman_id, "date": report.report_date.isoformat(),
                                        "shift": report.shift, "status": report.status,
                                        "deleted_fact_ids": sorted(fact_ids)}, commit=False)
-    db.commit()
-    return {"ok": True, "deleted": rid}
 
 
 # --------------------------------------------------------------------------- #

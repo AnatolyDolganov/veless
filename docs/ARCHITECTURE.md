@@ -41,8 +41,14 @@ deploy/             прод на Ubuntu: veles.service (systemd), nginx-veles.c
 
 * **Структура объекта**: `sites → projects → sections / zones`, `contracts`;
   `drawing_albums` (альбомы РД с прежними шифрами, нормализация КЖ 15.1 → КЖ-15.1).
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:aa96c79bf4709739ce1b38c0689fff0f46ec3d49ad9b2070cce93e0033e83f3f -->
+
 * **Персонал**: `organizations`, `positions`, `specialities`, `workers`
-  (652 в демо), `users` (учётки; отключение без удаления, шифр прораба для формы).
+  (652 в демо), `users` (учётки; отключение и удаление с выбором сохранения сменных отчётов, шифр прораба для формы).
+
+<!-- /coderabbit-ai-generated:v1 -->
 * **Справочники работ**: `units`, `work_types` (флаги `is_concrete`, `is_shop`,
   `is_hidden`), `material_types`, `materials`, `machinery_types`, `machinery`.
 * **Производство**: `work_plans` (сменное задание инженера), `work_facts` +
