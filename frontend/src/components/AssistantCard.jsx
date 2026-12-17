@@ -11,13 +11,13 @@ import { useApp } from '../store';
 import { Btn, Card, Modal, Area, Notice } from './ui';
 
 const SEV_COLOR = { err: 'var(--err)', warn: 'var(--warn)', ok: 'var(--ok)', info: 'var(--info)' };
-
 export default function AssistantCard({ onNavigate }) {
   const app = useApp();
   const nav = useNavigate();
   const loc = useLocation();
   const [data, setData] = useState(null);
-  const [rated, setRated] = useState({});
+  const [rating, setRating] = useState(null);
+  const [ratingErr, setRatingErr] = useState(null);
   const [noteFor, setNoteFor] = useState(null);
   const [noteText, setNoteText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -60,14 +60,27 @@ export default function AssistantCard({ onNavigate }) {
       .finally(() => setAsking(false));
   };
 
-  if (!app.user || !data || !data.items || data.items.length === 0) return null;
+  if (!app.user || !data || !data.items) return null;
 
-  const rate = (item, accepted) => {
-    post('/api/assistant/feedback', {
-      item_key: item.key, accepted,
-      target: item.action && item.action.record_id ? String(item.action.record_id) : null,
-    }).catch(() => undefined);
-    setRated((p) => ({ ...p, [item.key]: accepted }));
+  if (!data.items.length && !askAvailable) return null;
+
+  const rate = async (item, accepted) => {
+    setRating(item.key);
+    setRatingErr(null);
+    try {
+      await post('/api/assistant/feedback', {
+        item_key: item.key, accepted, version: item.version,
+        target: item.action && item.action.record_id ? String(item.action.record_id) : null,
+      });
+      setData((current) => current?.scenario === data.scenario
+        ? { ...current, items: current.items.filter((hint) =>
+          hint.key !== item.key || hint.version !== item.version) }
+        : current);
+    } catch {
+      setRatingErr('Не удалось сохранить оценку. Попробуйте ещё раз.');
+    } finally {
+      setRating(null);
+    }
   };
 
   const act = (item) => {
@@ -93,6 +106,7 @@ export default function AssistantCard({ onNavigate }) {
     <div style={{ marginBottom: 12 }}>
     <Card title={`Помощник · ${data.title}`} subtitle="Подсказки по вашим данным — детерминированные проверки">
       <ActionSteps>
+      {ratingErr && <Notice kind="err">{ratingErr}</Notice>}
       <div className="stack">
         <RecordPages items={data.items} itemKey={(x) => x.key} render={(x) => (
           <div key={x.key} style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
@@ -105,16 +119,10 @@ export default function AssistantCard({ onNavigate }) {
               <div className="small muted">{x.detail}</div>
             </div>
             <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-              {rated[x.key] === undefined ? (
-                <>
-                  <button type="button" className="btn sm ghost" title="Подсказка полезна"
-                    onClick={() => rate(x, true)}>✓</button>
-                  <button type="button" className="btn sm ghost" title="Подсказка не нужна"
-                    onClick={() => rate(x, false)}>✕</button>
-                </>
-              ) : (
-                <span className="tiny muted">{rated[x.key] ? 'принято' : 'отклонено'}</span>
-              )}
+              <button type="button" className="btn sm ghost" title="Подсказка полезна"
+                disabled={rating !== null} onClick={() => rate(x, true)}>✓</button>
+              <button type="button" className="btn sm ghost" title="Подсказка не нужна"
+                disabled={rating !== null} onClick={() => rate(x, false)}>✕</button>
               {x.action && (
                 <Btn sm kind={x.severity === 'err' ? 'primary' : 'ghost'} onClick={() => act(x)}>
                   {x.action.type === 'note_record' ? 'Причина' : 'Перейти'}

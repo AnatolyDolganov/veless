@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import pathlib
 import sys
+from uuid import uuid4
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from _harness import Suite, run, today  # noqa: E402
@@ -43,13 +44,13 @@ def body(s: Suite) -> None:
 
     # ------------------------------------------------------------------ #
     s.section("предпроверка отчёта: перекличка есть, табель пуст")
-    suffix = "a21"
+    suffix = uuid4().hex[:8]
     uname = f"assist{suffix}"
     created = adm.post("/api/users", json={
-        "username": uname, "password": "flow123",
+        "username": uname, "password": "Assist21-flow",
         "full_name": "Тест помощника", "role": "foreman"})
     if s.status("создан тестовый прораб", created, 201):
-        tcl = s.client(uname, "flow123")
+        tcl = s.client(uname, "Assist21-flow")
         b0 = _brief(tcl)
         s.check("брифинг пустого черновика без падений", b0.status_code == 200)
         import os
@@ -60,7 +61,7 @@ def body(s: Suite) -> None:
         from app.database import SessionLocal
         from app.models import Worker
         with SessionLocal() as db:
-            wid = db.scalar(select(Worker.id).where(Worker.is_active.is_(True)))
+            wid, extra_worker = db.scalars(select(Worker.id).where(Worker.is_active.is_(True)).limit(2)).all()
         rr = tcl.post("/api/reports/rollcall", json={
             "day": today().isoformat(), "shift": "day",
             "brigade": [{"worker_id": wid, "present": True, "hours": 0}]})
@@ -68,6 +69,20 @@ def body(s: Suite) -> None:
             rid = rr.json()["id"]
             keys = [x["key"] for x in _brief(tcl).json()["items"]]
             s.check("check.timesheet присутствует", "check.timesheet" in keys, str(keys))
+            hint = next((x for x in _brief(tcl).json()["items"]
+                         if x["key"] == "check.timesheet"), None)
+            if hint:
+                s.status("оценка версии подсказки", tcl.post("/api/assistant/feedback", json={
+                    "item_key": hint["key"], "version": hint["version"], "accepted": False}), 200)
+                s.check("оценённая версия скрыта в новом брифинге", not any(
+                    x["key"] == hint["key"] for x in _brief(tcl).json()["items"]))
+                s.status("явка изменилась", tcl.post("/api/reports/rollcall", json={
+                    "day": today().isoformat(), "shift": "day",
+                    "brigade": [{"worker_id": worker, "present": True, "hours": 0}
+                                for worker in (wid, extra_worker)]}), 201)
+                s.check("при изменении явки подсказка появилась снова", any(
+                    x["key"] == hint["key"] and x["version"] != hint["version"]
+                    for x in _brief(tcl).json()["items"]))
             rc = tcl.get(f"/api/reports/{rid}").json()["rollcall"][0]
             s.status("часы проставлены", tcl.patch(
                 f"/api/reports/{rid}/rollcall/{rc['id']}", json={"hours": 8}), 200)
