@@ -1,6 +1,6 @@
-/* Пользователи: создание и ОТКЛЮЧЕНИЕ (без удаления), сброс пароля, шифр прораба. */
+/* Пользователи: создание, отключение, удаление и сброс пароля. */
 import React, { useState } from 'react';
-import { dt, get, patch, post, errText } from '../api';
+import { del, dt, get, patch, post, errText } from '../api';
 import { useApp, useLoad } from '../store';
 import {
   Badge, Btn, Card, Field, Input, Kpi, Loading, Modal, Notice, PageHeader, Select, Table,
@@ -181,6 +181,33 @@ function PasswordModal({ user, onClose, onDone }) {
   );
 }
 
+function DeleteUserModal({ user, onClose, onDone }) {
+  const [deleteReports, setDeleteReports] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const submit = async () => {
+    setBusy(true); setError('');
+    try {
+      await del(`/api/users/${user.id}`, { params: { delete_reports: deleteReports } });
+      onDone();
+    } catch (err) { setError(errText(err)); } finally { setBusy(false); }
+  };
+  return <Modal open title={`Удаление пользователя · ${user.full_name}`} onClose={busy ? undefined : onClose}
+    footer={<div className="row end" style={{ gap: 8 }}>
+      <Btn kind="ghost" disabled={busy} onClick={onClose}>Отмена</Btn>
+      <Btn kind="danger" busy={busy} onClick={submit}>Удалить аккаунт</Btn>
+    </div>}>
+    {error && <Notice kind="err">{error}</Notice>}
+    <p>Аккаунт будет удалён, доступ к нему прекратится. Имя автора останется в истории.</p>
+    <fieldset disabled={busy}>
+      <legend>Сменные отчёты пользователя</legend>
+      <label><input type="radio" name="deleteReports" checked={!deleteReports} onChange={() => setDeleteReports(false)} /> Сохранить отчёты</label><br />
+      <label><input type="radio" name="deleteReports" checked={deleteReports} onChange={() => setDeleteReports(true)} /> Удалить отчёты и связанные с ними факты</label>
+    </fieldset>
+    <p className="small muted">Отдельные факты и архив фотографий сохраняются. Удаление отменить нельзя.</p>
+  </Modal>;
+}
+
 export default function Users() {
   const { user: me, can } = useApp();
   const [role, setRole] = useState('');
@@ -188,6 +215,7 @@ export default function Users() {
   const [search, setSearch] = useState('');
   const [editing, setEditing] = useState(null);
   const [pw, setPw] = useState(null);
+  const [deleting, setDeleting] = useState(null);
 
   const { data, loading, error, reload } = useLoad(() => get('/api/users', {
     role, active: active === '' ? null : active === '1', search,
@@ -206,7 +234,7 @@ export default function Users() {
         subtitle={data ? `Учётных записей: ${data.count}` : ''}
         right={can.admin && <Btn icon="+" onClick={() => setEditing({})}>Новый пользователь</Btn>} />
 
-      <Notice kind="info">Пользователи создаются и отключаются — записи не удаляются.
+      <Notice kind="info">Администратор может отключить или удалить учётную запись.
         Шифр прораба печатается в форме «Отчёт за смену»; логин и пароль выдаёт администратор.</Notice>
 
       {error && <Notice kind="err">{errText(error)}</Notice>}
@@ -271,6 +299,9 @@ export default function Users() {
                     title={me && me.id === r.id ? 'Себя отключить нельзя' : ''}
                     onClick={() => act(() => post(`/api/users/${r.id}/deactivate`))}>Отключить</Btn>
                 : <Btn sm kind="ghost" onClick={() => act(() => post(`/api/users/${r.id}/activate`))}>Включить</Btn>}
+              <Btn sm kind="ghost" disabled={me && me.id === r.id}
+                title={me && me.id === r.id ? 'Себя удалить нельзя' : ''}
+                onClick={() => setDeleting(r)}>Удалить</Btn>
             </div>) },
         ].filter(Boolean)} />
       )}
@@ -288,6 +319,8 @@ export default function Users() {
       </Modal>
 
       <PasswordModal user={pw} onClose={() => setPw(null)} onDone={() => { setPw(null); reload(); }} />
+      {deleting && <DeleteUserModal user={deleting} onClose={() => setDeleting(null)}
+        onDone={() => { setDeleting(null); reload(); }} />}
     </div>
   );
 }

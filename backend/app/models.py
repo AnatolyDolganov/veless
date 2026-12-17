@@ -166,6 +166,8 @@ class User(Base):
     phone: Mapped[str | None] = mapped_column(String(32))
     email: Mapped[str | None] = mapped_column(String(128))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # NULL is treated as false for databases upgraded by the legacy path.
+    is_deleted: Mapped[bool | None] = mapped_column(Boolean, default=False)
     # принудительная смена пароля при первом входе (bootstrap-админ DEMO_USERS=0)
     must_change_password: Mapped[bool | None] = mapped_column(Boolean, default=False)
     # Nullable for databases upgraded through the legacy auto-migration path.

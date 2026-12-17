@@ -27,6 +27,7 @@ from .load_rebar import load_rebar, load_shop
 from .load_staff import load_staff
 from .models import (
     AlbumWorkItem,
+    AuditLog,
     Contract,
     DrawingAlbum,
     FactMachinery,
@@ -357,9 +358,13 @@ def seed_users(db: Session) -> dict:
     db.flush()
 
     sections = {s.name: s for s in db.scalars(select(Section)).all()}
+    deleted_logins = {a.detail.get("username") for a in db.scalars(
+        select(AuditLog).where(AuditLog.action == "user_delete")) if isinstance(a.detail, dict)}
     created = 0
     for username, full_name, role, position, code, section_name in USERS:
         u = db.scalar(select(User).where(User.username == username))
+        if u is None and username in deleted_logins:
+            continue
         worker = None
         if role == "foreman" and brigadiers:
             worker = brigadiers[len(brigadiers) - 1 - created % len(brigadiers)]
@@ -393,7 +398,8 @@ def seed_demo_data(db: Session, days: int = 7) -> dict:
     site = db.scalar(select(Site))
     if not site:
         return {"skipped": "нет объекта"}
-    foremen = list(db.scalars(select(User).where(User.role == "foreman")).all())
+    foremen = list(db.scalars(select(User).where(User.role == "foreman", User.is_active.is_(True),
+                                                  User.is_deleted.is_not(True))).all())
     work_types = list(db.scalars(select(WorkType).where(WorkType.is_active.is_(True))).all())
     sections = list(db.scalars(select(Section)).all())
     albums = list(db.scalars(select(DrawingAlbum)).all())
