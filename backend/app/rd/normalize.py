@@ -8,7 +8,7 @@ HOMO = str.maketrans("ABCEHKMOPTXYaeopcxy", "АВСЕНКМОРТХУаеорс�
 CLASS_RE = re.compile(r"(?<![A-Za-zА-Яа-я0-9])[ABАВ]\s?(?:240|400|500|600|800|1000)\s?[ACEАСЕ]{0,3}(?![A-Za-zА-Яа-я0-9])", re.I)
 DIAMETER = re.compile(r"[⌀Øø∅ö]\s*")
 UNCERTAIN = re.compile(r"уточня[ею]тся|уточнить|обрезать по месту|перемен\.?|<вариан[^>]*>", re.I)
-MARK = re.compile(r"(?:[А-ЯA-Z]{1,3}[а-яa-z]{0,2}-?)?\d+(?:\.\d+)?|[абвгде]", re.I)
+MARK = re.compile(r"(?:[А-ЯA-Z]{1,3}[а-яa-z]{0,2}-?)?\d+(?:\.\d+)?\*?|[абвгде]", re.I)
 NUMBER = re.compile(r"[+-]?\d+(?:[.,]\d+)?")
 ELEVATION = re.compile(r"отм\.?\s*([+-]?\d+[.,]\d+)", re.I)
 

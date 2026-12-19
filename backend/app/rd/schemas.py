@@ -30,6 +30,7 @@ class TableKind(StrEnum):
     spec_anchor = "spec_anchor"
     spec_assembly = "spec_assembly"
     spec_aux = "spec_aux"
+    spec_metal = "spec_metal"
     vrs = "vrs"
     vrs_opening = "vrs_opening"
     details = "details"
