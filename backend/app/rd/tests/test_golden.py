@@ -24,6 +24,33 @@ BEAM_SAMPLE = SAMPLE.with_name("АГА02-03226-001-КЖ-33-РД.pdf")
 FOUNDATION_SAMPLE = SAMPLE.with_name("АГА02-03226-001-КЖ-05-РД.pdf")
 FLOOR_R1_SAMPLE = SAMPLE.with_name("2026.12.08 АГА02-03226-001-КЖ-42-РД-РЕВ01.pdf")
 ROTATED_SAMPLE = SAMPLE.with_name("2026.12.15 АГА02-03226-001-КЖ-45-РД-РЕВ00.pdf")
+FACADE_FOUNDATIONS_SAMPLE = SAMPLE.with_name("2026.12.15 АГА02-03226-001-КЖ-04-РД-РЕВ05.pdf")
+
+
+def test_facade_foundations_revision_recovers_all_specifications():
+    doc = parse_document(FACADE_FOUNDATIONS_SAMPLE)
+    assert doc.revision == "05"
+    assert len(doc.sheets) == 9
+    assert any(s.sheet_no == 1 and s.stamp.title == "Общие данные" for s in doc.sheets)
+    assert not any(i.code in ("E110", "E114") for i in doc.issues)
+    assert [(r.pos, r.qty, r.volume_m3) for r in spec(doc, 2, "spec_concrete")] == [
+        ("ФСм1", D(46), D("355.05")), ("ФСм2", D(1), D("13.43")),
+    ]
+    anchor, = spec(doc, 3, "spec_anchor")
+    assert (anchor.pos, anchor.qty, anchor.unit, anchor.parent_pos) == ("АБ-1", D(100), "шт", None)
+    assert len(spec(doc, 5, "spec_anchor")) == 9
+
+    for sheet_label, mark, count, mesh_area, steel_total in (
+        ("4.1", "ФСм1", 10, "7.96", "37901.9"), ("4.2", "ФСм2", 11, "24", "1329.5"),
+    ):
+        sheet, = [s for s in doc.sheets if s.stamp.sheet_label == sheet_label]
+        parts, = [t for t in sheet.tables if t.kind == "spec_assembly"]
+        assert len(parts.rows) == count
+        assert {r.parent_pos for r in parts.rows} == {mark}
+        mesh, = [r for r in parts.rows if r.pos == "С1"]
+        assert (mesh.qty, mesh.unit) == (D(mesh_area), "м²")
+        steel, = [t for t in sheet.tables if t.kind == "vrs"]
+        assert [r.mass_kg for r in steel.vrs if r.subtotal_label == "Всего"] == [D(steel_total)]
 
 
 def test_rotated_album_with_incomplete_unicode_map():
