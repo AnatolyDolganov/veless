@@ -131,6 +131,85 @@ def route(revision, action, album=1):
     return f"/api/work-places/albums/{album}/rd-import/{revision}/{action}"
 
 
+def test_reapply_foundation_revision_adds_auxiliary_materials(env):
+    api, engine, _ = env
+    path = SAMPLE.with_name("2026.12.16 АГА02-03226-001-КЖ-05-РД-Изм.1.pdf")
+    doc = parse_document(path)
+    sheet, = [s for s in doc.sheets if s.sheet_no == 14]
+    table, = [t for t in sheet.tables if t.kind == "spec_aux"]
+    assert len(table.rows) == 15
+    doc.sheets = [sheet]
+    sheet.tables = [table]
+    for row in table.rows:
+        row.verified = True
+    revision = save_revision(doc, "committed")
+    with Session(engine) as db:
+        db.get(DrawingAlbum, 1).code = "КЖ-05"
+        db.add(Unit(name="м²"))
+        db.add(AlbumRdPublication(album_id=1, cipher_norm=doc.cipher_norm, file_sha256=doc.file_sha256,
+                                  revision=doc.revision, managed=[], options={"rd_revision_id": revision,
+                                  "pdf_plan_rows": [], "shop_positions_synced": True}))
+        db.commit()
+
+    preview = api.post(route(revision, "preview"), json={}).raise_for_status().json()
+    assert preview["can_apply"] and len(preview["rows"]) == 15
+    assert {r["kind"] for r in preview["rows"]} == {"materials"}
+    api.post(route(revision, "apply"), json={"token": preview["token"]}).raise_for_status()
+    with Session(engine) as db:
+        rows = list(db.scalars(select(AlbumMaterialItem).where(AlbumMaterialItem.album_id == 1)))
+        assert len(rows) == 15
+        primer, = [r for r in rows if r.material.name.startswith("Праймер")]
+        assert (primer.planned_quantity, primer.unit.name, primer.note) == (176.2, "м²", "на 1 слой")
+        profile, = [r for r in rows if r.material.name.startswith("Профиль набухающий")]
+        assert (profile.planned_quantity, profile.unit.name) == (150, "м.п.")
+        assert not db.scalar(select(func.count(AlbumWorkItem.id)))
+    assert api.post(route(revision, "preview"), json={}).json()["already_applied"]
+
+    options = api.get(route(revision, "work-options")).raise_for_status().json()
+    assert len(options["auxiliary_sources"]) == 15
+    coating, = [r for r in options["auxiliary_sources"] if r["name"].startswith("Обмазочная гидроизоляция")]
+    assert (coating["qty"], coating["unit"], coating["note"]) == ("352.4", "м2", "на 2 слоя")
+    create = {"table_id": coating["table_id"], "auxiliary_source_id": coating["id"], "name": "Гидроизоляция"}
+    work = api.post(route(revision, "work-types"), json=create).raise_for_status().json()
+    assert work["created"] and work["unit"] == "м²" and not work["is_concrete"] and not work["is_rebar"]
+
+    rule = {"source_id": coating["id"], "factor": "0.5"}
+    invalid = api.post(route(revision, "preview"), json={"auxiliary_work_rules": {1: rule}}).raise_for_status().json()
+    assert not invalid["can_apply"] and any("той же единицей" in issue for issue in invalid["issues"])
+    payload = {"auxiliary_work_rules": {work["id"]: rule}}
+    preview = api.post(route(revision, "preview"), json=payload).raise_for_status().json()
+    result, = [r for r in preview["rows"] if r["kind"] == "works"]
+    assert preview["can_apply"] and Decimal(result["quantity"]) == Decimal("176.2")
+    assert result["source_ids"] == [coating["id"]] and "352.4 м2 × 0.5 = 176.2 м²" in result["note"]
+    assert api.post(route(revision, "apply"), json={
+        "auxiliary_work_rules": {work["id"]: rule | {"factor": "1"}}, "token": preview["token"],
+    }).status_code == 409
+    api.post(route(revision, "apply"), json=payload | {"token": preview["token"]}).raise_for_status()
+    with Session(engine) as db:
+        planned = db.scalar(select(AlbumWorkItem).where(AlbumWorkItem.album_id == 1))
+        assert (planned.work_type_id, planned.planned_volume) == (work["id"], 176.2)
+        assert db.scalar(select(func.count(AlbumMaterialItem.id))) == 15
+        coating_plan = db.scalar(select(AlbumMaterialItem).join(Material).where(
+            Material.name.startswith("Обмазочная гидроизоляция")))
+        assert (coating_plan.planned_quantity, coating_plan.note) == (352.4, "на 2 слоя")
+    assert api.post(route(revision, "preview"), json={}).json()["already_applied"]
+
+    # Manual changes to an existing work plan cannot be overwritten implicitly.
+    with Session(engine) as db:
+        planned = db.scalar(select(AlbumWorkItem).where(AlbumWorkItem.album_id == 1))
+        planned.planned_volume = 200
+        planned.note = "Согласованный объём"
+        db.commit()
+    changed = {"auxiliary_work_rules": {work["id"]: rule | {"factor": "0.75"}}}
+    preview = api.post(route(revision, "preview"), json=changed).raise_for_status().json()
+    work_row, = [r for r in preview["rows"] if r["kind"] == "works"]
+    assert work_row["action"] == "skip" and work_row["before"]["quantity"] == "200.0"
+    api.post(route(revision, "apply"), json=changed | {"token": preview["token"]}).raise_for_status()
+    with Session(engine) as db:
+        planned = db.scalar(select(AlbumWorkItem).where(AlbumWorkItem.album_id == 1))
+        assert (planned.planned_volume, planned.note) == (200, "Согласованный объём")
+
+
 def test_approved_pdf_populates_shared_tabs_and_summaries(env, parsed):
     api, engine, role = env
     doc = parsed.model_copy(deep=True)

@@ -2,13 +2,85 @@ import React, { useEffect, useRef, useState } from 'react';
 import { errText, get, post } from '../api';
 import { hasWorkAssignment } from './rdWorkAssignments';
 
-const INITIAL_OPTIONS = { concrete_work_id: '', rebar_work_id: '', replace_existing: false, restore_removed_works: false, work_bindings: {} };
+const INITIAL_OPTIONS = { concrete_work_id: '', rebar_work_id: '', replace_existing: false, restore_removed_works: false, work_bindings: {}, auxiliary_work_rules: {} };
 const ACTION = { create: 'Добавить', update: 'Обновить', skip: 'Оставить', remove: 'Удалить прежнюю позицию' };
 const TAB = { constructions: 'Конструкции', materials: 'Материалы', works: 'Работы' };
 const EXCLUDED = {
   uncertain: 'неопределённые позиции', assembly_detail: 'детали, уже учтённые в каркасах',
   missing_amount: 'нет количества', missing_material: 'не определён материал',
 };
+
+function AuxiliaryWorkForm({ sources, works, rules, onChange, onCreate, rowText, busy }) {
+  const [sourceId, setSourceId] = useState('');
+  const [workId, setWorkId] = useState('');
+  const [factor, setFactor] = useState('1');
+  const [name, setName] = useState('');
+  const material = sources.find((row) => row.id === Number(sourceId));
+  const candidates = works.filter((work) => material?.work_ids.includes(work.id));
+  const selected = candidates.find((work) => work.id === Number(workId));
+  const validFactor = /^\d+(?:[.,]\d{1,6})?$/.test(factor) &&
+    Number(factor.replace(',', '.')) > 0 && Number(factor.replace(',', '.')) <= 1_000_000;
+  const value = { source_id: Number(sourceId), factor: factor.replace(',', '.') };
+  const estimate = (row, coefficient) => Number(row.qty) * Number(String(coefficient).replace(',', '.'));
+
+  return <details className="rd-work-sources">
+    <summary>Работы по вспомогательным материалам{Object.keys(rules).length > 0 && ` · расчётов: ${Object.keys(rules).length}`}</summary>
+    <p>Выберите материал и работу с той же единицей. Объём работы = количество материала × коэффициент.
+      Например, при расходе на два слоя укажите 0,5 для расчёта площади поверхности.</p>
+    {!!Object.keys(rules).length && <ul>{Object.entries(rules).map(([id, rule]) => {
+      const row = sources.find((item) => item.id === rule.source_id);
+      const work = works.find((item) => item.id === Number(id));
+      return <li key={id}>
+        <strong>{work?.name || `Вид работ №${id}`}</strong>
+        {row ? ` · лист ${row.sheet}, поз. ${row.pos} · ${rowText(row.qty, row.unit)} × ${rule.factor} = ${rowText(estimate(row, rule.factor), work?.unit || row.unit)}`
+          : ' · источник недоступен'}
+        {' '}<button type="button" disabled={busy || !row} onClick={() => {
+          setSourceId(String(row.id)); setWorkId(id); setFactor(String(rule.factor)); setName('');
+        }}>Изменить</button>
+        {' '}<button type="button" disabled={busy} onClick={() => {
+          const copy = { ...rules };
+          delete copy[id];
+          onChange(copy);
+        }}>Убрать расчёт</button>
+      </li>;
+    })}</ul>}
+    <div className="rd-fields">
+      <label>Материал для расчёта
+        <select value={sourceId} disabled={busy} onChange={(e) => {
+          setSourceId(e.target.value); setWorkId(''); setFactor('1'); setName('');
+        }}>
+          <option value="">Выберите строку ведомости</option>
+          {sources.map((row) => <option key={row.id} value={row.id}>
+            Лист {row.sheet}, поз. {row.pos} · {row.name} · {rowText(row.qty, row.unit)}
+          </option>)}
+        </select>
+      </label>
+      {material?.note && <small>Примечание в ведомости: {material.note}</small>}
+      <label>Коэффициент пересчёта
+        <input value={factor} inputMode="decimal" disabled={busy || !material} onChange={(e) => setFactor(e.target.value)} />
+      </label>
+      {material && validFactor && <output>Расчёт: {rowText(material.qty, material.unit)} × {factor} = {rowText(estimate(material, factor), material.unit)}</output>}
+      <label>Вид работ по материалу
+        <select value={workId} disabled={busy || !material} onChange={(e) => setWorkId(e.target.value)}>
+          <option value="">Выберите вид работ</option>
+          {candidates.map((work) => <option key={work.id} value={work.id}>{work.name} · {work.unit}</option>)}
+        </select>
+      </label>
+      <button type="button" disabled={busy || !selected || !validFactor}
+        onClick={() => onChange({ ...rules, [selected.id]: value })}>
+        {rules[workId] ? 'Обновить расчёт' : 'Добавить расчёт'}
+      </button>
+      <label>Название нового вида работ по материалу
+        <input value={name} maxLength={255} disabled={busy || !material} onChange={(e) => setName(e.target.value)} />
+      </label>
+      <button type="button" disabled={busy || !material || !name.trim() || !validFactor}
+        onClick={async () => {
+          const work = await onCreate(material, name.trim(), value);
+          if (work) { setWorkId(String(work.id)); setName(''); }
+        }}>Создать вид работ и добавить расчёт</button>
+    </div>
+  </details>;
+}
 
 export default function RdAlbumApply({ album, revision, workTypes, onApplied, prioritizeUnassigned = false }) {
   const [options, setOptions] = useState(INITIAL_OPTIONS);
@@ -36,7 +108,8 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
       const { concrete_work_id, rebar_work_id, work_bindings } = result.options;
       setManualDrafts(result.same_file ? result.options.manual_quantities || {} : {});
       setOptions({ ...INITIAL_OPTIONS, concrete_work_id: concrete_work_id || '', rebar_work_id: rebar_work_id || '',
-        work_bindings: result.same_file ? work_bindings || {} : {} });
+        work_bindings: result.same_file ? work_bindings || {} : {},
+        auxiliary_work_rules: result.same_file ? result.options.auxiliary_work_rules || {} : {} });
     }).catch((e) => { if (active) setError(errText(e)); });
     return () => { active = false; };
   }, [endpoint]);
@@ -88,6 +161,27 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
     }
   }
 
+  async function createAuxiliaryWork(material, name, rule) {
+    setBusy(true); setError(''); setCatalogNotice('');
+    try {
+      const work = await post(`${endpoint}/work-types`, {
+        table_id: material.table_id, auxiliary_source_id: material.id, name,
+      });
+      setData((current) => ({
+        ...current, works: [...current.works.filter((w) => w.id !== work.id), work],
+        auxiliary_sources: current.auxiliary_sources.map((row) => row.unit === material.unit
+          ? { ...row, work_ids: [...new Set([...row.work_ids, work.id])] } : row),
+      }));
+      change('auxiliary_work_rules', { ...options.auxiliary_work_rules, [work.id]: rule });
+      return work;
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setBusy(false);
+    }
+    return null;
+  }
+
   function change(key, value) {
     setOptions((current) => ({ ...current, [key]: value }));
     setPreview(null);
@@ -107,7 +201,8 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
       } else {
         const result = await post(`${endpoint}/preview`, values);
         setPreview(result);
-        setTab(prioritizeUnassigned || Object.values(values.work_bindings).some((ids) => ids.length) ? 'works' : 'materials');
+        setTab(prioritizeUnassigned || Object.keys(values.auxiliary_work_rules).length ||
+          Object.values(values.work_bindings).some((ids) => ids.length) ? 'works' : 'materials');
       }
     } catch (e) {
       setError(errText(e));
@@ -152,6 +247,10 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
           Спецификаций без назначенного вида работ: {unassigned.length} из {data.sources.length}.
           {unassigned.length > 0 && ' При открытии списка такие спецификации показаны первыми.'}
         </p>}
+        {!!data.auxiliary_sources?.length && <AuxiliaryWorkForm key={revision.id}
+          sources={data.auxiliary_sources} works={data.works} rules={options.auxiliary_work_rules}
+          onChange={(rules) => change('auxiliary_work_rules', rules)} onCreate={createAuxiliaryWork}
+          rowText={rowText} busy={busy} />}
         <div className="rd-work-sources">
           {orderedSources.map((source) => {
             const selected = options.work_bindings[source.id] || [];
@@ -234,7 +333,8 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
               </select>
             </label>)}
         </div>}
-        {!data.same_file && Object.keys(data.options.work_bindings || {}).length > 0 &&
+        {!data.same_file && (Object.keys(data.options.work_bindings || {}).length > 0 ||
+          Object.keys(data.options.auxiliary_work_rules || {}).length > 0) &&
           <p>Это другая ревизия. Выберите виды работ для её спецификаций и сверьте изменения в предпросмотре.</p>}
       </>}
       {catalogNotice && <p role="status">{catalogNotice}</p>}
@@ -267,7 +367,7 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
           <tbody>{rows.map((r, i) => <tr key={i} className={r.excel_overlaps?.length ? 'album-plan-overlap' : undefined}>
             <td>{r.name}</td><td>{r.scope || 'Без привязки'}</td>
             <td>{tab === 'constructions' ? r.before || '—' : rowText(r.before?.quantity, r.unit)}</td>
-            <td>{rowText(r.quantity, r.unit)}{r.note && r.note.includes('Ручной ввод:') && <small>{r.note}</small>}</td>
+            <td>{rowText(r.quantity, r.unit)}{r.note && tab === 'works' && <small>{r.note}</small>}</td>
             <td>{ACTION[r.action]}{r.reason && <small>{r.reason}</small>}
               {r.excel_overlaps?.map((row) => <small key={row.id}>
                 Сверить с Excel: «{row.sheet}», строка {row.row_no} · {rowText(row.amount, r.family === 'rebar' ? 'кг' : 'м³')}

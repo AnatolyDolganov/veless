@@ -59,11 +59,17 @@ class ManualQuantity(BaseModel):
         return value
 
 
+class AuxiliaryWorkRule(BaseModel):
+    source_id: PositiveInt
+    factor: Decimal = Field(gt=0, le=1_000_000, max_digits=13, decimal_places=6, allow_inf_nan=False)
+
+
 class ImportOptions(BaseModel):
     concrete_work_id: int | None = Field(default=None, gt=0)
     rebar_work_id: int | None = Field(default=None, gt=0)
     replace_existing: bool = False
     restore_removed_works: bool = False
+    auxiliary_work_rules: dict[PositiveInt, AuxiliaryWorkRule] | None = Field(default=None, max_length=2000)
     manual_quantities: dict[PositiveInt, ManualQuantity] | None = Field(default=None, max_length=2000)
     work_bindings: dict[PositiveInt, Annotated[list[PositiveInt], Field(max_length=30)]] | None = Field(
         default=None, max_length=2000,
@@ -257,6 +263,13 @@ def units_match(unit, family):
     return unit_factor(unit, family)
 
 
+def auxiliary_unit(name):
+    key = re.sub(r"[\s.^]", "", normalize(name)).translate(str.maketrans("m²³", "м23"))
+    aliases = {"мп": "м.п.", "штучная": "шт"}
+    known = {"м2", "м3", "м", "шт", "кг", "т", "л"}
+    return aliases.get(key, key if key in known else normalize(name))
+
+
 def integer_or_none(value):
     return int(value) if value and str(value).isdecimal() else None
 
@@ -416,7 +429,7 @@ def source_rows(source):
             excluded["missing_amount"] += 1
             return
         amount = normalized_quantity(value)
-        key = (family, scope, material_identity(name))
+        key = (family, scope, material_identity(name), unit)
         output = rows.setdefault(key, {
             "family": family, "scope": scope, "name": name, "amount": Decimal(0), "unit": unit,
             "steel": steel, "notes": set(), "source_ids": [], "parts": [],
@@ -452,6 +465,12 @@ def source_rows(source):
                 add("rebar", key, f"Арматурная деталь {pos}", row["mass_total_kg"], "кг", row)
             else:
                 excluded["missing_material"] += 1
+        elif kind == "spec_aux":
+            unit = auxiliary_unit(row["unit"])
+            if unit and len(unit) <= 32:
+                add("aux", "", row["name"], row["qty"], unit, row, row["note"])
+            else:
+                excluded["missing_amount"] += 1
         elif kind == "spec_assembly":
             excluded["assembly_detail"] += 1
         elif kind == "spec_coupler" and row["diameter_mm"]:
@@ -480,8 +499,8 @@ def work_sources(record, source, proposals, construction):
 
     for proposal in proposals:
         for table_id, row_id, amount in proposal["parts"]:
-            spec = entries[table_id]
-            if spec["adapter"] == "material":
+            spec = entries.get(table_id)
+            if spec and spec["adapter"] == "material":
                 add(spec, proposal["scope"], row_id, amount)
 
     accepted = list(eligible_rows(source))
@@ -558,12 +577,34 @@ def validate_target(db, album, record):
     return publication
 
 
+def auxiliary_sources(record, source):
+    sheets = {table["id"]: table.get("sheet_label") or table["sheet_no"] for table in record["tables"]}
+    return {
+        row["id"]: {"id": row["id"], "table_id": row["table_id"], "sheet": sheets[row["table_id"]],
+                    "pos": row["pos"], "name": row["name"], "qty": str(row["qty"]),
+                    "unit": auxiliary_unit(row["unit"]), "note": row["note"]}
+        for _, kind, row in eligible_rows(source)
+        if kind == "spec_aux" and row["qty"] is not None and Decimal(row["qty"]) > 0
+        and 0 < len(auxiliary_unit(row["unit"])) <= 32
+    }
+
+
+def auxiliary_work_matches(ref, unit):
+    return (ref and ref.is_active and not (ref.is_shop or ref.is_concrete or ref.is_rebar)
+            and ref.unit and ref.unit.is_active and auxiliary_unit(ref.unit.name) == unit)
+
+
 def work_options(db, album, record, source):
     publication = validate_target(db, album, record)
     construction, proposals, _ = source_rows(source)
     entries = work_sources(record, source, proposals, construction)
     refs = list(db.scalars(select(WorkType).where(WorkType.is_active.is_(True)).order_by(WorkType.name, WorkType.id)))
+    auxiliary = list(auxiliary_sources(record, source).values())
+    units = {row["unit"] for row in auxiliary}
+    aux_by_unit = {unit: [ref.id for ref in refs if auxiliary_work_matches(ref, unit)] for unit in units}
+    aux_ids = {i for ids in aux_by_unit.values() for i in ids}
     return {
+        "auxiliary_sources": [row | {"work_ids": aux_by_unit[row["unit"]]} for row in auxiliary],
         "sources": [{k: v for k, v in entry.items() if k not in ("family", "adapter", "parts")} | {
             "quantity": str(sum(part[2] for part in entry["parts"])),
             "manual_allowed": not entry["parts"],
@@ -571,38 +612,49 @@ def work_options(db, album, record, source):
         } for entry in entries.values()],
         "works": [{"id": ref.id, "name": ref.name, "unit": ref.unit.name,
                    "is_concrete": ref.is_concrete, "is_rebar": ref.is_rebar}
-                  for ref in refs if ref.unit and any(work_factor(ref, family)
-                      for family in {entry["family"] for entry in entries.values()})],
+                  for ref in refs if ref.unit and (ref.id in aux_ids or any(work_factor(ref, family)
+                      for family in {entry["family"] for entry in entries.values()}))],
         "options": publication.options if publication else {},
         "same_file": bool(same_revision(publication, record)),
     }
 
 
-def create_work(db, album, record, source, table_id, name, counts_in_summary=False, manual_quantity=None):
+def create_work(db, album, record, source, table_id, name, counts_in_summary=False, manual_quantity=None,
+                auxiliary_source_id=None):
     validate_target(db, album, record)
-    construction, proposals, _ = source_rows(source)
-    specs = work_sources(record, source, proposals, construction)
-    if manual_quantity:
-        add_manual_quantities(specs, {table_id: manual_quantity})
-    entry = specs.get(table_id)
-    if not entry or not entry["parts"]:
-        raise HTTPException(422, "В спецификации нет подтверждённого количества для работы")
-    if counts_in_summary and entry["family"] not in ("concrete", "rebar"):
-        raise HTTPException(422, "Этот вид работ нельзя учитывать в своде бетона или арматуры")
+    if auxiliary_source_id is not None:
+        row = auxiliary_sources(record, source).get(auxiliary_source_id)
+        if not row or row["table_id"] != table_id or counts_in_summary or manual_quantity is not None:
+            raise HTTPException(422, "Выберите подтверждённую строку вспомогательных материалов.")
+        entry = {"family": "aux", "unit": row["unit"]}
+        match_work = lambda ref: auxiliary_work_matches(ref, entry["unit"])
+        match_unit = lambda unit: auxiliary_unit(unit.name) == entry["unit"]
+    else:
+        construction, proposals, _ = source_rows(source)
+        specs = work_sources(record, source, proposals, construction)
+        if manual_quantity:
+            add_manual_quantities(specs, {table_id: manual_quantity})
+        entry = specs.get(table_id)
+        if not entry or not entry["parts"]:
+            raise HTTPException(422, "В спецификации нет подтверждённого количества для работы")
+        if counts_in_summary and entry["family"] not in ("concrete", "rebar"):
+            raise HTTPException(422, "Этот вид работ нельзя учитывать в своде бетона или арматуры")
+        match_work = lambda ref: work_factor(ref, entry["family"])
+        match_unit = lambda unit: units_match(unit, entry["family"]) == 1
     name = " ".join(name.split())
     if not name:
         raise HTTPException(422, "Введите название вида работ")
     matches = [ref for ref in db.scalars(select(WorkType)) if normalize(ref.name) == normalize(name)]
     if matches:
-        if len(matches) != 1 or not work_factor(matches[0], entry["family"]):
+        if len(matches) != 1 or not match_work(matches[0]):
             raise HTTPException(409, "Такое название уже есть в справочнике. Проверьте единицу и статус работы.")
         if counts_in_summary and not getattr(matches[0], f"is_{entry['family']}"):
             raise HTTPException(409, "Работа с таким названием уже есть, но не учитывается в своде. Выберите её или измените название.")
         return matches[0], False
     units = list(db.scalars(select(Unit).order_by(Unit.id)))
-    unit = next((u for u in units if u.is_active and units_match(u, entry["family"]) == 1), None)
+    unit = next((u for u in units if u.is_active and match_unit(u)), None)
     if not unit:
-        if any(u.name == entry["unit"] for u in units):
+        if any(u.name == entry["unit"] or (entry["family"] == "aux" and match_unit(u)) for u in units):
             raise HTTPException(409, f"Единица «{entry['unit']}» неактивна")
         unit = Unit(name=entry["unit"])
         db.add(unit)
@@ -635,6 +687,17 @@ def manual_json(manual):
     return {str(k): value.model_dump(mode="json") for k, value in sorted(manual.items())}
 
 
+def normalized_auxiliary_rules(options, publication, record):
+    if options.auxiliary_work_rules is not None:
+        return options.auxiliary_work_rules
+    saved = publication.options.get("auxiliary_work_rules", {}) if same_revision(publication, record) else {}
+    return {int(k): AuxiliaryWorkRule.model_validate(value) for k, value in saved.items()}
+
+
+def auxiliary_rules_json(rules):
+    return {str(k): value.model_dump(mode="json") for k, value in sorted(rules.items())}
+
+
 def removed_work_scopes(publication):
     options = (publication.options or {}) if publication else {}
     return {tuple(key) for key in options.get("removed_work_scopes", [])}
@@ -653,6 +716,7 @@ def prepare(db, album, record, source, options):
                                        for k in ("concrete_work_id", "rebar_work_id"))
     bindings = normalized_bindings(options, publication, record)
     manual = normalized_manual(options, publication, record)
+    aux_rules = normalized_auxiliary_rules(options, publication, record)
     construction, proposals, excluded = source_rows(source)
     fabrication = shop_positions(source)
     shop_refresh = bool(fabrication and publication and not publication.options.get("shop_positions_synced"))
@@ -664,9 +728,12 @@ def prepare(db, album, record, source, options):
     removed_works = set() if restore else removed_work_scopes(publication)
     same_publication = (not restore and same_mapping and publication.options.get("work_bindings", {}) == {str(k): v for k, v in bindings.items()}
             and publication.options.get("manual_quantities", {}) == manual_json(manual)
+            and publication.options.get("auxiliary_work_rules", {}) == auxiliary_rules_json(aux_rules)
             and same_revision(publication, record)
             and (not options.replace_existing or publication.options.get("replace_existing")))
-    if same_publication and not shop_refresh and not bindings and "pdf_plan_rows" in publication.options:
+    has_auxiliary = any(p["family"] == "aux" for p in proposals)
+    if (same_publication and not shop_refresh and not bindings and not (has_auxiliary or aux_rules)
+            and "pdf_plan_rows" in publication.options):
         return {"already_applied": True, "rows": [], "excluded": {}, "issues": [],
                 "can_apply": False, "counts": {}, "token": None}
 
@@ -730,7 +797,7 @@ def prepare(db, album, record, source, options):
         elif current is None:
             action = "create"
         elif abs(Decimal(old_state["quantity"]) - amount) < Decimal("0.0000001") and old_state["active"]:
-            if (note and "Ручной ввод:" in note and note != old_state["note"]
+            if (note and ("Ручной ввод:" in note or proposal.get("auxiliary_work")) and note != old_state["note"]
                     and managed.get((kind, current.id)) == digest(old_state)):
                 action = "update"
             else:
@@ -761,9 +828,21 @@ def prepare(db, album, record, source, options):
 
     allowed_material_rows = set()
     material_skip_reasons = {}
+    proposal_units = defaultdict(set)
+    for proposal in proposals:
+        proposal_units[material_identity(proposal["name"])].add(auxiliary_unit(proposal["unit"]))
     for proposal in proposals:
         family, steel = proposal["family"], proposal["steel"]
-        matches = material_names[material_identity(proposal["name"])]
+        identity = material_identity(proposal["name"])
+        if family == "aux" and len(proposal_units[identity]) > 1:
+            issues.append(f"Для материала «{proposal['name']}» в РД указаны разные единицы.")
+            continue
+        def match_unit(unit):
+            if family == "aux":
+                return 1 if unit and auxiliary_unit(unit.name) == proposal["unit"] else None
+            return units_match(unit, family)
+
+        matches = material_names[identity]
         mt = steel_types[steel][0] if steel and len(steel_types[steel]) == 1 else None
         if mt:
             matches = list({m.id: m for m in [*matches, *(m for refs in material_names.values()
@@ -775,11 +854,12 @@ def prepare(db, album, record, source, options):
             issues.append(f"Несколько записей справочника для «{proposal['name']}».")
             continue
         ref = matches[0] if matches else None
-        unit = ref.unit if ref else next((u for u in units if u.is_active and units_match(u, family) == 1), None)
-        if not unit and proposal["unit"] in inactive_units:
+        unit = ref.unit if ref else next((u for u in units if u.is_active and match_unit(u) == 1), None)
+        if not unit and (proposal["unit"] in inactive_units or (family == "aux"
+                and any(auxiliary_unit(name) == proposal["unit"] for name in inactive_units))):
             issues.append(f"Единица «{proposal['unit']}» уже есть в справочнике и неактивна.")
             continue
-        factor = units_match(unit, family) if unit else 1
+        factor = match_unit(unit) if unit else 1
         if ref and (not ref.is_active or not unit or not unit.is_active or not factor):
             issues.append(f"Материал «{ref.name}» неактивен или имеет другую единицу.")
             continue
@@ -858,6 +938,30 @@ def prepare(db, album, record, source, options):
                     target["amount"] += amount
                     target["source_ids"].append(row_id)
 
+    aux_sources = auxiliary_sources(record, source) if aux_rules else {}
+    for work_id, rule in sorted(aux_rules.items()):
+        row = aux_sources.get(rule.source_id)
+        ref = db.get(WorkType, work_id)
+        if not row or not auxiliary_work_matches(ref, row["unit"]):
+            issues.append("Для расчёта выберите подтверждённый материал и действующий вид работ с той же единицей.")
+            continue
+        if (work_id, "") in work_totals or (work_id, "") in protected_work:
+            issues.append(f"Для работы «{ref.name}» уже назначен объём по альбому. Выберите один источник.")
+            continue
+        if row["id"] not in allowed_material_rows:
+            issues.append(f"Нельзя рассчитать «{ref.name}»: объём материала «{row['name']}» не принят к переносу.")
+            continue
+        qty = Decimal(row["qty"])
+        amount = normalized_quantity(qty * rule.factor)
+        if row["unit"] == "шт" and amount != amount.to_integral_value():
+            issues.append(f"Для работы «{ref.name}» расчёт должен давать целое количество штук.")
+            continue
+        note = (f"По материалу РД: лист {row['sheet']}, поз. {row['pos']}. "
+                f"{qty} {row['unit']} × {rule.factor} = {amount.normalize():f} {ref.unit.name}.")
+        work_totals[work_id, ""] = {"scope": "", "name": ref.name, "unit": ref.unit.name, "steel": None,
+                                   "notes": {note}, "source_ids": [row["id"]], "amount": amount,
+                                   "factor": Decimal(1), "ref": ref, "auxiliary_work": True}
+
     for proposal in work_totals.values():
         ref = proposal["ref"]
         reason = ("Ранее внесённый объём работ сохранён: часть объёма пересекается с другой позицией"
@@ -904,8 +1008,9 @@ def prepare(db, album, record, source, options):
         "counts": counts, "work_warnings": work_warnings, "can_apply": bool(rows or fabrication) and not issues,
         "shop_positions": fabrication,
         "token": digest([album.id, album.site_id, album.section_id, album.code, album.former_codes,
-                         record["id"], record["file_sha256"], options.model_dump() | {
-                             "work_bindings": bindings, "manual_quantities": manual_json(manual)},
+                         record["id"], record["file_sha256"], options.model_dump(mode="json") | {
+                             "work_bindings": bindings, "manual_quantities": manual_json(manual),
+                             "auxiliary_work_rules": auxiliary_rules_json(aux_rules)},
                          rows, issues, work_warnings, fabrication, publication.file_sha256 if publication else None]),
     }
 
@@ -914,6 +1019,7 @@ def apply(db, album, record, options, preview):
     publication = db.get(AlbumRdPublication, album.id)
     bindings = normalized_bindings(options, publication, record)
     manual = normalized_manual(options, publication, record)
+    aux_rules = normalized_auxiliary_rules(options, publication, record)
     managed = {(p["kind"], p["id"]): p["hash"] for p in publication.managed} if publication else {}
     scopes, refs, units = {}, {}, {}
     pdf_plan = []
@@ -1000,6 +1106,7 @@ def apply(db, album, record, options, preview):
     publication.options = options.model_dump(mode="json", exclude={"restore_removed_works"}) | {
         "removed_work_scopes": removed, "pdf_plan_rows": pdf_plan, "shop_positions_synced": True,
         "rd_revision_id": record["id"],
-        "work_bindings": {str(k): v for k, v in bindings.items()}, "manual_quantities": manual_json(manual)}
+        "work_bindings": {str(k): v for k, v in bindings.items()}, "manual_quantities": manual_json(manual),
+        "auxiliary_work_rules": auxiliary_rules_json(aux_rules)}
     publication.managed = [{"kind": k, "id": i, "hash": h} for (k, i), h in managed.items()]
     db.flush()
