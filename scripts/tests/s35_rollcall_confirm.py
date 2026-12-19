@@ -73,12 +73,20 @@ def body(s):
                 if sent.is_success:
                     s.check(f'{shift}: явка подана', bool(sent.json()['rollcall_at'])
                             and sent.json()['totals']['brigade_present'] == 1)
+                    text = sent.json().get('rollcall_message', '')
+                    s.check(f'{shift}: текст переклички цеха содержит данные для копирования',
+                            'Прораб: Прораб цеха' in text
+                            and 'По табелю: 1 · На выходе: 1' in text
+                            and 'Фронт работ: не указан' in text)
 
             # Старый текст не должен исчезать при подтверждении формы без поля фронта.
             own_path = f"/api/reports/{own['id']}"
             reinforcement.patch(own_path, json={'rollcall_front': 'Исторический фронт'}).raise_for_status()
             sent = reinforcement.post(own_path + '/rollcall/confirm', json={}).raise_for_status().json()
             s.eq('без поля прежний фронт сохранён', sent['rollcall_front'], 'Исторический фронт')
+            s.check('уточнение содержит прежний фронт',
+                    sent['rollcall_message'].startswith('Уточнение переклички')
+                    and 'Фронт работ: Исторический фронт' in sent['rollcall_message'])
             s.check('повторная подача фиксирует уточнение', bool(sent['rollcall_updated_at']))
             s.eq('фронт доступен в отчёте офиса', office.get(own_path).raise_for_status().json()['rollcall_front'],
                  'Исторический фронт')
@@ -89,8 +97,9 @@ def body(s):
             admin.put('/api/admin/access/roles/reinforcement', json={
                 **settings, 'base_role': 'foreman', 'revision': role['revision'],
             }).raise_for_status()
-            s.status('правило сохраняется при базовой роли foreman',
-                     reinforcement.post(own_path + '/rollcall/confirm', json={}), 200)
+            sent = reinforcement.post(own_path + '/rollcall/confirm', json={})
+            s.status('правило сохраняется при базовой роли foreman', sent, 200)
+            s.check('текст доступен при базовой роли foreman', bool(sent.json().get('rollcall_message')))
             absent = reinforcement.post(own_path + '/rollcall', json={
                 'worker_id': ids[1], 'present': False, 'draft_only': True,
             }).raise_for_status().json()

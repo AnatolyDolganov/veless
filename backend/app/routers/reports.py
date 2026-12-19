@@ -727,7 +727,7 @@ def confirm_rollcall(rid: int, request: Request, db: DbDep, user=Depends(current
                 entity="shift_report", entity_id=rid,
                 detail={"brigade": len(r.rollcall), "present": sum(1 for x in r.rollcall if x.present)},
                 commit=False)
-    own_foreman_report = user.role == FOREMAN and user.id == r.foreman_id
+    own_foreman_report = user.role in (FOREMAN, "reinforcement") and user.id == r.foreman_id
     message = format_rollcall(r, correction=correction) if own_foreman_report else None
     db.commit()
     db.refresh(r)
