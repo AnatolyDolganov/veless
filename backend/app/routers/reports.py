@@ -88,6 +88,7 @@ from ..schemas import (
 from ..security import (
     ADMIN,
     ENGINEER,
+    FOREMAN,
     is_foreman,
     MANAGER,
     OFFICE_ROLES,
@@ -97,6 +98,7 @@ from ..security import (
     require_roles,
 )
 from ..services import album_constructions, exports, site_catalog
+from ..services.rollcall_message import format_rollcall
 from ..services.rollcall_guard import ensure_present_workers
 from ..services.concrete import recalc_poured
 from ..services.work_location import PLACE_FIELDS, place_ids, place_input, place_path, resolve_place, set_place
@@ -716,7 +718,8 @@ def confirm_rollcall(rid: int, request: Request, db: DbDep, user=Depends(current
         raise HTTPException(422, "Укажите причины отсутствия")
     if front is not None or r.foreman.role != "reinforcement":
         r.rollcall_front = front or None
-    if r.rollcall_at:
+    correction = bool(r.rollcall_at)
+    if correction:
         r.rollcall_updated_at = utcnow()
     else:
         r.rollcall_at = utcnow()
@@ -724,9 +727,14 @@ def confirm_rollcall(rid: int, request: Request, db: DbDep, user=Depends(current
                 entity="shift_report", entity_id=rid,
                 detail={"brigade": len(r.rollcall), "present": sum(1 for x in r.rollcall if x.present)},
                 commit=False)
+    own_foreman_report = user.role == FOREMAN and user.id == r.foreman_id
+    message = format_rollcall(r, correction=correction) if own_foreman_report else None
     db.commit()
     db.refresh(r)
-    return report_dict(db, r)
+    result = report_dict(db, r)
+    if message is not None:
+        result["rollcall_message"] = message
+    return result
 
 
 @router.delete("/reports/{rid}/rollcall/{rcid}")

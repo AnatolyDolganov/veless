@@ -491,6 +491,34 @@ function MaterialModal({ open, onClose, onSave, saving, refs, items, entries, re
   );
 }
 
+function RollcallCopyDialog({ message, onClose }) {
+  const { t } = useI18n();
+  const textArea = useRef(null);
+  const [status, setStatus] = useState('');
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(message);
+      setStatus(t('rollcall.copied'));
+    } catch {
+      textArea.current?.focus();
+      textArea.current?.select();
+      setStatus(t('rollcall.copyManually'));
+    }
+  };
+
+  return (
+    <Modal mobileScroll open onClose={onClose} title={t('rollcall.saved')} closeLabel={t('common.close')}
+      footer={<Btn kind="primary" onClick={copy}>{t('rollcall.copyMessage')}</Btn>}>
+      <p>{t('rollcall.pasteInMax')}</p>
+      <label className="field">
+        <span>{t('rollcall.message')}</span>
+        <textarea ref={textArea} value={message} readOnly rows={9} />
+      </label>
+      <p className="small" role="status">{status}</p>
+    </Modal>
+  );
+}
+
 /* ---------------------------------------------------------------- страница */
 export default function DailyReport({ shopWorkflow = false }) {
   const app = useApp();
@@ -562,6 +590,7 @@ export default function DailyReport({ shopWorkflow = false }) {
   const [hoursDraft, setHoursDraft] = useState({});
   const [pickerOpen, setPickerOpen] = useState(false);
   const [frontDraft, setFrontDraft] = useState('');
+  const [rollcallMessage, setRollcallMessage] = useState(null);
   const search = useWorkerSearch(2);
 
   const load = useCallback(async () => {
@@ -686,17 +715,24 @@ export default function DailyReport({ shopWorkflow = false }) {
     if ((await listQueue()).length) { toast(t('rollcall.pendingQueue'), 'warn', 8000); return; }
     setBusy(true);
     try {
-      await post(`/api/reports/${rid}/rollcall/confirm`, isReinforcement ? {} : { front: frontDraft });
+      const result = await post(`/api/reports/${rid}/rollcall/confirm`, isReinforcement ? {} : { front: frontDraft });
+      if (result.rollcall_message) {
+        setRollcallMessage({ id: result.id, text: result.rollcall_message });
+      } else {
+        toast(t('rollcall.confirmed'), 'ok');
+      }
       await load();
       if (shopWorkflow && !mobile) setTab('works');
-      toast(t('rollcall.confirmed'), 'ok');
     } catch (e) {
       toast(e.status === 0 ? t('rollcall.copyOnline') : errText(e), 'err', 8000);
     } finally { setBusy(false); }
   };
 
+  const rollcallCopyDialog = rollcallMessage && rollcallMessage.id === rid && (
+    <RollcallCopyDialog message={rollcallMessage.text} onClose={() => setRollcallMessage(null)} />
+  );
   if (loading) return <Loading text={t('common.loading')} />;
-  if (error) return <Notice kind="err">{errText(error)}</Notice>;
+  if (error) return <><Notice kind="err">{errText(error)}</Notice>{rollcallCopyDialog}</>;
   if (!data) return null;
 
   if (data.office_view) {
@@ -1277,6 +1313,8 @@ export default function DailyReport({ shopWorkflow = false }) {
       {mobileStep === 'exports' && <Card title={t('workflow.exports')}>{exports}</Card>}
 
       {/* модалки */}
+      {rollcallCopyDialog}
+
       {refs && workModal && (
         <WorkItemModal open mobileScroll saving={busy} onClose={() => setWorkModal(null)} refs={refs} locationTree={locationTree}
           brigade={brigade} item={workModal.item} selectedRebar={workModal.selectedRebar} reportId={data && data.id}
