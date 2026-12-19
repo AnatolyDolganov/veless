@@ -722,14 +722,17 @@ export default function DailyReport({ shopWorkflow = false }) {
         toast(t('rollcall.confirmed'), 'ok');
       }
       await load();
-      if (shopWorkflow && !mobile) setTab('works');
+      if (shopWorkflow && !mobile && !result.rollcall_message) setTab('works');
     } catch (e) {
       toast(e.status === 0 ? t('rollcall.copyOnline') : errText(e), 'err', 8000);
     } finally { setBusy(false); }
   };
 
   const rollcallCopyDialog = rollcallMessage && rollcallMessage.id === rid && (
-    <RollcallCopyDialog message={rollcallMessage.text} onClose={() => setRollcallMessage(null)} />
+    <RollcallCopyDialog message={rollcallMessage.text} onClose={() => {
+      setRollcallMessage(null);
+      if (shopWorkflow && !mobile) setTab('works');
+    }} />
   );
   if (loading) return <Loading text={t('common.loading')} />;
   if (error) return <><Notice kind="err">{errText(error)}</Notice>{rollcallCopyDialog}</>;

@@ -17,13 +17,14 @@ CONFIRM = "/api/reports/1/rollcall/confirm"
 
 
 @pytest.fixture
-def rollcall():
+def rollcall(request):
+    role, effective_role = getattr(request, "param", ("foreman", "foreman"))
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     with Session(engine) as db:
         db.add_all([
             Site(id=1, name="Учебная площадка"),
-            User(id=1, username="foreman", full_name="Иванов Иван Иванович", password_hash="none", role="foreman"),
+            User(id=1, username="foreman", full_name="Иванов Иван Иванович", password_hash="none", role=role),
             Worker(id=1, full_name="Петров Пётр Петрович"),
             Worker(id=2, full_name="Сидоров Степан Семёнович"),
             ShiftReport(id=1, site_id=1, foreman_id=1, report_date=date(2026, 6, 1), shift="day"),
@@ -32,7 +33,7 @@ def rollcall():
         ])
         db.commit()
 
-    actor = SimpleNamespace(id=1, username="foreman", role="foreman", effective_role="foreman")
+    actor = SimpleNamespace(id=1, username="foreman", role=role, effective_role=effective_role, work_mode="foreman")
     def local_db():
         with Session(engine, autoflush=False) as db:
             yield db
@@ -93,3 +94,37 @@ def test_rejected_and_admin_submissions_do_not_provide_copy_text(rollcall):
     result = client.post(CONFIRM, json={"front": "Монтаж"}).raise_for_status().json()
     assert result["rollcall_at"]
     assert "rollcall_message" not in result
+
+
+@pytest.mark.parametrize("rollcall", [
+    ("reinforcement", "reinforcement"),
+    ("reinforcement", "foreman"),
+], indirect=True)
+def test_reinforcement_foreman_can_copy_own_rollcall_without_front(rollcall):
+    client, actor = rollcall
+    confirmed = client.post(CONFIRM, json={}).raise_for_status().json()
+    text = confirmed["rollcall_message"]
+    assert confirmed["rollcall_at"]
+    assert confirmed["rollcall_front"] is None
+    for expected in (
+        "Перекличка · 01.06.2026 · Дневная смена",
+        "Прораб: Иванов Иван Иванович",
+        "По табелю: 2 · На выходе: 1",
+        "Место работ: Учебная площадка",
+        "Фронт работ: не указан",
+        "Сидоров Степан Семёнович — Медосмотр",
+    ):
+        assert expected in text
+
+    client.patch("/api/reports/1", json={"rollcall_front": "Изготовление каркасов"}).raise_for_status()
+    revised = client.post(CONFIRM, json={}).raise_for_status().json()
+    assert revised["rollcall_at"] == confirmed["rollcall_at"]
+    assert revised["rollcall_updated_at"]
+    assert revised["rollcall_front"] == "Изготовление каркасов"
+    assert revised["rollcall_message"].startswith("Уточнение переклички")
+    assert "Фронт работ: Изготовление каркасов" in revised["rollcall_message"]
+
+    actor.id = 2
+    assert client.post(CONFIRM, json={}).status_code == 403
+    actor.role = actor.effective_role = "admin"
+    assert "rollcall_message" not in client.post(CONFIRM, json={}).raise_for_status().json()
