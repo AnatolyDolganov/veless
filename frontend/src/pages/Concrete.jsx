@@ -1,5 +1,6 @@
 /* Свод по бетону (п. 8): конструкции и объёмы по альбомам/секциям, уложено
  * (считается из фактов по «бетонным» видам работ), остаток, процент. */
+import { Translate } from '../i18n';
 import React, { useState } from 'react';
 import { download, get, nf, post, errText } from '../api';
 import { useApp, useLoad, useToast } from '../store';
@@ -48,7 +49,7 @@ export default function Concrete() {
         subtitle={s ? `${s.totals.structures} конструкций · ${s.totals.works} работ · ${nf(s.totals.volume, 2)} м³ по РД` : ''}
         right={(
           <>
-            <Btn kind="ghost" icon="⟳" onClick={() => { summary.reload(); list.reload(); }}>Обновить</Btn>
+            <Btn kind="ghost" icon="⟳" onClick={() => { summary.reload(); list.reload(); }}><Translate id="common.refresh" /></Btn>
             <Btn icon="⬇" onClick={exportXlsx}>Выгрузить Excel</Btn>
             {app.can.editRefs && <Btn kind="ghost" busy={busy} onClick={() => run('/api/concrete/recalc', 'Пересчёт выполнен')}>Пересчитать</Btn>}
             {app.can.admin && <Btn kind="ghost" busy={busy} onClick={() => run('/api/concrete/reload', 'Свод перезагружен из файла')}>Перезагрузить из XLSX</Btn>}
@@ -77,7 +78,7 @@ export default function Concrete() {
             options={[{ id: 'album', title: 'По альбомам РД' }, { id: 'section', title: 'По секциям' }]} />
         )}>
         {summary.loading ? <Loading /> : (
-          <Table compact rows={(s && s.items) || []} empty="Нет данных" columns={[
+          <Table compact rows={(s && s.items) || []} empty={<Translate id="common.empty" />} columns={[
             { key: 'title', title: by === 'album' ? 'Альбом РД' : 'Секция' },
             { key: 'structures', title: 'Конструкций', num: true },
             { key: 'works', title: 'Работ', num: true },
@@ -103,7 +104,7 @@ export default function Concrete() {
           <Field label="Ветка древа объекта">
             <WorkLocation filter value={placeValue(place)} onChange={setPlace} />
           </Field>
-          <Field label="Поиск" className="grow">
+          <Field label={<Translate id="common.search" />} className="grow">
             <Input value={search} placeholder="Название, элемент, марка, шифр (в т.ч. прежний)"
               onChange={(e) => { setSearch(e.target.value); }} />
           </Field>

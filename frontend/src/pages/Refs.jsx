@@ -1,5 +1,6 @@
 /* Справочники (этап 2): каталог, поиск, CRUD. Используемые записи не удаляются,
  * а деактивируются (сервер отвечает 409 с пояснением). Доступ — инженер ПТО и администратор. */
+import { Translate } from '../i18n';
 import React, { useEffect, useMemo, useState } from 'react';
 import { del, get, nf, patch, post, errText } from '../api';
 import { useLoad, useToast } from '../store';
@@ -136,7 +137,7 @@ export default function Refs() {
       <PageHeader title="Справочники" subtitle="Каталог нормативно-справочной информации объекта"
         right={(
           <>
-            <Btn kind="ghost" icon="⟳" onClick={() => { list.reload(); catalog.reload(); if (lookup) related.reload(); }}>Обновить</Btn>
+            <Btn kind="ghost" icon="⟳" onClick={() => { list.reload(); catalog.reload(); if (lookup) related.reload(); }}><Translate id="common.refresh" /></Btn>
             {canEdit && <Btn kind="primary" icon="+" onClick={() => setForm({})}>Добавить запись</Btn>}
           </>
         )} />
@@ -182,7 +183,7 @@ export default function Refs() {
                   : 'Записи, используемые в фактах, отчётах и модулях'}
             flat>
             <div className="filters">
-              <Field label="Поиск" className="grow">
+              <Field label={<Translate id="common.search" />} className="grow">
                 <Input value={search} onChange={(e) => { setSearch(e.target.value); setOffset(0); }}
                   placeholder="Начните вводить название…" />
               </Field>
@@ -199,7 +200,7 @@ export default function Refs() {
                   </Select>
                 </Field>
               )}
-              <Btn onClick={() => list.reload()}>Применить</Btn>
+              <Btn onClick={() => list.reload()}><Translate id="common.apply" /></Btn>
             </div>
 
             {list.loading ? <Loading /> : list.error ? <Notice kind="err">{errText(list.error)}</Notice> : (
@@ -269,8 +270,8 @@ function RefForm({ open, onClose, onSaved, resource, meta, item, fkOptions }) {
     <Modal open={open} onClose={onClose} title={item ? `Правка: ${item.name || item.full_name || item.plate_number || item.id}` : 'Новая запись'}
       footer={(
         <>
-          <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
-          <Btn kind="primary" disabled={resource === 'itr' && !f.position_id} onClick={save}>Сохранить</Btn>
+          <Btn kind="ghost" onClick={onClose}><Translate id="common.cancel" /></Btn>
+          <Btn kind="primary" disabled={resource === 'itr' && !f.position_id} onClick={save}><Translate id="common.save" /></Btn>
         </>
       )}>
       <div className="grid cols-2">

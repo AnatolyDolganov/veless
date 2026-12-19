@@ -20,6 +20,9 @@ export default function Profile() {
     full_name: u.full_name || '', phone: u.phone || '', email: u.email || '',
     language: lang, ui_mode: app.uiMode, theme: app.theme,
   });
+  useEffect(() => {
+    setF((current) => current.language === lang ? current : { ...current, language: lang });
+  }, [lang]);
   const [pwd, setPwd] = useState({ current_password: '', new_password: '', repeat: '' });
   const [queue, setQueue] = useState([]);
   const [installEvt, setInstallEvt] = useState(null);
@@ -52,20 +55,20 @@ export default function Profile() {
         language: f.language, ui_mode: f.ui_mode, theme: f.theme,
       });
       app.setUser(updated);
-      toast('Профиль сохранён', 'ok');
+      toast(t('profile.saved'), 'ok');
     } catch (e) { toast(errText(e), 'err', 8000); }
   };
 
   const changePassword = async () => {
-    if (pwd.new_password.length < 6) { toast('Новый пароль — минимум 6 символов', 'warn'); return; }
-    if (pwd.new_password !== pwd.repeat) { toast('Пароли не совпадают', 'err'); return; }
+    if (pwd.new_password.length < 6) { toast(t('password.tooShort'), 'warn'); return; }
+    if (pwd.new_password !== pwd.repeat) { toast(t('password.mismatch'), 'err'); return; }
     try {
       await post('/api/auth/change-password', {
         current_password: pwd.current_password, new_password: pwd.new_password,
       });
       setPwd({ current_password: '', new_password: '', repeat: '' });
       app.endSession();
-      toast('Пароль изменён. Войдите с новым паролем.', 'ok');
+      toast(t('password.changed'), 'ok');
     } catch (e) { toast(errText(e), 'err', 8000); }
   };
 
@@ -73,7 +76,7 @@ export default function Profile() {
     const r = await flushQueue();
     setQueue(await listQueue());
     app.refreshQueue();
-    toast(`Отправлено: ${r.sent}${r.failed ? `, с ошибками: ${r.failed}` : ''}${r.offline ? ' (нет связи)' : ''}`,
+    toast(`${t('queue.sent', { count: r.sent })}${r.failed ? `, ${t('queue.failed', { count: r.failed })}` : ''}${r.offline ? ` (${t('common.offline')})` : ''}`,
       r.offline ? 'warn' : 'ok', 6000);
   };
 
@@ -89,20 +92,20 @@ export default function Profile() {
       <div className="grid cols-4 workflow-metrics" data-workflow-group style={{ marginBottom: 12 }}>
         <Kpi label="Роль" value={u.role_title || u.role} sub={u.code ? `шифр: ${u.code}` : 'шифр не задан'} />
         <Kpi label="Организация" value={u.organization || '—'} sub={u.section ? `участок: ${u.section}` : ''} />
-        <Kpi label="Язык интерфейса" value={(LANGS.find((l) => l.code === lang) || {}).title || lang} sub="6 языков: ru, sr, kk, uz, tg, ky" />
-        <Kpi label="Офлайн-очередь" value={queue.length} kind={queue.length ? 'warn' : 'ok'}
+        <Kpi label={t('common.language')} value={(LANGS.find((l) => l.code === lang) || {}).title || lang} sub="6 языков: ru, sr, kk, uz, tg, ky" />
+        <Kpi label={t('common.queue')} value={queue.length} kind={queue.length ? 'warn' : 'ok'}
           sub="записей ждёт отправки" />
       </div>
 
-      {app.can.admin && <Card title="Администрирование"><div className="btn-row">
-        <Link className="btn" to="/admin/access">Роли и доступ</Link>
-        <Link className="btn" to="/admin/pages">Конструктор страниц</Link>
+      {app.can.admin && <Card title={t('nav.admin')}><div className="btn-row">
+        <Link className="btn" to="/admin/access">{t('nav.access')}</Link>
+        <Link className="btn" to="/admin/pages">{t('nav.pageBuilder')}</Link>
       </div></Card>}
       <div className="grid cols-2">
-        <Card title="Личные данные">
-          <Field label="ФИО"><Input value={f.full_name} onChange={(e) => set('full_name', e.target.value)} /></Field>
+        <Card title={t('profile.personalData')}>
+          <Field label={t('profile.fullName')}><Input value={f.full_name} onChange={(e) => set('full_name', e.target.value)} /></Field>
           <div className="grid cols-2">
-            <Field label="Телефон"><Input value={f.phone} onChange={(e) => set('phone', e.target.value)} /></Field>
+            <Field label={t('profile.phone')}><Input value={f.phone} onChange={(e) => set('phone', e.target.value)} /></Field>
             <Field label="E-mail"><Input type="email" value={f.email} onChange={(e) => set('email', e.target.value)} /></Field>
           </div>
           <div className="tiny muted" style={{ marginBottom: 10 }}>
@@ -112,37 +115,36 @@ export default function Profile() {
           <Btn kind="primary" onClick={saveProfile}>{t('common.save')}</Btn>
         </Card>
 
-        <Card title="Интерфейс">
+        <Card title={t('profile.interface')}>
           <Field label={t('common.language')}>
             <Select value={f.language} onChange={(e) => set('language', e.target.value)}>
               {LANGS.map((l) => <option key={l.code} value={l.code}>{l.title} ({l.code})</option>)}
             </Select>
           </Field>
-          {!app.can.foreman && <Field label="Режим интерфейса">
+          {!app.can.foreman && <Field label={t('profile.mode')}>
             <Select value={f.ui_mode} onChange={(e) => set('ui_mode', e.target.value)}
-              options={[{ id: 'simple', title: 'Простой (минимум полей)' }, { id: 'detailed', title: 'Подробный (все поля)' }]} />
+              options={[{ id: 'simple', title: t('profile.simpleMode') }, { id: 'detailed', title: t('profile.detailedMode') }]} />
           </Field>}
           <Check label={t('common.theme')} checked={f.theme === 'dark'}
             onChange={(e) => set('theme', e.target.checked ? 'dark' : 'light')} />
           <div className="tiny muted" style={{ marginTop: 8 }}>
-            Настройки сохраняются в профиле на сервере и применяются сразу на устройстве.
-            Простой режим скрывает технические колонки — удобно на телефоне в каске.
+            {t('profile.settingsHint')}
           </div>
         </Card>
       </div>
 
       <div className="grid cols-2">
-        <Card title="Смена пароля">
-          <Field label="Текущий пароль"><Input type="password" value={pwd.current_password}
+        <Card title={t('profile.passwordTitle')}>
+          <Field label={t('password.current')}><Input type="password" value={pwd.current_password}
             onChange={(e) => setPwd((p) => ({ ...p, current_password: e.target.value }))} /></Field>
-          <Field label="Новый пароль (минимум 6 символов)"><Input type="password" value={pwd.new_password}
+          <Field label={t('password.newMin')}><Input type="password" value={pwd.new_password}
             onChange={(e) => setPwd((p) => ({ ...p, new_password: e.target.value }))} /></Field>
-          <Field label="Повторите новый пароль"><Input type="password" value={pwd.repeat}
+          <Field label={t('password.repeat')}><Input type="password" value={pwd.repeat}
             onChange={(e) => setPwd((p) => ({ ...p, repeat: e.target.value }))} /></Field>
-          <Btn kind="primary" onClick={changePassword}>Изменить пароль</Btn>
+          <Btn kind="primary" onClick={changePassword}>{t('profile.passwordButton')}</Btn>
         </Card>
 
-        <Card title="Приложение на устройстве (PWA)">
+        <Card title={t('profile.appDevice')}>
           <div className="pill-list" style={{ marginBottom: 10 }}>
             <span className="chip">Сервис-воркер: {swState}</span>
             <span className="chip">Манифест: /manifest.webmanifest</span>
@@ -154,9 +156,9 @@ export default function Profile() {
                 installEvt.prompt();
                 await installEvt.userChoice;
                 setInstallEvt(null);
-              }}>Установить приложение</Btn>
+              }}>{t('profile.install')}</Btn>
             )}
-            <Btn onClick={sync}>Синхронизировать очередь</Btn>
+            <Btn onClick={sync}>{t('common.syncnow')}</Btn>
           </div>
           <div className="tiny muted" style={{ marginTop: 8 }}>
             Без связи доступны: просмотр последних данных, ввод фактов и переклички — они уходят
@@ -194,13 +196,13 @@ export default function Profile() {
         </div>
       </Card>}
 
-      {app.hasActionRole && <Card title="Уведомления" right={(
+      {app.hasActionRole && <Card title={t('nav.notifications')} right={(
         <Btn sm kind="ghost" onClick={async () => { await post('/api/auth/notifications/read-all', {}); notifs.reload(); }}>
-          Прочитаны все
+          {t('notifications.readAll')}
         </Btn>
       )}>
         {notifs.loading ? <Loading /> : (
-          <Table compact rows={(notifs.data && notifs.data.items) || []} empty="Уведомлений нет" columns={[
+          <Table compact rows={(notifs.data && notifs.data.items) || []} empty={t('notifications.empty')} columns={[
             { key: 'is_read', title: '', render: (r) => (r.is_read ? <Badge>прочитано</Badge> : <Badge kind="err">новое</Badge>) },
             { key: 'title', title: 'Заголовок' },
             { key: 'body', title: 'Текст', render: (r) => r.body || '—' },
@@ -208,7 +210,7 @@ export default function Profile() {
             { key: 'created_at', title: 'Когда', render: (r) => dt(r.created_at) },
             { key: 'act', title: '', render: (r) => (
               <span className="btn-row">
-                {r.link && <Link className="btn sm" to={r.link}>Открыть</Link>}
+                {r.link && <Link className="btn sm" to={r.link}>{t('common.open')}</Link>}
                 {!r.is_read && <Btn sm kind="ghost" onClick={async () => {
                   await post(`/api/auth/notifications/${r.id}/read`, {}); notifs.reload();
                 }}>✓</Btn>}

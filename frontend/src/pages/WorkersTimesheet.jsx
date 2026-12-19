@@ -1,6 +1,7 @@
 /* «Табель сотрудников рабочих специальностей»: ФИО, отработанные часы за смену /
  * неделю / месяц / весь период, места выполнения работ, у какого прораба в бригаде
  * был каждый день, все фильтры и сортировки. Прорабу недоступна (403, роль офиса). */
+import { Translate } from '../i18n';
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { dmy, download, get, nf, todayIso, errText } from '../api';
@@ -78,14 +79,14 @@ export default function WorkersTimesheet() {
         subtitle={`${periodLabel}${shift ? ` · смена ${SHIFT_RU[shift] || shift}` : ' · обе смены'} · на ${dmy(onDate)}`}
         right={(
           <>
-            <Btn kind="ghost" icon="⟳" onClick={reload}>Обновить</Btn>
+            <Btn kind="ghost" icon="⟳" onClick={reload}><Translate id="common.refresh" /></Btn>
             <Btn icon="⬇" onClick={exportXlsx}>Excel</Btn>
           </>
         )} />
 
-      <Card title="Фильтры" flat>
+      <Card title={<Translate id="common.filters" />} flat>
         <div className="filters">
-          <Field label="Период">
+          <Field label={<Translate id="common.period" />}>
             <Select value={period} options={PRESETS} onChange={(e) => setPeriod(e.target.value)} />
           </Field>
           {period !== 'custom' && (
@@ -145,7 +146,7 @@ export default function WorkersTimesheet() {
             <Btn kind="ghost" icon="✕" onClick={() => {
               setPeriod('month'); setShift(''); setForeman(''); setSection(''); setAlbum('');
               setOrg(''); setSpec(''); setQ(''); setSort('name'); setOrder('asc');
-            }}>Сбросить</Btn>
+            }}><Translate id="common.reset" /></Btn>
           </Field>
         </div>
       </Card>

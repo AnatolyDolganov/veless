@@ -42,12 +42,12 @@ function navFor(role, code) {
     modules.push({ to: '/reports-center', t: 'nav.reportscenter', ico: ICON.center });
     admin.push({ to: '/refs', t: 'nav.refs', ico: ICON.refs });
     admin.push({ to: '/import', t: 'nav.import', ico: ICON.import });
-    modules.push({ to: '/rd', label: 'Проверка РД', ico: ICON.structure });
+    modules.push({ to: '/rd', t: 'nav.rdReview', ico: ICON.structure });
     if (role === 'admin') {
       admin.push({ to: '/users', t: 'nav.users', ico: ICON.users });
       admin.push({ to: '/audit', t: 'nav.audit', ico: ICON.audit });
-      admin.push({ to: '/admin/access', label: 'Роли и доступ', ico: ICON.audit });
-      admin.push({ to: '/admin/pages', label: 'Конструктор страниц', ico: ICON.refs });
+      admin.push({ to: '/admin/access', t: 'nav.access', ico: ICON.audit });
+      admin.push({ to: '/admin/pages', t: 'nav.pageBuilder', ico: ICON.refs });
     }
     admin.push({ to: '/phase2', t: 'nav.phase2', ico: ICON.phase });
   }
@@ -92,8 +92,8 @@ function QueuePanel({ open, onClose, onChanged }) {
     setBusy(false);
     await refresh();
     onChanged && onChanged();
-    if (r.offline) alert('Нет связи — очередь останется на устройстве');
-    else alert(`Отправлено: ${r.sent}${r.failed ? `, с ошибками: ${r.failed}` : ''}`);
+    if (r.offline) alert(t('queue.offline'));
+    else alert(`${t('queue.sent', { count: r.sent })}${r.failed ? `, ${t('queue.failed', { count: r.failed })}` : ''}`);
   };
 
   return (
@@ -101,20 +101,20 @@ function QueuePanel({ open, onClose, onChanged }) {
       footer={(
         <>
           <Btn kind="ghost" onClick={async () => { await clearQueue(); refresh(); onChanged && onChanged(); }}>
-            Очистить
+            {t('common.clear')}
           </Btn>
           <Btn kind="primary" busy={busy} onClick={sync}>{t('common.syncnow')}</Btn>
         </>
       )}>
-      {!items.length && <div className="empty">Очередь пуста — все данные на сервере</div>}
+      {!items.length && <div className="empty">{t('queue.empty')}</div>}
       <RecordPages items={items} render={(it) => (
         <div className="queue-item" key={it.id}>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div className="small" style={{ fontWeight: 600 }}>{it.title}</div>
             <div className="tiny muted">{dt(it.created)} · {it.method} {it.path}</div>
-            {it.error && <div className="tiny" style={{ color: 'var(--err)' }}>Ошибка: {it.error}</div>}
+            {it.error && <div className="tiny" style={{ color: 'var(--err)' }}>{t('common.error')}: {it.error}</div>}
           </div>
-          {it.error && <Btn sm onClick={async () => { await retryItem(it.id); refresh(); }}>Повторить</Btn>}
+          {it.error && <Btn sm onClick={async () => { await retryItem(it.id); refresh(); }}>{t('common.retry')}</Btn>}
           <Btn sm kind="ghost" onClick={async () => { await removeItem(it.id); refresh(); onChanged && onChanged(); }}>✕</Btn>
         </div>
       )} />
@@ -123,6 +123,7 @@ function QueuePanel({ open, onClose, onChanged }) {
 }
 
 function NotificationsPanel({ open, onClose }) {
+  const { t } = useI18n();
   const [items, setItems] = useState([]);
   const [unread, setUnread] = useState(0);
   const load = useCallback(async () => {
@@ -135,13 +136,13 @@ function NotificationsPanel({ open, onClose }) {
   useEffect(() => { if (open) load(); }, [open, load]);
   const nav = useNavigate();
   return (
-    <Modal steps open={open} onClose={onClose} title={`Уведомления${unread ? ` (${unread})` : ''}`}
+    <Modal steps open={open} onClose={onClose} title={`${t('nav.notifications')}${unread ? ` (${unread})` : ''}`}
       footer={(
         <Btn kind="ghost" onClick={async () => { await post('/api/auth/notifications/read-all', {}); load(); }}>
-          Прочитаны все
+          {t('notifications.readAll')}
         </Btn>
       )}>
-      {!items.length && <div className="empty">Уведомлений нет</div>}
+      {!items.length && <div className="empty">{t('notifications.empty')}</div>}
       <RecordPages items={items} render={(n) => (
         <div key={n.id} className="queue-item" style={{ alignItems: 'flex-start' }}>
           <div style={{ flex: 1 }}>
@@ -149,7 +150,7 @@ function NotificationsPanel({ open, onClose }) {
             {n.body && <div className="tiny muted">{n.body}</div>}
             <div className="tiny muted">{dt(n.created_at)}</div>
           </div>
-          {n.link && <Btn sm onClick={() => { onClose(); nav(n.link); }}>Открыть</Btn>}
+          {n.link && <Btn sm onClick={() => { onClose(); nav(n.link); }}>{t('common.open')}</Btn>}
         </div>
       )} />
     </Modal>
@@ -195,10 +196,10 @@ export default function Layout() {
     group.items.push(source.items.find(item => item.to === to));
   }
   const dynamic = app.access?.pages || [];
-  const more = { to: '/pages', label: 'Страницы', ico: ICON.refs };
+  const more = { to: '/pages', t: 'nav.pages', ico: ICON.refs };
   const mobile = (groups[0]?.items || []).slice(0, dynamic.length ? 3 : 4);
   if (dynamic.length) {
-    groups.push({ title: 'Настраиваемые страницы', items: dynamic.map(({ slug, title }) =>
+    groups.push({ title: 'nav.customPages', items: dynamic.map(({ slug, title }) =>
       ({ to: `/pages/${slug}`, label: title, ico: ICON.refs })) });
     mobile.push(more);
   }

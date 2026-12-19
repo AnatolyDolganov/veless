@@ -1,3 +1,4 @@
+import { Translate } from '../i18n';
 import CurrentWeather, { useCaptureReportWeather } from '../components/CurrentWeather';
 import { RecordPages, StepNav, useMobileScreen, useMobileWorkflow } from '../components/mobileWorkflow';
 /* Ежедневный отчёт прораба — главный экран этапа 1.
@@ -327,6 +328,7 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
 
 /* ----------------------------------------------------------------- техника */
 function MachineryModal({ open, onClose, onSave, saving, item, refs }) {
+  const { t } = useI18n();
   const empty = { machinery_id: '', hours_work: '', hours_idle: '', idle_reason: '', driver_id: '', note: '' };
   const [f, setF] = useState(empty);
   const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
@@ -340,10 +342,10 @@ function MachineryModal({ open, onClose, onSave, saving, item, refs }) {
     // eslint-disable-next-line
   }, [open, item]);
   return (
-    <Modal mobileScroll open={open} onClose={onClose} title={item ? 'Техника: правка' : 'Техника на смене'} narrow
+    <Modal mobileScroll open={open} onClose={onClose} title={t(item ? 'machinery.edit' : 'machinery.shift')} narrow
       footer={(
         <>
-          <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
+          <Btn kind="ghost" onClick={onClose}>{t('common.cancel')}</Btn>
           <Btn kind="primary" busy={saving} disabled={!f.machinery_id}
             onClick={() => onSave({
               machinery_id: Number(f.machinery_id),
@@ -351,11 +353,11 @@ function MachineryModal({ open, onClose, onSave, saving, item, refs }) {
               idle_reason: f.idle_reason.trim() || null,
               driver_id: f.driver_id ? Number(f.driver_id) : null,
               note: f.note.trim() || null,
-            })}>Сохранить</Btn>
+            })}>{t('common.save')}</Btn>
         </>
       )}>
-      <Field label="Единица техники *">
-        <Select value={f.machinery_id} onChange={(e) => set('machinery_id', e.target.value)} placeholder="Выберите…">
+      <Field label={t('machinery.unit')}>
+        <Select value={f.machinery_id} onChange={(e) => set('machinery_id', e.target.value)} placeholder={t('common.select')}>
           {refs.machinery.map((m) => (
             <option key={m.id} value={m.id}>{m.plate_number} · {m.model || ''} ({m.type || ''})</option>
           ))}
@@ -363,18 +365,18 @@ function MachineryModal({ open, onClose, onSave, saving, item, refs }) {
       </Field>
       <div className="workflow-field-group">
       <div className="grid cols-2">
-        <Field label="Часы работы"><Num value={f.hours_work} min="0" max="24" onChange={(e) => set('hours_work', e.target.value)} /></Field>
-        <Field label="Часы простоя"><Num value={f.hours_idle} min="0" max="24" onChange={(e) => set('hours_idle', e.target.value)} /></Field>
+        <Field label={t('machinery.workHours')}><Num value={f.hours_work} min="0" max="24" onChange={(e) => set('hours_work', e.target.value)} /></Field>
+        <Field label={t('machinery.idleHours')}><Num value={f.hours_idle} min="0" max="24" onChange={(e) => set('hours_idle', e.target.value)} /></Field>
       </div>
-      <Field label="Причина простоя"><Input value={f.idle_reason} onChange={(e) => set('idle_reason', e.target.value)} /></Field>
+      <Field label={t('machinery.idleReason')}><Input value={f.idle_reason} onChange={(e) => set('idle_reason', e.target.value)} /></Field>
       </div>
       <div className="workflow-field-group">
-      <Field label="Машинист (из базы сотрудников)">
+      <Field label={t('machinery.driver')}>
         <Select value={f.driver_id} onChange={(e) => set('driver_id', e.target.value)} placeholder="—">
           {refs.drivers.map((w) => <option key={w.id} value={w.id}>{w.full_name} · {w.speciality || w.position || ''}</option>)}
         </Select>
       </Field>
-      <Field label="Примечание"><Input value={f.note} onChange={(e) => set('note', e.target.value)} /></Field>
+      <Field label={t('common.note')}><Input value={f.note} onChange={(e) => set('note', e.target.value)} /></Field>
       </div>
     </Modal>
   );
@@ -413,6 +415,7 @@ function ConstructionRebarMaterials({ reportId, work, onOpenRebar }) {
 }
 
 function MaterialModal({ open, onClose, onSave, saving, refs, items, entries, reportAlbumId, reportId, catalogState, constructions, onOpenRebar }) {
+  const { t } = useI18n();
   const empty = { material_id: '', construction_id: '', manual_name: '', mode: 'db', quantity: '', unit_id: '', work_item_id: '', note: '' };
   const [f, setF] = useState(empty);
   const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
@@ -430,10 +433,10 @@ function MaterialModal({ open, onClose, onSave, saving, refs, items, entries, re
   const manualName = f.manual_name.trim();
   const canSave = (!scopes.length || !!scope) && (f.mode === 'db' ? !!f.material_id : !!manualName && !!f.unit_id);
   return (
-    <Modal mobileScroll open={open} onClose={onClose} title="Материал за смену" narrow
+    <Modal mobileScroll open={open} onClose={onClose} title={t('material.shift')} narrow
       footer={(
         <>
-          <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
+          <Btn kind="ghost" onClick={onClose}>{t('common.cancel')}</Btn>
           <Btn kind="primary" busy={saving} disabled={!canSave}
             onClick={() => onSave({
               construction_id: Number(scope) || null,
@@ -443,10 +446,10 @@ function MaterialModal({ open, onClose, onSave, saving, refs, items, entries, re
               unit_id: f.unit_id ? Number(f.unit_id) : (mat && mat.unit_id) || null,
               work_item_id: f.work_item_id ? Number(f.work_item_id) : null,
               note: f.note.trim() || null,
-            })}>Сохранить</Btn>
+            })}>{t('common.save')}</Btn>
         </>
       )}>
-      <Field label="Привязать к работе">
+      <Field label={t('material.linkWork')}>
         <Select value={f.work_item_id} onChange={(e) => setF((p) => ({ ...p, work_item_id: e.target.value, construction_id: '', material_id: '', unit_id: '' }))} placeholder="—">
           {(items || []).map((it) => <option key={it.id} value={it.id}>№{it.no} {it.work_type}</option>)}
         </Select>
@@ -457,36 +460,36 @@ function MaterialModal({ open, onClose, onSave, saving, refs, items, entries, re
       {showSpecification && f.mode === 'db' && <ConstructionRebarMaterials key={linkedWork.id}
         reportId={reportId} work={linkedWork} onOpenRebar={onOpenRebar} />}
       <div className="field">
-          <span>Источник материала</span>
+          <span>{t('material.source')}</span>
         <div className="btn-row">
-          <Btn sm kind={f.mode === 'db' ? 'primary' : 'ghost'} onClick={() => set('mode', 'db')}>Из базы «Материалы»</Btn>
-          <Btn sm kind={f.mode === 'manual' ? 'primary' : 'ghost'} onClick={() => set('mode', 'manual')}>Вручную</Btn>
+          <Btn sm kind={f.mode === 'db' ? 'primary' : 'ghost'} onClick={() => set('mode', 'db')}>{t('material.fromCatalog')}</Btn>
+          <Btn sm kind={f.mode === 'manual' ? 'primary' : 'ghost'} onClick={() => set('mode', 'manual')}>{t('daily.manual')}</Btn>
         </div>
       </div>
       {f.mode === 'db' ? (
         <>{catalogState && <CatalogAvailability state={catalogState} />}<CatalogSelect key={`${albumId}:${scope}`} entries={entries} albumId={albumId} scopeId={scope}
           value={f.material_id} onChange={(e) => setF((prev) => ({ ...prev, material_id: e.target.value, unit_id: '' }))} /></>
       ) : (
-        <Field label="Название материала *">
+        <Field label={t('material.name')}>
           <Input value={f.manual_name} onChange={(e) => set('manual_name', e.target.value)}
-            placeholder="Например: Подвес потолочкий 60 мм" />
+            placeholder={t('material.example')} />
         </Field>
       )}
       {!entries.length && f.mode === 'db' && (
-        <Notice kind="warn">Справочник материалов пуст — добавьте записи в «Справочниках» или импортом из Excel, либо впишите материал вручную.</Notice>
+        <Notice kind="warn">{t('material.emptyCatalog')}</Notice>
       )}
       {f.mode === 'manual' && (
-        <Notice kind="info">Материал вписан вручную — в базу «Материалы» он попадёт только после отдельного подтверждения инженером.</Notice>
+        <Notice kind="info">{t('material.manualReview')}</Notice>
       )}
       <div className="grid cols-2">
-        <Field label="Количество"><Num value={f.quantity} min="0" onChange={(e) => set('quantity', e.target.value)} /></Field>
-        <Field label="Единица">
+        <Field label={t('material.quantity')}><Num value={f.quantity} min="0" onChange={(e) => set('quantity', e.target.value)} /></Field>
+        <Field label={t('daily.unit')}>
           <Select value={f.unit_id} onChange={(e) => set('unit_id', e.target.value)} placeholder={mat ? (mat.unit || '—') : '—'}>
             {refs.units.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
           </Select>
         </Field>
       </div>
-      <Field label="Примечание"><Input value={f.note} onChange={(e) => set('note', e.target.value)} /></Field>
+      <Field label={t('common.note')}><Input value={f.note} onChange={(e) => set('note', e.target.value)} /></Field>
     </Modal>
   );
 }
@@ -835,7 +838,7 @@ export default function DailyReport({ shopWorkflow = false }) {
                   } catch (e) { toast(errText(e), 'err'); }
                   finally { setReplySaving(false); }
                 }}>Принять: в примечание отчёта</Btn>
-                <Btn kind="ghost" onClick={() => setReplyDraft(null)}>Отмена</Btn>
+                <Btn kind="ghost" onClick={() => setReplyDraft(null)}><Translate id="common.cancel" /></Btn>
               </div>
             </div>
           )}
@@ -1358,7 +1361,7 @@ export default function DailyReport({ shopWorkflow = false }) {
       <Modal mobileScroll open={signModal} onClose={() => setSignModal(false)} narrow title={t('report.signature')}
         footer={(
           <>
-            <Btn kind="ghost" onClick={() => setSignModal(false)}>Отмена</Btn>
+            <Btn kind="ghost" onClick={() => setSignModal(false)}><Translate id="common.cancel" /></Btn>
             <Btn kind="primary" busy={busy} onClick={async () => {
               const saved = await send({
                 method: 'POST', path: `/api/reports/${rid}/sign`,
@@ -1380,7 +1383,7 @@ export default function DailyReport({ shopWorkflow = false }) {
       <Modal mobileScroll open={returnOpen} onClose={() => setReturnOpen(false)} narrow title={t('report.return')}
         footer={(
           <>
-            <Btn kind="ghost" onClick={() => setReturnOpen(false)}>Отмена</Btn>
+            <Btn kind="ghost" onClick={() => setReturnOpen(false)}><Translate id="common.cancel" /></Btn>
             <Btn kind="danger" disabled={returnReason.trim().length < 3} onClick={async () => {
               await send({
                 method: 'POST', path: `/api/reports/${rid}/return`, body: { reason: returnReason.trim() },

@@ -3,6 +3,7 @@
  * Покрыты все справочники, сотрудники и структура объекта (секции, альбомы, зоны).
  * Режим delete: неиспользуемые записи удаляются, используемые — деактивируются.
  * Доступ — инженер ПТО и администратор. */
+import { Translate } from '../i18n';
 import React, { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { download, get, nf, post, upload, errText } from '../api';
@@ -78,7 +79,7 @@ function ReferenceImport() {
     <div>
       <PageHeader title="Импорт из Excel"
         subtitle="Шаблоны, автосопоставление колонок, контроль дублей, режимы skip/update/delete — справочники, сотрудники и структура объекта"
-        right={<Btn kind="ghost" icon="⟳" onClick={() => resources.reload()}>Обновить</Btn>} />
+        right={<Btn kind="ghost" icon="⟳" onClick={() => resources.reload()}><Translate id="common.refresh" /></Btn>} />
 
       <Card title="1. Выберите справочник" flat>
         {resources.loading ? <Loading /> : (

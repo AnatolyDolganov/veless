@@ -1,4 +1,5 @@
 /* Журнал аудита (только администратор): кто, что, когда и с какого адреса. */
+import { Translate } from '../i18n';
 import React, { useState } from 'react';
 import { dt, get, shiftIso, errText } from '../api';
 import { useLoad } from '../store';
@@ -52,7 +53,7 @@ export default function Audit() {
     <div>
       <PageHeader title="Журнал аудита"
         subtitle={data ? `Записей: ${data.total} · действия: ${actions.length}` : ''}
-        right={<Btn kind="ghost" icon="⟳" onClick={reload}>Обновить</Btn>} />
+        right={<Btn kind="ghost" icon="⟳" onClick={reload}><Translate id="common.refresh" /></Btn>} />
 
       {error && <Notice kind="err">{errText(error)}</Notice>}
 
@@ -60,10 +61,10 @@ export default function Audit() {
         <Kpi label="Записей в журнале" value={data ? data.total : '—'} />
         <Kpi label="Видов действий" value={actions.length} />
         <Kpi label="Показано" value={items.length} sub={`страница ${Math.floor(offset / PAGE) + 1}`} />
-        <Kpi label="Период" value={`${from.slice(5)} … ${to.slice(5)}`} sub="фильтр по дате" />
+        <Kpi label={<Translate id="common.period" />} value={`${from.slice(5)} … ${to.slice(5)}`} sub="фильтр по дате" />
       </div>
 
-      <Card title="Фильтры" flat>
+      <Card title={<Translate id="common.filters" />} flat>
         <div className="filters">
           <Field label="Действие">
             <Select value={action} placeholder="Все" onChange={(e) => { setAction(e.target.value); setOffset(0); }}>
@@ -115,7 +116,7 @@ export default function Audit() {
 
       <Modal open={!!detail} onClose={() => setDetail(null)} narrow
         title={detail ? `${detail.action} · ${detail.user || ''}` : ''}
-        footer={<Btn kind="ghost" onClick={() => setDetail(null)}>Закрыть</Btn>}>
+        footer={<Btn kind="ghost" onClick={() => setDetail(null)}><Translate id="common.close" /></Btn>}>
         {detail && (
           <>
             <div className="pill-list" style={{ marginBottom: 10 }}>

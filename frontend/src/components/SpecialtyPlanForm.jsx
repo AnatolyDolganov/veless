@@ -1,3 +1,4 @@
+import { Translate } from '../i18n';
 import React, { useState } from 'react';
 import { errText, get, post } from '../api';
 import { useLoad } from '../store';
@@ -45,7 +46,7 @@ export default function SpecialtyPlanForm({ specialty, initialPlace, onClose, on
 
   return <Modal open narrow title={specialty === 'concrete' ? 'Добавить конструкцию или бетон' : 'Добавить конструкцию, арматуру или деталь'}
     onClose={busy ? undefined : onClose}
-    footer={<Btn kind="primary" busy={busy} disabled={!ready} onClick={save}>Сохранить</Btn>}>
+    footer={<Btn kind="primary" busy={busy} disabled={!ready} onClick={save}><Translate id="common.save" /></Btn>}>
     {error && <Notice kind="err">{error}</Notice>}
     <Field label="Альбом РД">
       <WorkLocation albumsOnly value={placeValue(place)} placeholder="Выберите альбом"

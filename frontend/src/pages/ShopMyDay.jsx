@@ -1,3 +1,4 @@
+import { Translate } from '../i18n';
 import { ActionSteps, useMobileWorkflow } from '../components/mobileWorkflow';
 /* «Цех: мой день» — ежедневный ввод мастера арматурного цеха.
  * Выпуск каждой смены автоматически добавляется в её отчёт. */
@@ -52,7 +53,7 @@ export function ShopDayPanel({ date, setDate, shift = 'day', setShift, onChanged
         right={(
           <>
             {periodFields}
-            <Btn kind="ghost" icon="⟳" onClick={reload}>Обновить</Btn>
+            <Btn kind="ghost" icon="⟳" onClick={reload}><Translate id="common.refresh" /></Btn>
             <Btn kind="ghost" icon="⬇" onClick={() => download('/api/rebar/shop/progress.xlsx', {}, 'progress-ceh.xlsx')
               .then((n) => toast(`Сохранено: ${n}`, 'ok')).catch((e) => toast(errText(e), 'err'))}>
               Прогресс цеха (XLSX)
@@ -81,13 +82,13 @@ export function ShopDayPanel({ date, setDate, shift = 'day', setShift, onChanged
       </div>
 
       {mobile && <div className="btn-row">
-        <Btn onClick={reload}>Обновить</Btn>
+        <Btn onClick={reload}><Translate id="common.refresh" /></Btn>
         <Btn onClick={() => download('/api/rebar/shop/progress.xlsx', {}, 'progress-ceh.xlsx')
           .then((n) => toast(`Сохранено: ${n}`, 'ok')).catch((e) => toast(errText(e), 'err'))}>Прогресс цеха (XLSX)</Btn>
       </div>}
       </div>
       <Card key="records" title={`Записи журнала · ${shiftTitle} · ${data.date}`}
-        right={(can.admin || can.foreman) && !data.frozen && <Btn sm kind="primary" icon="+" onClick={() => setForm({})}>Добавить</Btn>}>
+        right={(can.admin || can.foreman) && !data.frozen && <Btn sm kind="primary" icon="+" onClick={() => setForm({})}><Translate id="common.add" /></Btn>}>
         <Table compact rows={data.records} empty="Записей за эту смену нет" columns={[
           { key: 'work_place_path', title: 'Место работ', render: (r) => r.work_place_path || '—' },
           { key: 'album_code', title: 'Альбом РД' },
@@ -203,8 +204,8 @@ function RecordForm({ open, onClose, onSaved, item, date, shift, requirePlace })
     <Modal steps open={open} onClose={onClose} title={item ? 'Правка записи цеха' : 'Изготовление арматурных деталей'}
       footer={(
         <>
-          <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
-          <Btn kind="primary" busy={saving} disabled={!selected || !placeMatches || !(Number(f.count) > 0)} onClick={save}>Сохранить</Btn>
+          <Btn kind="ghost" onClick={onClose}><Translate id="common.cancel" /></Btn>
+          <Btn kind="primary" busy={saving} disabled={!selected || !placeMatches || !(Number(f.count) > 0)} onClick={save}><Translate id="common.save" /></Btn>
         </>
       )}>
       {catalog.error && <Notice kind="err">{errText(catalog.error)} <Btn sm onClick={catalog.reload}>Повторить</Btn></Notice>}
@@ -274,7 +275,7 @@ function RecordForm({ open, onClose, onSaved, item, date, shift, requirePlace })
         <Field label="Вес (расчёт сервера)"><Input value={`${nf(weight, 3)} кг`} disabled /></Field>
         </div>
         <div className="workflow-field-group">
-        <Field label="Дата"><DateInput value={f.record_date} disabled={!!shift} onChange={(e) => set('record_date', e.target.value)} /></Field>
+        <Field label={<Translate id="common.date" />}><DateInput value={f.record_date} disabled={!!shift} onChange={(e) => set('record_date', e.target.value)} /></Field>
         <Field label="Бригада"><Input value={f.brigade} onChange={(e) => set('brigade', e.target.value)} placeholder="Цех-1" /></Field>
         <Field label="Смена">
           <Select value={f.shift} disabled={!!shift && !item} onChange={(e) => set('shift', e.target.value)}

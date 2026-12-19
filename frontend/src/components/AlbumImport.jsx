@@ -1,3 +1,4 @@
+import { Translate } from '../i18n';
 import React, { useState } from 'react';
 import { download, errText, nf, upload } from '../api';
 import { Btn, Check, Field, Input, Modal, Notice, Table } from './ui';
@@ -22,7 +23,7 @@ export default function AlbumImport({ album, onClose, onApplied }) {
 
   return <Modal open wide onClose={busy ? () => {} : onClose} title={`${reviewOnly ? 'Сверка ведомости Excel' : 'Импорт Excel'} · ${album.code}`}
     footer={<>
-      <Btn onClick={onClose} disabled={busy}>Отмена</Btn>
+      <Btn onClick={onClose} disabled={busy}><Translate id="common.cancel" /></Btn>
       <Btn disabled={!file || busy} onClick={() => run(async () => {
         setPreview(null);
         setPreview(await upload(path + '/preview', file, { update }));

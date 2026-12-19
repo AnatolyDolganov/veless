@@ -3,6 +3,7 @@
  * Клик по альбому открывает ведомость объёмов работ (объём по РД и факт) с правкой.
  * Паспорт площадки и показатели структуры — компактно сверху.
  */
+import { Translate } from '../i18n';
 import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { del, get, nf, patch, post, put, errText, dmy } from '../api';
@@ -70,7 +71,7 @@ function MaterialHistory({ stats, compact = false, progress, onSettings, onAddRd
   const actions = onEditWork ? [{
     key: 'actions', title: 'Действия', render: (r) => r.editable_item_ids?.length
       ? <span className="btn-row">
-        <Btn sm aria-label={`Изменить объём: ${r.name}`} onClick={() => onEditWork(r)}>Изменить</Btn>
+        <Btn sm aria-label={`Изменить объём: ${r.name}`} onClick={() => onEditWork(r)}><Translate id="common.edit" /></Btn>
         <Btn sm kind="ghost" aria-label={`Удалить позиции ведомости: ${r.name}`} onClick={() => onRemoveWork(r)}>Удалить позиции</Btn>
       </span>
       : null,
@@ -515,9 +516,9 @@ function AlbumContent({ albumId }) {
           : <Badge kind={r.percent >= 100 ? 'ok' : (r.percent >= 50 ? 'info' : 'warn')}>{nf(r.percent, 0)}%</Badge>) },
         showWorkDetails && canEdit && d.is_active && { key: 'act', title: 'Действия', render: (r) => r.read_only ? null : (
           <span className="btn-row">
-            <Btn sm onClick={() => setItemForm({ item: r })}>Изменить</Btn>
+            <Btn sm onClick={() => setItemForm({ item: r })}><Translate id="common.edit" /></Btn>
             <Btn sm kind="ghost" onClick={() => window.confirm('Удалить позицию ведомости?')
-              && mutate(() => del(`/api/work-places/album-work-items/${r.id}`), 'Позиция удалена')}>Удалить</Btn>
+              && mutate(() => del(`/api/work-places/album-work-items/${r.id}`), 'Позиция удалена')}><Translate id="common.delete" /></Btn>
           </span>
         ) },
       ].filter(Boolean)} />
@@ -546,11 +547,9 @@ function AlbumContent({ albumId }) {
         { key: 'used_quantity', title: 'Расход', num: true, render: (r) => nf(r.used_quantity || 0, 3) },
         showDetails && { key: 'note', title: 'Примечание' },
         showDetails && canEdit && d.is_active && { key: 'actions', title: '', render: (r) => r.read_only ? null : <span className="btn-row">
-          <Btn sm onClick={() => setMaterialForm(r)}>Изменить</Btn>
+          <Btn sm onClick={() => setMaterialForm(r)}><Translate id="common.edit" /></Btn>
           <Btn sm kind="ghost" onClick={() => window.confirm('Удалить позицию материала?')
-            && mutate(() => del(`${base}/materials/${r.material_id}${r.construction_id ? `?construction_id=${r.construction_id}` : ""}`), 'Позиция удалена')}>
-            Удалить
-          </Btn>
+            && mutate(() => del(`${base}/materials/${r.material_id}${r.construction_id ? `?construction_id=${r.construction_id}` : ""}`), 'Позиция удалена')}><Translate id="common.delete" /></Btn>
         </span> },
       ].filter(Boolean)} />
       </section>
@@ -627,7 +626,7 @@ function AlbumContent({ albumId }) {
             ...scopeColumns,
             { key: 'plan', title: hasPdfPlan ? 'Объём работ по РД' : 'Объём по ведомости', render: (r) => historyAmount(r.planned_volume, r.unit) },
             { key: 'act', title: 'Действия', render: (r) => (
-              <Btn sm onClick={() => setItemForm({ item: r })}>Изменить</Btn>
+              <Btn sm onClick={() => setItemForm({ item: r })}><Translate id="common.edit" /></Btn>
             ) },
           ]} />
         </Modal>
@@ -693,7 +692,7 @@ function AlbumMaterialForm({ item, constructions, onClose, onSave }) {
           reference: createRef ? referencePayload(draft) : null, planned_quantity: Number(quantity), note: note.trim() || null }); }
         catch (e) { setError(errText(e)); }
         finally { setBusy(false); }
-      }}>Сохранить</Btn>}>
+      }}><Translate id="common.save" /></Btn>}>
     {error && <Notice kind="err">{error}</Notice>}
     {!item.material_id && <Check label="Создать новый материал в каталоге" checked={createRef}
       onChange={(e) => setCreateRef(e.target.checked)} />}
@@ -740,7 +739,7 @@ function BoqItemForm({ open, onClose, onSave, fromRd, item, workTypes, construct
     <Modal open={open} onClose={onClose} narrow title={item ? 'Позиция ведомости' : 'Новая работа в альбом'}
       footer={(
         <>
-          <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
+          <Btn kind="ghost" onClick={onClose}><Translate id="common.cancel" /></Btn>
           <Btn kind="primary" busy={busy} disabled={!(createRef ? validReference(draft) : f.work_type_id)
             || (!f.construction_id && (!item || !!item.construction_id))} onClick={async () => {
               setBusy(true); setError('');
@@ -758,7 +757,7 @@ function BoqItemForm({ open, onClose, onSave, fromRd, item, workTypes, construct
                 });
               } catch (e) { setError(errText(e)); }
               finally { setBusy(false); }
-            }}>Сохранить</Btn>
+            }}><Translate id="common.save" /></Btn>
         </>
       )}>
       {error && <Notice kind="err">{error}</Notice>}
@@ -798,12 +797,12 @@ function ZoneForm({ open, onClose, onSave, zone, parentId, zones }) {
     <Modal open={open} onClose={onClose} narrow title={zone ? `Зона: ${zone.name}` : 'Новая зона'}
       footer={(
         <>
-          <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
+          <Btn kind="ghost" onClick={onClose}><Translate id="common.cancel" /></Btn>
           <Btn kind="primary" disabled={!f.name.trim()} onClick={() => onSave({
             name: f.name.trim(), code: f.code.trim() || null, kind: f.kind.trim() || null,
             sort_order: Number(f.sort_order || 0),
             parent_id: f.parent_id ? Number(f.parent_id) : null,
-          })}>Сохранить</Btn>
+          })}><Translate id="common.save" /></Btn>
         </>
       )}>
       <Field label="Название *"><Input value={f.name} onChange={(e) => set('name', e.target.value)} /></Field>
@@ -840,13 +839,13 @@ function SectionForm({ open, onClose, onSave, item, zoneId, zones }) {
     <Modal open={open} onClose={onClose} narrow title={item ? `Секция: ${item.name}` : 'Новая секция / подобъект'}
       footer={(
         <>
-          <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
+          <Btn kind="ghost" onClick={onClose}><Translate id="common.cancel" /></Btn>
           <Btn kind="primary" disabled={!f.name.trim()} onClick={() => onSave({
             name: f.name.trim(), code: f.code.trim() || null,
             zone_id: f.zone_id ? Number(f.zone_id) : null,
             is_subobject: !!f.is_subobject, sort_order: Number(f.sort_order || 0),
             is_active: !!f.is_active,
-          })}>Сохранить</Btn>
+          })}><Translate id="common.save" /></Btn>
         </>
       )}>
       <Field label="Название *"><Input value={f.name} onChange={(e) => set('name', e.target.value)} placeholder="Секция 5" /></Field>
@@ -880,14 +879,14 @@ function AlbumForm({ open, onClose, onSave, item, sectionId, sections }) {
     <Modal open={open} onClose={onClose} title={item ? `Альбом: ${item.code}` : 'Новый альбом РД'}
       footer={(
         <>
-          <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
+          <Btn kind="ghost" onClick={onClose}><Translate id="common.cancel" /></Btn>
           <Btn kind="primary" disabled={!f.code.trim()} onClick={() => onSave({
             code: f.code.trim(), name: f.name.trim() || null, kind: f.kind.trim() || null,
             section_id: f.section_id ? Number(f.section_id) : null,
             former_codes: f.former_codes.split(',').map((x) => x.trim()).filter(Boolean),
             issued_at: f.issued_at || null, sort_order: Number(f.sort_order || 0),
             is_active: !!f.is_active,
-          })}>Сохранить</Btn>
+          })}><Translate id="common.save" /></Btn>
         </>
       )}>
       <div className="grid cols-2">
@@ -931,13 +930,13 @@ function SiteForm({ open, onClose, onSave, site }) {
     <Modal open={open} onClose={onClose} title="Паспорт площадки"
       footer={(
         <>
-          <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
+          <Btn kind="ghost" onClick={onClose}><Translate id="common.cancel" /></Btn>
           <Btn kind="primary" disabled={!f.name.trim()} onClick={() => onSave({
             name: f.name.trim(), code: f.code.trim() || null, address: f.address.trim() || null,
             customer: f.customer.trim() || null, general_contractor: f.general_contractor.trim() || null,
             start_date: f.start_date || null, end_date: f.end_date || null,
             description: f.description.trim() || null, is_active: f.is_active,
-          })}>Сохранить</Btn>
+          })}><Translate id="common.save" /></Btn>
         </>
       )}>
       <Field label="Название объекта *"><Input value={f.name} onChange={(e) => set('name', e.target.value)} /></Field>

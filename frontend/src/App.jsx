@@ -6,7 +6,7 @@
 import React, { useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AppProvider, useApp, useToast } from './store';
-import { I18nProvider } from './i18n';
+import { I18nProvider, useI18n } from './i18n';
 import Layout from './components/Layout';
 import { useMobileWorkflow } from './components/mobileWorkflow';
 import { Btn, Field, Input, Modal, Notice, Toasts } from './components/ui';
@@ -42,15 +42,14 @@ import { canOpenPage, normalizePagePath } from './pageAccess';
 
 export function Require({ admin, configurable, children }) {
   const app = useApp();
+  const { t } = useI18n();
   const loc = useLocation();
   if (!app.user) return <Navigate to="/login" replace state={{ from: loc.pathname }} />;
   const path = normalizePagePath(loc.pathname);
   const rules = app.access?.page_modes;
   if (admin ? app.actionRole !== "admin" : !configurable && !canOpenPage(app.role, rules, path)) {
     return (
-      <Notice kind="err" title="403 · Доступ запрещён">
-        Раздел недоступен для вашей роли.
-      </Notice>
+      <Notice kind="err" title={t('access.denied')}>{t('access.roleDenied')}</Notice>
     );
   }
   if (!admin && !configurable && app.access?.layouts?.[path]) {
@@ -63,53 +62,56 @@ export function Require({ admin, configurable, children }) {
  * модальное окно нельзя закрыть, пока пароль не изменён. */
 function ForcePassword() {
   const app = useApp();
+  const { t } = useI18n();
   const { toast } = useToast();
   const [cur, setCur] = useState('');
   const [np, setNp] = useState('');
   const [np2, setNp2] = useState('');
   const [busy, setBusy] = useState(false);
   const submit = async () => {
-    if (np.length < 6) { toast('Новый пароль — не короче 6 символов', 'err'); return; }
-    if (np !== np2) { toast('Пароли не совпадают', 'err'); return; }
+    if (np.length < 6) { toast(t('password.tooShort'), 'err'); return; }
+    if (np !== np2) { toast(t('password.mismatch'), 'err'); return; }
     setBusy(true);
     try {
       await post('/api/auth/change-password', { current_password: cur, new_password: np });
       app.endSession();
-      toast('Пароль изменён. Войдите с новым паролем.', 'ok');
+      toast(t('password.changed'), 'ok');
     } catch (e) { toast(errText(e), 'err', 8000); } finally { setBusy(false); }
   };
   return (
-    <Modal open onClose={() => {}} narrow title="Требуется смена пароля">
-      <Notice kind="warn">
-        Учётная запись создана с временным паролем. Задайте собственный пароль —
-        требование безопасности при первом входе.
-      </Notice>
-      <Field label="Текущий (временный) пароль">
+    <Modal open onClose={() => {}} narrow title={t('password.required')}>
+      <Notice kind="warn">{t('password.temporaryNotice')}</Notice>
+      <Field label={t('password.currentTemporary')}>
         <Input type="password" value={cur} autoComplete="current-password"
           onChange={(e) => setCur(e.target.value)} />
       </Field>
-      <Field label="Новый пароль (не короче 6 символов)">
+      <Field label={t('password.newMin')}>
         <Input type="password" value={np} autoComplete="new-password"
           onChange={(e) => setNp(e.target.value)} />
       </Field>
-      <Field label="Повторите новый пароль">
+      <Field label={t('password.repeat')}>
         <Input type="password" value={np2} autoComplete="new-password"
           onChange={(e) => setNp2(e.target.value)} />
       </Field>
       <div className="btn-row" style={{ justifyContent: 'flex-end' }}>
         <Btn kind="primary" busy={busy} disabled={!np || !np2} onClick={submit}>
-          Сменить пароль
+          {t('password.change')}
         </Btn>
       </div>
     </Modal>
   );
 }
 
+function BootMessage() {
+  const { t } = useI18n();
+  return <div className="boot"><span className="spinner" /> {t('profile.loading')}</div>;
+}
+
 function Shell() {
   const app = useApp();
   const mobile = useMobileWorkflow();
   if (app.booting) {
-    return <div className="boot"><span className="spinner" /> Загрузка профиля…</div>;
+    return <I18nProvider lang={app.lang}><BootMessage /></I18nProvider>;
   }
   const shopForeman = app.role === 'reinforcement' || (mobile && String(app.user?.code || '').startsWith('ЦЕХ'));
   const shopWorkflow = shopForeman && app.can.foreman

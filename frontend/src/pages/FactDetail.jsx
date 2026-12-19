@@ -1,3 +1,4 @@
+import { Translate } from '../i18n';
 import { ActionSteps } from '../components/mobileWorkflow';
 /* Карточка факта (п. 5.6): всё, что ввёл прораб, + признаки заморозки и доступа. */
 import React, { useState } from 'react';
@@ -35,10 +36,10 @@ export default function FactDetail() {
         subtitle={`${f.fact_date} · смена ${f.shift === 'night' ? 'ночь' : 'день'} · ${f.work_place || 'место не указано'}`}
         right={(
           <>
-            <Btn kind="ghost" onClick={() => nav(-1)}>Назад</Btn>
-            <Btn kind="ghost" icon="⟳" onClick={reload}>Обновить</Btn>
-            {f.can_edit && <Btn kind="primary" onClick={() => setEdit(true)}>Изменить</Btn>}
-            {f.can_edit && <Btn kind="danger" onClick={remove}>Удалить</Btn>}
+            <Btn kind="ghost" onClick={() => nav(-1)}><Translate id="common.back" /></Btn>
+            <Btn kind="ghost" icon="⟳" onClick={reload}><Translate id="common.refresh" /></Btn>
+            {f.can_edit && <Btn kind="primary" onClick={() => setEdit(true)}><Translate id="common.edit" /></Btn>}
+            {f.can_edit && <Btn kind="danger" onClick={remove}><Translate id="common.delete" /></Btn>}
           </>
         )} />
       <ActionSteps splitGrids>

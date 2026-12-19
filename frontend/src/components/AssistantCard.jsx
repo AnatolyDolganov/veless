@@ -1,3 +1,4 @@
+import { Translate } from '../i18n';
 import { ActionSteps, RecordPages } from './mobileWorkflow';
 /* Виртуальный помощник (этап 1): карточка персонального брифинга.
  * Детерминированные подсказки сценария роли (см. docs/AI_ASSISTANT.md):
@@ -162,7 +163,7 @@ export default function AssistantCard({ onNavigate }) {
       </ActionSteps>
       <Modal steps open={!!noteFor} title="Причина несоответствия" onClose={() => setNoteFor(null)}
           footer={<>
-            <Btn kind="ghost" onClick={() => setNoteFor(null)}>Отмена</Btn>
+            <Btn kind="ghost" onClick={() => setNoteFor(null)}><Translate id="common.cancel" /></Btn>
             <Btn kind="primary" busy={busy} onClick={saveNote}>Сохранить причину</Btn>
           </>}>
           {noteFor && (

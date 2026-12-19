@@ -1,6 +1,7 @@
 /* Центр отчётов (п. 3.13): 15 обязательных отчётов + 2 бонусных, конструктор
  * (фильтры, группировки, колонки), шаблоны, рассылка по расписанию, журнал
  * доставок, выгрузка XLSX / CSV / PDF с кириллицей. Доступ — только офис. */
+import { Translate } from '../i18n';
 import React, { useEffect, useMemo, useState } from 'react';
 import { download, dt, get, nf, patch, post, del, shiftIso, errText } from '../api';
 import { useApp, useLoad, useToast } from '../store';
@@ -94,7 +95,7 @@ export default function ReportsCenter() {
     <div>
       <PageHeader title="Центр отчётов"
         subtitle={`${(list.data && list.data.required_count) || 15} обязательных отчётов · всего ${(list.data && list.data.total) || items.length}`}
-        right={<Btn kind="ghost" icon="⟳" onClick={() => { list.reload(); templates.reload(); schedules.reload(); deliveries.reload(); }}>Обновить</Btn>} />
+        right={<Btn kind="ghost" icon="⟳" onClick={() => { list.reload(); templates.reload(); schedules.reload(); deliveries.reload(); }}><Translate id="common.refresh" /></Btn>} />
 
       <div className="grid cols-4" style={{ marginBottom: 12 }}>
         <Kpi label="Отчётов в каталоге" value={items.length} sub={`обязательных: ${list.data ? list.data.required_count : '—'}`} />
@@ -256,7 +257,7 @@ export default function ReportsCenter() {
               { key: 'updated_at', title: 'Изменён', render: (r) => dt(r.updated_at) },
               { key: 'act', title: '', render: (r) => (
                 <span className="btn-row">
-                  <Btn sm onClick={() => { setCode(r.report_code); applyTemplate(r); setTab('constructor'); }}>Применить</Btn>
+                  <Btn sm onClick={() => { setCode(r.report_code); applyTemplate(r); setTab('constructor'); }}><Translate id="common.apply" /></Btn>
                   {app.can.office && <Btn sm kind="ghost" onClick={async () => {
                     if (!window.confirm(`Удалить шаблон «${r.name}»?`)) return;
                     try { await del(`/api/reports-center/templates/${r.id}`); toast('Шаблон удалён', 'ok'); templates.reload(); }
@@ -327,7 +328,7 @@ export default function ReportsCenter() {
       {tplForm && (
         <Modal open onClose={() => setTplForm(null)} narrow title="Сохранить шаблон"
           footer={(
-            <Btn kind="ghost" onClick={() => setTplForm(null)}>Отмена</Btn>
+            <Btn kind="ghost" onClick={() => setTplForm(null)}><Translate id="common.cancel" /></Btn>
           )}>
           <TemplateForm canShare={app.can.admin} onSave={saveTemplate} />
         </Modal>
@@ -350,7 +351,7 @@ function TemplateForm({ onSave, canShare }) {
       <Field label="Название шаблона *"><Input value={name} onChange={(e) => setName(e.target.value)} autoFocus /></Field>
       {canShare && <Check label="Общий шаблон (виден всему офису)" checked={shared} onChange={(e) => setShared(e.target.checked)} />}
       {!canShare && <div className="tiny muted">Общие шаблоны создаёт только администратор.</div>}
-      <Btn kind="primary" disabled={!name.trim()} onClick={() => onSave(name.trim(), shared)}>Сохранить</Btn>
+      <Btn kind="primary" disabled={!name.trim()} onClick={() => onSave(name.trim(), shared)}><Translate id="common.save" /></Btn>
     </div>
   );
 }
@@ -389,8 +390,8 @@ function ScheduleForm({ open, onClose, onSaved, item, reports, currentConfig }) 
     <Modal open={open} onClose={onClose} title={item ? `Расписание: ${item.name}` : 'Новое расписание рассылки'}
       footer={(
         <>
-          <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
-          <Btn kind="primary" disabled={!f.name.trim()} onClick={save}>Сохранить</Btn>
+          <Btn kind="ghost" onClick={onClose}><Translate id="common.cancel" /></Btn>
+          <Btn kind="primary" disabled={!f.name.trim()} onClick={save}><Translate id="common.save" /></Btn>
         </>
       )}>
       <Notice>

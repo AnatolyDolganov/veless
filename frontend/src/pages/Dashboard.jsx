@@ -1,6 +1,7 @@
 /* Дашборд офиса: KPI недели, очередь проверки, возвраты, опоздания,
  * дисциплина отчётности, календарь сдачи, просрочки и прогресс по модулям.
  * Прорабу дашборд не показывается (требование заказчика). */
+import { Translate } from '../i18n';
 import React, { useState } from 'react';
 import { Link, Navigate } from 'react-router-dom';
 import { get, nf, post, dt, errText } from '../api';
@@ -41,7 +42,7 @@ export default function Dashboard() {
     <div>
       <PageHeader title="Дашборд объекта"
         subtitle={`${(data.site && data.site.name) || ''} · на ${data.date} · неделя до ${data.date}`}
-        right={<Btn kind="ghost" icon="⟳" onClick={reload}>Обновить</Btn>} />
+        right={<Btn kind="ghost" icon="⟳" onClick={reload}><Translate id="common.refresh" /></Btn>} />
 
       <div className="grid cols-6" style={{ marginBottom: 12 }}>
         <Kpi label="Отчётов за неделю" value={k.reports_week} sub={`черновики: ${k.reports_draft}`} />
@@ -102,7 +103,7 @@ export default function Dashboard() {
         </Card>
 
         <Card title="Дисциплина отчётности" subtitle="За последние 7 дней">
-          <Table compact rows={data.discipline} empty="Нет данных" columns={[
+          <Table compact rows={data.discipline} empty={<Translate id="common.empty" />} columns={[
             { key: 'foreman', title: 'Прораб' },
             { key: 'code', title: 'Шифр' },
             { key: 'reports', title: 'Ожидалось', num: true },
@@ -164,7 +165,7 @@ export default function Dashboard() {
         {reporting.data && <ReportingChart days={reporting.data.days} foremen={reporting.data.foremen} />}
         {reporting.loading ? <Loading /> : (
           <Table compact rows={((reporting.data && reporting.data.days) || []).slice().reverse()}
-            empty="Нет данных" columns={[
+            empty={<Translate id="common.empty" />} columns={[
               { key: 'date', title: 'Дата', render: (r) => `${r.date} (${r.weekday})` },
               ...((reporting.data && reporting.data.foremen) || []).map((f) => ({
                 key: f.username, title: `${f.full_name}${f.code ? ` · ${f.code}` : ''}`,

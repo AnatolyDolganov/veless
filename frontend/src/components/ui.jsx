@@ -1,6 +1,7 @@
 /* Библиотека интерфейсных примитивов (без сторонних UI-библиотек). */
 import React, { useEffect, useId, useRef } from 'react';
 import { useToast } from '../store';
+import { useI18n } from '../i18n';
 import { ActionSteps, RecordPages, useMobileWorkflow } from './mobileWorkflow';
 
 export const cx = (...xs) => xs.filter(Boolean).join(' ');
@@ -96,11 +97,15 @@ export function Bar({ value, kind }) {
   return <div className={cx('bar', kind)} title={`${v.toFixed(1)} %`}><i style={{ width: `${v}%` }} /></div>;
 }
 
-export const Loading = ({ text = 'Загрузка…' }) => (
-  <div className="loading"><span className="spinner" /> <span className="muted">{text}</span></div>
-);
+export const Loading = ({ text }) => {
+  const { t } = useI18n();
+  return <div className="loading"><span className="spinner" /> <span className="muted">{text === undefined ? t('common.loading') : text}</span></div>;
+};
 
-export const Empty = ({ children = 'Нет данных' }) => <div className="empty">{children}</div>;
+export const Empty = ({ children }) => {
+  const { t } = useI18n();
+  return <div className="empty">{children === undefined ? t('common.empty') : children}</div>;
+};
 
 export function Notice({ kind, title, children }) {
   return (
@@ -113,6 +118,7 @@ export function Notice({ kind, title, children }) {
 
 /* --- таблица ------------------------------------------------------------- */
 export function Table({ columns, rows, rowKey = 'id', onRow, foot, compact, empty, className, total, mobileList = false }) {
+  const { t } = useI18n();
   const cols = (columns || []).filter((c) => !c.hidden);
   const items = rows || [];
   const mobile = useMobileWorkflow();
@@ -127,7 +133,7 @@ export function Table({ columns, rows, rowKey = 'id', onRow, foot, compact, empt
         </div>
       ));
       return <>
-        {onRow && <Btn onClick={() => onRow(r)}>Открыть</Btn>}
+        {onRow && <Btn onClick={() => onRow(r)}>{t('common.open')}</Btn>}
         {!mobileList && cells.length > 8 ? <ActionSteps>
           <div key="first" className="workflow-cells">{cells.slice(0, 7)}</div>
           <div key="rest" className="workflow-cells">{cells.slice(7)}</div>
@@ -205,7 +211,8 @@ export function Tabs({ items, value, onChange }) {
 }
 
 /* --- модальное окно ------------------------------------------------------ */
-export function Modal({ open, title, onClose, children, footer, wide, narrow, steps = false, mobileScroll = false, closeLabel = "Закрыть" }) {
+export function Modal({ open, title, onClose, children, footer, wide, narrow, steps = false, mobileScroll = false, closeLabel }) {
+  const { t } = useI18n();
   const mobile = useMobileWorkflow();
   const scroll = mobile && mobileScroll;
   const workflow = mobile && (steps || scroll);
@@ -250,7 +257,7 @@ export function Modal({ open, title, onClose, children, footer, wide, narrow, st
       <div className={cx('modal', wide && 'wide', narrow && 'narrow', workflow && 'workflow-modal')} ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={workflow ? -1 : undefined}>
         <header>
           <h2 id={titleId}>{title}</h2>
-          <button type="button" className="btn sm ghost x" onClick={onClose} aria-label={closeLabel}>✕</button>
+          <button type="button" className="btn sm ghost x" onClick={onClose} aria-label={closeLabel === undefined ? t('common.close') : closeLabel}>✕</button>
         </header>
         <div className="body">{workflow && !scroll
           ? <ActionSteps splitGrids final={footer && <div className="btn-row">{footer}</div>}>{children}</ActionSteps>
@@ -289,11 +296,12 @@ export function PageHeader({ title, subtitle, children, right }) {
 
 /* --- пагинация ----------------------------------------------------------- */
 export function Pager({ page, pages, total, onPage }) {
-  if (!pages || pages <= 1) return total ? <div className="muted tiny">Всего: {total}</div> : null;
+  const { t } = useI18n();
+  if (!pages || pages <= 1) return total ? <div className="muted tiny">{t('common.totalCount', { count: total })}</div> : null;
   return (
     <div className="row" style={{ gap: 8, marginTop: 8, alignItems: 'center' }}>
       <Btn sm disabled={page <= 1} onClick={() => onPage(page - 1)}>←</Btn>
-      <span className="small muted">Стр. {page} из {pages}{total ? ` · всего ${total}` : ''}</span>
+      <span className="small muted">{t('common.page', { page, pages })}{total ? ` · ${t('common.pagerTotal', { count: total })}` : ''}</span>
       <Btn sm disabled={page >= pages} onClick={() => onPage(page + 1)}>→</Btn>
     </div>
   );

@@ -1,3 +1,4 @@
+import { Translate } from '../i18n';
 import { ActionSteps } from '../components/mobileWorkflow';
 /* Журнал фактов выполнения (п. 5.5): фильтры, итоги, карточка факта, выгрузка. */
 import React, { useState } from 'react';
@@ -60,7 +61,7 @@ export default function FactsJournal() {
         subtitle={data ? `Период ${data.period.from} … ${data.period.to} · всего ${data.total}` : ''}
         right={(
           <>
-            <Btn kind="ghost" icon="⟳" onClick={reload}>Обновить</Btn>
+            <Btn kind="ghost" icon="⟳" onClick={reload}><Translate id="common.refresh" /></Btn>
             {app.can.office && <Btn icon="⬇" onClick={exportXlsx}>Выгрузить Excel</Btn>}
             {(app.can.foreman || app.can.admin) && (
               <Btn kind="primary" icon="+" onClick={() => setFormOpen(true)}>Внести факт</Btn>
@@ -80,7 +81,7 @@ export default function FactsJournal() {
           sub={Object.entries(totals.volume_by_unit || {}).map(([u, v]) => `${u}: ${nf(v, 1)}`).join(' · ') || '—'} />
       </div>
 
-      <Card title="Фильтры" flat>
+      <Card title={<Translate id="common.filters" />} flat>
         <div className="filters">
           <ActionSteps>
           <Field label="Период с"><DateInput value={from} onChange={(e) => { setFrom(e.target.value); setOffset(0); }} /></Field>
@@ -108,7 +109,7 @@ export default function FactsJournal() {
             <Select value={hidden} placeholder="Все" onChange={(e) => { setHidden(e.target.value); setOffset(0); }}
               options={[{ id: 'yes', title: 'Только скрытые' }, { id: 'no', title: 'Без скрытых' }]} />
           </Field>
-          <Field label="Поиск" className="grow">
+          <Field label={<Translate id="common.search" />} className="grow">
             <Input value={search} placeholder="Вид работ, место, прораб, описание"
               onChange={(e) => { setSearch(e.target.value); setOffset(0); }} />
           </Field>
