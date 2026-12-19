@@ -13,9 +13,13 @@ def format_rollcall(report: ShiftReport, *, correction: bool) -> str:
         f"• {row.worker.full_name if row.worker else f'#{row.worker_id}'} — {row.absence_reason}"
         for row in report.rollcall if not row.present
     ]
-    report_place = place_path(report.section, report.album, report.zone)
+
+    def short_place(section, album, zone):
+        return place_path(section, album, zone, max_parts=3)
+
+    report_place = short_place(report.section, report.album, report.zone)
     places = dict.fromkeys(
-        (place_path(row.section, row.album, row.zone) if not row.inherits_place else "")
+        (short_place(row.section, row.album, row.zone) if not row.inherits_place else "")
         or report_place for row in present
     )
     location = " / ".join(filter(None, places)) or report_place
@@ -24,7 +28,7 @@ def format_rollcall(report: ShiftReport, *, correction: bool) -> str:
         f"{heading} · {report.report_date:%d.%m.%Y} · {shift} смена",
         f"Прораб: {report.foreman.full_name}",
         f"По табелю: {len(report.rollcall)} · На выходе: {len(present)}",
-        f"Место работ: {site} — {location}" if location else f"Место работ: {site}",
+        f"Место работ: {location or site}",
         f"Фронт работ: {report.rollcall_front or 'не указан'}",
         *(["Отсутствуют:", *absent] if absent else ["Отсутствующих нет"]),
     ])

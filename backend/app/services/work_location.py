@@ -43,8 +43,8 @@ def set_place(row, ids):
         setattr(row, key, value)
 
 
-def place_path(section, album, zone=None):
-    """Show the full branch, keeping inconsistent historical references visible."""
+def place_path(section, album, zone=None, *, max_parts: int | None = None):
+    """Show the branch; optionally limit it to the last nodes."""
     zone = zone or (section.zone if section else None) or (
         album.section.zone if album and album.section else None)
     section = section or (album.section if album else None)
@@ -59,7 +59,7 @@ def place_path(section, album, zone=None):
         parts.append(section.name)
     if album:
         parts.append(album.code)
-    return " → ".join(parts)
+    return " → ".join(parts[-max_parts:] if max_parts is not None else parts)
 
 
 def zone_branch(db, zone_id):
