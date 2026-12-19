@@ -9,11 +9,54 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from app.database import Base, get_db
-from app.models import ShiftReport, ShiftRollcall, Site, User, Worker
+from app.models import DrawingAlbum, Section, ShiftReport, ShiftRollcall, Site, User, Worker, Zone
 from app.routers import reports
 from app.security import current_user
+from app.services.rollcall_message import format_rollcall
+from app.services.work_location import place_path
 
 CONFIRM = "/api/reports/1/rollcall/confirm"
+
+
+def test_message_shortens_each_location_and_keeps_short_paths():
+    root = Zone(id=1, name="Аэровокзальный комплекс")
+    building = Zone(id=2, name="Основное здание", parent=root)
+    section = Section(id=1, name="Секция 1", zone=building)
+    album = DrawingAlbum(id=1, code="КЖ-33", section=section)
+    other = Section(id=2, name="Секция 2")
+    report = SimpleNamespace(
+        shift="day", report_date=date(2026, 6, 1), foreman=SimpleNamespace(full_name="Прораб"),
+        site=SimpleNamespace(name="Аэропорт"), section=section, album=album, zone=building,
+        rollcall_front=None,
+        rollcall=[
+            SimpleNamespace(present=True, inherits_place=True),
+            SimpleNamespace(present=True, inherits_place=False, section=other, album=None, zone=None),
+            SimpleNamespace(present=True, inherits_place=True),
+        ],
+    )
+
+    message = format_rollcall(report, correction=False)
+    assert "Место работ: Основное здание → Секция 1 → КЖ-33 / Секция 2\n" in message
+    assert "Аэропорт" not in message
+    assert "Аэровокзальный комплекс" not in message
+
+
+def test_message_treats_arrow_in_name_as_part_of_branch():
+    root = Zone(id=1, name="Корень")
+    building = Zone(id=2, name="Основное здание", parent=root)
+    section = Section(id=1, name="Секция 1 → запад", zone=building)
+    album = DrawingAlbum(id=1, code="КЖ-33", section=section)
+    report = SimpleNamespace(
+        shift="day", report_date=date(2026, 6, 1), foreman=SimpleNamespace(full_name="Прораб"),
+        site=SimpleNamespace(name="Аэропорт"), section=section, album=album, zone=building,
+        rollcall_front=None, rollcall=[],
+    )
+    assert "Место работ: Основное здание → Секция 1 → запад → КЖ-33\n" in format_rollcall(
+        report, correction=False
+    )
+    assert place_path(section, album, building) == (
+        "Корень → Основное здание → Секция 1 → запад → КЖ-33"
+    )
 
 
 @pytest.fixture
