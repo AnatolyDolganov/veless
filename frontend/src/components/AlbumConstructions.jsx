@@ -1,3 +1,4 @@
+import { Translate } from '../i18n';
 import { RecordPages, useMobileWorkflow } from './mobileWorkflow';
 import React, { useState } from 'react';
 import { useI18n } from '../i18n';
@@ -33,10 +34,8 @@ export function ConstructionList({ rows, materialsFor, canEdit, onEdit, onDelete
       </>;
     } },
     canEdit && { key: 'actions', title: '', render: (r) => <span className="btn-row">
-      <Btn sm onClick={() => onEdit(r)}>Изменить</Btn>
-      <Btn sm kind="ghost" onClick={() => window.confirm(`Удалить «${r.designation}»?`) && onDelete(r)}>
-        Удалить
-      </Btn>
+      <Btn sm onClick={() => onEdit(r)}><Translate id="common.edit" /></Btn>
+      <Btn sm kind="ghost" onClick={() => window.confirm(`Удалить «${r.designation}»?`) && onDelete(r)}><Translate id="common.delete" /></Btn>
     </span> },
   ].filter(Boolean)} />;
 }
@@ -57,7 +56,7 @@ export function ConstructionForm({ item, rows, onClose, onSave }) {
           is_group: !!item.is_group, member_ids: members }); }
         catch (e) { setError(errText(e)); }
         finally { setBusy(false); }
-      }}>Сохранить</Btn>}>
+      }}><Translate id="common.save" /></Btn>}>
     {error && <Notice kind="err">{error}</Notice>}
     <Field label="Наименование конструкции"><Input value={name} maxLength={255}
       onChange={(e) => setName(e.target.value)} /></Field>

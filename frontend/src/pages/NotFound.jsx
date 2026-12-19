@@ -1,3 +1,4 @@
+import { Translate } from '../i18n';
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { Btn, Notice, PageHeader } from '../components/ui';
@@ -15,7 +16,7 @@ export default function NotFound() {
       </Notice>
       <Link className="btn primary" to={home}>На главную</Link>
       {' '}
-      <Btn kind="ghost" onClick={() => window.history.back()}>Назад</Btn>
+      <Btn kind="ghost" onClick={() => window.history.back()}><Translate id="common.back" /></Btn>
     </div>
   );
 }

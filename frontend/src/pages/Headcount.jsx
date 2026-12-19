@@ -1,5 +1,6 @@
 /* «Утренняя численность офиса» (п. 6): сколько людей на работах, где именно,
  * кто не подал перекличку, динамика за 7 дней. Прорабу экран недоступен (403). */
+import { Translate } from '../i18n';
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { download, dt, get, nf, todayIso, errText } from '../api';
@@ -45,7 +46,7 @@ export default function Headcount() {
             <Select value={shift} style={{ width: 120 }} placeholder="Обе смены"
               options={[{ id: 'day', title: 'День' }, { id: 'night', title: 'Ночь' }]}
               onChange={(e) => setShift(e.target.value)} />
-            <Btn kind="ghost" icon="⟳" onClick={reload}>Обновить</Btn>
+            <Btn kind="ghost" icon="⟳" onClick={reload}><Translate id="common.refresh" /></Btn>
             <Btn icon="⬇" onClick={exportXlsx}>Excel</Btn>
             <Btn kind="ghost" onClick={() => window.open(`/api/headcount/print?on_date=${date}${shift ? `&shift=${shift}` : ''}`, '_blank')}>
               Печать A4
@@ -69,7 +70,7 @@ export default function Headcount() {
           kind={data.missing_rollcall.length ? 'err' : 'ok'} />
       </div>
 
-      <Card title="Фильтры" flat>
+      <Card title={<Translate id="common.filters" />} flat>
         <div className="filters">
           <Field label="Секция / подобъект">
             <Select value={section} placeholder="Все" onChange={(e) => setSection(e.target.value)}>
@@ -132,7 +133,7 @@ export default function Headcount() {
             options={[{ id: 7, title: '7 дней' }, { id: 14, title: '14 дней' }, { id: 30, title: '30 дней' }]} />
         )}>
         {sum.loading ? <Loading /> : (
-          <Table compact rows={(sum.data && sum.data.items) || []} empty="Нет данных" columns={[
+          <Table compact rows={(sum.data && sum.data.items) || []} empty={<Translate id="common.empty" />} columns={[
             { key: 'date', title: 'Дата' },
             { key: 'people', title: 'Людей', num: true },
             { key: 'hours', title: 'Часы', num: true, render: (r) => nf(r.hours, 1) },
@@ -146,7 +147,7 @@ export default function Headcount() {
       </Card>
 
       <Modal open={!!place} onClose={() => setPlace(null)} title={place ? place.place : ''}
-        footer={<Btn kind="ghost" onClick={() => setPlace(null)}>Закрыть</Btn>}>
+        footer={<Btn kind="ghost" onClick={() => setPlace(null)}><Translate id="common.close" /></Btn>}>
         {place && (
           <>
             <div className="pill-list" style={{ marginBottom: 10 }}>

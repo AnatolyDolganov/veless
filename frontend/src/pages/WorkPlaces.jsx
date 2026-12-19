@@ -1,5 +1,6 @@
 /* Место выполнения работ (п. 7): секции/подобъекты + альбомы РД с текущим
  * и прежними шифрами (КЖ 15.1 → КЖ-15.1 приводится сервером). */
+import { Translate } from '../i18n';
 import React, { useState } from 'react';
 import { del, get, nf, patch, post, errText, dmy } from '../api';
 import { useApp, useLoad, useToast } from '../store';
@@ -42,7 +43,7 @@ export default function WorkPlaces() {
         right={(
           <>
             <Check label="Показывать неактивные" checked={showInactive} onChange={(e) => setShowInactive(e.target.checked)} />
-            <Btn kind="ghost" icon="⟳" onClick={reload}>Обновить</Btn>
+            <Btn kind="ghost" icon="⟳" onClick={reload}><Translate id="common.refresh" /></Btn>
             {canEdit && <Btn icon="+" onClick={() => setForm({ kind: 'section' })}>Секция</Btn>}
             {canEdit && <Btn kind="primary" icon="+" onClick={() => setForm({ kind: 'album' })}>Альбом РД</Btn>}
           </>
@@ -59,7 +60,7 @@ export default function WorkPlaces() {
       </div>
 
       <Card title="Секции / подобъекты"
-        right={canEdit && <Btn sm icon="+" onClick={() => setForm({ kind: 'section' })}>Добавить</Btn>}>
+        right={canEdit && <Btn sm icon="+" onClick={() => setForm({ kind: 'section' })}><Translate id="common.add" /></Btn>}>
         <Table compact rows={sections} empty="Секций нет" columns={[
           { key: 'name', title: 'Название' },
           { key: 'code', title: 'Код' },
@@ -81,7 +82,7 @@ export default function WorkPlaces() {
 
       <Card title="Альбомы рабочей документации"
         subtitle="Шифр нормализуется: «КЖ 15.1» → «КЖ-15.1». Прежние шифры сохраняются и участвуют в поиске."
-        right={canEdit && <Btn sm kind="primary" icon="+" onClick={() => setForm({ kind: 'album' })}>Добавить</Btn>}>
+        right={canEdit && <Btn sm kind="primary" icon="+" onClick={() => setForm({ kind: 'album' })}><Translate id="common.add" /></Btn>}>
         <Table compact rows={albums} empty="Альбомов нет" columns={[
           { key: 'code', title: 'Текущий шифр', render: (r) => <b>{r.code}</b> },
           { key: 'former_codes', title: 'Прежние шифры', render: (r) => ((r.former_codes || []).length
@@ -137,13 +138,13 @@ function SectionForm({ open, onClose, onSave, item, zones }) {
     <Modal open={open} onClose={onClose} narrow title={item ? `Секция: ${item.name}` : 'Новая секция / подобъект'}
       footer={(
         <>
-          <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
+          <Btn kind="ghost" onClick={onClose}><Translate id="common.cancel" /></Btn>
           <Btn kind="primary" disabled={!f.name.trim()} onClick={() => onSave({
             name: f.name.trim(), code: f.code.trim() || null,
             zone_id: f.zone_id ? Number(f.zone_id) : null,
             is_subobject: !!f.is_subobject, sort_order: Number(f.sort_order || 0),
             is_active: !!f.is_active,
-          })}>Сохранить</Btn>
+          })}><Translate id="common.save" /></Btn>
         </>
       )}>
       <Field label="Название *"><Input value={f.name} onChange={(e) => set('name', e.target.value)} placeholder="Секция 5" /></Field>
@@ -177,14 +178,14 @@ function AlbumForm({ open, onClose, onSave, item, sections }) {
     <Modal open={open} onClose={onClose} title={item ? `Альбом: ${item.code}` : 'Новый альбом РД'}
       footer={(
         <>
-          <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
+          <Btn kind="ghost" onClick={onClose}><Translate id="common.cancel" /></Btn>
           <Btn kind="primary" disabled={!f.code.trim()} onClick={() => onSave({
             code: f.code.trim(), name: f.name.trim() || null, kind: f.kind.trim() || null,
             section_id: f.section_id ? Number(f.section_id) : null,
             former_codes: f.former_codes.split(',').map((x) => x.trim()).filter(Boolean),
             issued_at: f.issued_at || null, sort_order: Number(f.sort_order || 0),
             is_active: !!f.is_active,
-          })}>Сохранить</Btn>
+          })}><Translate id="common.save" /></Btn>
         </>
       )}>
       <div className="grid cols-2">

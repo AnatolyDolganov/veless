@@ -1,3 +1,4 @@
+import { Translate } from '../i18n';
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { dmy, dt, errText, get } from '../api';
@@ -42,8 +43,8 @@ export default function DailyHeadcount() {
     <PageHeader title="Численность за сутки"
       subtitle="Поданные данные на начало смены: ночь предыдущего дня + день выбранной даты"
       right={<>
-        <Field label="Дата"><DateInput min="0001-01-02" value={date || data?.date || ''} onChange={(e) => { setDate(e.target.value); setForeman(''); }} /></Field>
-        <Btn kind="ghost" icon="⟳" onClick={() => setRevision((n) => n + 1)}>Обновить</Btn>
+        <Field label={<Translate id="common.date" />}><DateInput min="0001-01-02" value={date || data?.date || ''} onChange={(e) => { setDate(e.target.value); setForeman(''); }} /></Field>
+        <Btn kind="ghost" icon="⟳" onClick={() => setRevision((n) => n + 1)}><Translate id="common.refresh" /></Btn>
       </>} />
     {loading && <Loading />}
     {error && <Notice kind="err">{errText(error)}</Notice>}

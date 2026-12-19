@@ -1,5 +1,6 @@
 /* Арматура (п. 9–11): три вкладки — Свод (2018 позиций по 18 альбомам),
  * Цех (журнал изготовления), разрезы изготовления и монтажа. */
+import { Translate } from '../i18n';
 import React, { useEffect, useState } from 'react';
 import SpecialtyPlanForm from '../components/SpecialtyPlanForm';
 import { WorkLocation, placeValue } from '../components/WorkLocation';
@@ -86,7 +87,7 @@ function SvodTab() {
             <Btn sm kind="ghost" onClick={() => admin('/api/rebar/reload', 'Свод перезагружен')}>Перезагрузить из XLSX</Btn>
           </>
         )}>
-        <Table compact rows={(albums.data && albums.data.items) || []} empty="Нет данных" columns={[
+        <Table compact rows={(albums.data && albums.data.items) || []} empty={<Translate id="common.empty" />} columns={[
           { key: 'album_code', title: 'Альбом' },
           { key: 'name', title: 'Название' },
           { key: 'former_codes', title: 'Прежние шифры', cls: 'detailed', render: (r) => (r.former_codes || []).join(', ') || '—' },
@@ -110,7 +111,7 @@ function SvodTab() {
       </Card>
 
       <Card title="По типам арматуры (Ø / класс)">
-        <Table compact rows={(materials.data && materials.data.items) || []} empty="Нет данных" columns={[
+        <Table compact rows={(materials.data && materials.data.items) || []} empty={<Translate id="common.empty" />} columns={[
           { key: 'name', title: 'Тип' },
           { key: 'diameter', title: 'Ø', num: true, render: (r) => nf(r.diameter, 0) },
           { key: 'grade', title: 'Класс' },
@@ -140,7 +141,7 @@ function SvodTab() {
               {(f.grades || []).map((g) => <option key={g} value={g}>{g}</option>)}
             </Select>
           </Field>
-          <Field label="Поиск" className="grow">
+          <Field label={<Translate id="common.search" />} className="grow">
             <Input value={search} placeholder="Позиция, конструкция, альбом (в т.ч. прежний шифр)"
               onChange={(e) => { setSearch(e.target.value); setOffset(0); }} />
           </Field>
@@ -197,7 +198,7 @@ function PositionModal({ pid, onClose }) {
   const { data, loading, error } = useLoad(() => get(`/api/rebar/positions/${pid}`), [pid]);
   return (
     <Modal open onClose={onClose} wide title={data ? `Позиция ${data.position_no} · ${data.album_code}` : 'Позиция'}
-      footer={<Btn kind="ghost" onClick={onClose}>Закрыть</Btn>}>
+      footer={<Btn kind="ghost" onClick={onClose}><Translate id="common.close" /></Btn>}>
       {loading && <Loading />}
       {error && <Notice kind="err">{errText(error)}</Notice>}
       {data && (
@@ -311,7 +312,7 @@ function ShopTab() {
             <Select value={source} placeholder="Любой" onChange={(e) => { setSource(e.target.value); setOffset(0); }}
               options={[{ id: 'import', title: 'Импорт из Excel' }, { id: 'manual', title: 'Ручной ввод' }]} />
           </Field>
-          <Field label="Поиск" className="grow">
+          <Field label={<Translate id="common.search" />} className="grow">
             <Input value={search} placeholder="Позиция, конструкция, бригада"
               onChange={(e) => { setSearch(e.target.value); setOffset(0); }} />
           </Field>
@@ -362,7 +363,7 @@ function ShopTab() {
 
       <Card title="Прогресс цеха по альбомам"
         subtitle={pr.period ? `Период ${pr.period.from} … ${pr.period.to}` : ''}>
-        <Table compact rows={pr.items || []} empty="Нет данных" columns={[
+        <Table compact rows={pr.items || []} empty={<Translate id="common.empty" />} columns={[
           { key: 'work_place_path', title: 'Место работ' },
           { key: 'name', title: 'Название' },
           { key: 'former_codes', title: 'Прежние шифры', cls: 'detailed', render: (x) => (x.former_codes || []).join(', ') || '—' },
@@ -479,8 +480,8 @@ function ShopRecordForm({ open, onClose, onSaved, item }) {
     <Modal open={open} onClose={onClose} title={item ? 'Правка записи цеха' : 'Изготовление арматурных деталей'}
       footer={(
         <>
-          <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
-          <Btn kind="primary" disabled={!f.position_id || !Number(f.count)} onClick={save}>Сохранить</Btn>
+          <Btn kind="ghost" onClick={onClose}><Translate id="common.cancel" /></Btn>
+          <Btn kind="primary" disabled={!f.position_id || !Number(f.count)} onClick={save}><Translate id="common.save" /></Btn>
         </>
       )}>
       <Notice>
@@ -609,7 +610,7 @@ function StockTab() {
               {(f.grades || []).map((g) => <option key={g} value={g}>{g}</option>)}
             </Select>
           </Field>
-          <Field label="Поиск" className="grow">
+          <Field label={<Translate id="common.search" />} className="grow">
             <Input value={search} placeholder="Конструкция, элемент, позиция" onChange={(e) => setSearch(e.target.value)} />
           </Field>
           <Field label=" ">
@@ -622,7 +623,7 @@ function StockTab() {
         subtitle="Клик по строке верхнего уровня — детализация (альбомы и позиции)">
         {rows.loading ? <Loading /> : (
           <Table compact rows={flat} rowKey={(r) => `${r.__parent || ''}-${r.key}`}
-            onRow={openDetail} empty="Нет данных" columns={[
+            onRow={openDetail} empty={<Translate id="common.empty" />} columns={[
               { key: 'title', title: 'Наименование', render: (r) => (
                 <span style={{ paddingLeft: r.__level ? 18 : 0 }}>{r.__level ? '└ ' : ''}{r.work_place_path && r.work_place_path !== r.title ? `${r.work_place_path} · ` : ''}{r.title}</span>
               ) },
@@ -662,7 +663,7 @@ function StockDetailModal({ cut, rowKey, title, onClose }) {
   const { data, loading, error } = useLoad(() => get('/api/rebar/stock/detail', { cut, key: rowKey }), [cut, rowKey]);
   return (
     <Modal open onClose={onClose} wide title={`Детализация: ${title}`}
-      footer={<Btn kind="ghost" onClick={onClose}>Закрыть</Btn>}>
+      footer={<Btn kind="ghost" onClick={onClose}><Translate id="common.close" /></Btn>}>
       {loading && <Loading />}
       {error && <Notice kind="err">{errText(error)}</Notice>}
       {data && (

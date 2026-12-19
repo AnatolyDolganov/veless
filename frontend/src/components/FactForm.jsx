@@ -1,3 +1,4 @@
+import { Translate } from '../i18n';
 import { RecordPages } from './mobileWorkflow';
 /* Форма факта выполнения: объём, место, отклонение, исполнители, техника,
  * материалы, арматурные позиции. Работает и без связи — запись уходит в
@@ -151,7 +152,7 @@ export default function FactForm({ open, onClose, onSaved, fact, refs, defaultDa
     <Modal steps open={open} onClose={onClose} wide title={fact ? `Факт #${fact.id}: ${fact.work_type}` : 'Новый факт выполнения'}
       footer={(
         <>
-          <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
+          <Btn kind="ghost" onClick={onClose}><Translate id="common.cancel" /></Btn>
           <Btn kind="primary" busy={busy} disabled={!f.work_type_id || shopType} onClick={save}>
             {fact ? 'Сохранить' : 'Записать факт'}
           </Btn>
@@ -181,7 +182,7 @@ export default function FactForm({ open, onClose, onSaved, fact, refs, defaultDa
             ))}
           </Select>
         </Field>
-        <Field label="Дата"><Input type="date" value={f.fact_date} disabled={!!fact}
+        <Field label={<Translate id="common.date" />}><Input type="date" value={f.fact_date} disabled={!!fact}
           onChange={(e) => set('fact_date', e.target.value)} /></Field>
         <Field label="Смена">
           <Select value={f.shift} disabled={!!fact} options={[{ id: 'day', title: 'День' }, { id: 'night', title: 'Ночь' }]}

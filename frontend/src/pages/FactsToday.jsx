@@ -1,5 +1,6 @@
 /* «Работы на сегодня» (п. 5.1): внесённые факты прораба.
  * Факт можно ввести и без связи — он уйдёт в офлайн-очередь. */
+import { Translate } from '../i18n';
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { get, del, nf, shiftIso, todayIso, errText, dmy } from '../api';
@@ -38,7 +39,7 @@ export default function FactsToday() {
     return (
       <div>
         <PageHeader title="Работы на сегодня" subtitle={data.message}
-          right={<Btn kind="ghost" icon="⟳" onClick={reload}>Обновить</Btn>} />
+          right={<Btn kind="ghost" icon="⟳" onClick={reload}><Translate id="common.refresh" /></Btn>} />
         <Notice kind="warn" title="Раздел прораба">
           «Работы на сегодня» — экран прораба: внесённые факты за день.
           Офису доступны сводные разделы.
@@ -70,7 +71,7 @@ export default function FactsToday() {
             <DateInput value={date} max={shiftIso(14)} onChange={(e) => setDate(e.target.value)} />
             <Select value={shift} style={{ width: 110 }} onChange={(e) => setShift(e.target.value)}
               options={[{ id: 'day', title: 'День' }, { id: 'night', title: 'Ночь' }]} />
-            <Btn kind="ghost" icon="⟳" onClick={reload}>Обновить</Btn>
+            <Btn kind="ghost" icon="⟳" onClick={reload}><Translate id="common.refresh" /></Btn>
             <Btn kind="primary" icon="+" onClick={() => setForm({})}>Внести факт</Btn>
           </>
         )} />

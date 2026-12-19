@@ -1,3 +1,4 @@
+import { Translate } from '../i18n';
 import { ActionSteps, RecordPages } from '../components/mobileWorkflow';
 import ShopProductionDetails from '../components/ShopProductionDetails';
 /* Карточка отчёта за смену: просмотр всеми блоками, проверка/возврат офисом,
@@ -92,7 +93,7 @@ function ReportDetailForId({ rid }) {
         right={(
           <>
             <Badge kind={KIND[d.status]}>{d.status_title}</Badge>
-            <Btn kind="ghost" icon="⟳" onClick={reload}>Обновить</Btn>
+            <Btn kind="ghost" icon="⟳" onClick={reload}><Translate id="common.refresh" /></Btn>
             <Btn icon="⬇" onClick={() => file('shift.xlsx', 'otchet-za-smenu.xlsx')}>Отчёт за смену (XLSX)</Btn>
             <Btn kind="ghost" onClick={printReport}>Печать A4</Btn>
             {d.can_edit && (
@@ -219,7 +220,7 @@ function ReportDetailForId({ rid }) {
             <Btn kind="ghost" onClick={() => file('full.xlsx', 'otchet-polnyy.xlsx')}>Полный отчёт</Btn>
             <Btn kind="ghost" onClick={() => file('machinery.xlsx', 'mashino-chasy.xlsx')}>Машино-часы</Btn>
             <Btn kind="ghost" onClick={() => file('timesheet.xlsx', 'tabel.xlsx')}>Табель</Btn>
-            <Btn kind="ghost" onClick={printReport}>Печать</Btn>
+            <Btn kind="ghost" onClick={printReport}><Translate id="common.print" /></Btn>
           </div>
           <div className="tiny muted" style={{ marginTop: 8 }}>
             Форма «Отчёт за смену» — мастер-шаблон заказчика: сквозная нумерация, субпозиции в кг,
@@ -305,8 +306,8 @@ function ReportDetailForId({ rid }) {
 
       <Modal open={!!deleteOpen} onClose={deleting ? undefined : () => setDeleteOpen(false)}
         narrow title="Удаление отчёта за смену" footer={<>
-          <Btn kind="ghost" disabled={deleting} onClick={() => setDeleteOpen(false)}>Отмена</Btn>
-          <Btn kind="danger" busy={deleting} onClick={removeReport}>Удалить</Btn>
+          <Btn kind="ghost" disabled={deleting} onClick={() => setDeleteOpen(false)}><Translate id="common.cancel" /></Btn>
+          <Btn kind="danger" busy={deleting} onClick={removeReport}><Translate id="common.delete" /></Btn>
         </>}>
         <p>Удалить отчёт за {d.report_date} ({d.shift === 'night' ? 'ночь' : 'день'}) прораба {d.foreman}?</p>
         <p>Перекличка, табель и факты выполнения из этого отчёта будут удалены. Самостоятельные факты и записи журнала цеха сохранятся.</p>
@@ -316,7 +317,7 @@ function ReportDetailForId({ rid }) {
       <Modal open={returnOpen} onClose={() => setReturnOpen(false)} narrow title="Возврат отчёта на доработку"
         footer={(
           <>
-            <Btn kind="ghost" onClick={() => setReturnOpen(false)}>Отмена</Btn>
+            <Btn kind="ghost" onClick={() => setReturnOpen(false)}><Translate id="common.cancel" /></Btn>
             <Btn kind="danger" busy={busy} disabled={reason.trim().length < 3} onClick={async () => {
               await act(`/api/reports/${rid}/return`, { reason: reason.trim() }, 'Отчёт возвращён прорабу');
               setReturnOpen(false);
@@ -403,7 +404,7 @@ function CatalogDecisionModal({ entry, onClose, onSave }) {
   const matches = (refs.data?.items || []).filter((r) => !r.is_shop && r.unit_id === Number(unitId));
   return <Modal open narrow onClose={busy ? () => {} : onClose} title={`Проверка: ${entry.label}`}
     footer={<>
-      <Btn disabled={busy} onClick={onClose}>Отмена</Btn>
+      <Btn disabled={busy} onClick={onClose}><Translate id="common.cancel" /></Btn>
       <Btn kind="primary" busy={busy} disabled={action === 'reject' ? !reason.trim() :
         !unitId || (action === 'link' ? !matches.some((r) => r.id === Number(refId)) : !name.trim())}
         onClick={async () => {

@@ -1,4 +1,5 @@
 /* Пользователи: создание, отключение, удаление и сброс пароля. */
+import { Translate } from '../i18n';
 import React, { useState } from 'react';
 import { del, dt, get, patch, post, errText } from '../api';
 import { useApp, useLoad } from '../store';
@@ -143,7 +144,7 @@ function UserForm({ user, roles, orgs, sections, onCancel, onSaved }) {
         <Field label="E-mail"><Input value={form.email} onChange={(e) => set('email', e.target.value)} /></Field>
       </div>
       <div className="row end" style={{ gap: 8, marginTop: 14 }}>
-        <Btn kind="ghost" type="button" onClick={onCancel}>Отмена</Btn>
+        <Btn kind="ghost" type="button" onClick={onCancel}><Translate id="common.cancel" /></Btn>
         <Btn type="submit" loading={busy}>{isNew ? 'Создать' : 'Сохранить'}</Btn>
       </div>
     </form>
@@ -166,7 +167,7 @@ function PasswordModal({ user, onClose, onDone }) {
   return (
     <Modal open={!!user} onClose={onClose} narrow title={`Новый пароль · ${user ? user.full_name : ''}`}
       footer={<div className="row end" style={{ gap: 8 }}>
-        <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
+        <Btn kind="ghost" onClick={onClose}><Translate id="common.cancel" /></Btn>
         <Btn loading={busy} onClick={submit}>Сбросить пароль</Btn>
       </div>}>
       <form onSubmit={submit}>
@@ -194,7 +195,7 @@ function DeleteUserModal({ user, onClose, onDone }) {
   };
   return <Modal open title={`Удаление пользователя · ${user.full_name}`} onClose={busy ? undefined : onClose}
     footer={<div className="row end" style={{ gap: 8 }}>
-      <Btn kind="ghost" disabled={busy} onClick={onClose}>Отмена</Btn>
+      <Btn kind="ghost" disabled={busy} onClick={onClose}><Translate id="common.cancel" /></Btn>
       <Btn kind="danger" busy={busy} onClick={submit}>Удалить аккаунт</Btn>
     </div>}>
     {error && <Notice kind="err">{error}</Notice>}
@@ -289,7 +290,7 @@ export default function Users() {
           { key: 'is_active', title: 'Статус', render: (r) => (r.is_active ? <Badge kind="ok">активен</Badge> : <Badge kind="err">отключён</Badge>) },
           can.admin && { key: 'a', title: 'Действия', render: (r) => (
             <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-              <Btn sm kind="ghost" onClick={() => setEditing(r)}>Изменить</Btn>
+              <Btn sm kind="ghost" onClick={() => setEditing(r)}><Translate id="common.edit" /></Btn>
               <Btn sm kind="ghost" onClick={() => setPw(r)}>🔑 Пароль</Btn>
               {!r.code && (
                 <Btn sm kind="ghost" onClick={() => act(() => post(`/api/users/${r.id}/auto-code`))}>Шифр</Btn>
@@ -301,7 +302,7 @@ export default function Users() {
                 : <Btn sm kind="ghost" onClick={() => act(() => post(`/api/users/${r.id}/activate`))}>Включить</Btn>}
               <Btn sm kind="ghost" disabled={me && me.id === r.id}
                 title={me && me.id === r.id ? 'Себя удалить нельзя' : ''}
-                onClick={() => setDeleting(r)}>Удалить</Btn>
+                onClick={() => setDeleting(r)}><Translate id="common.delete" /></Btn>
             </div>) },
         ].filter(Boolean)} />
       )}

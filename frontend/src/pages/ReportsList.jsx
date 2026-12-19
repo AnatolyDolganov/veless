@@ -1,3 +1,4 @@
+import { Translate } from '../i18n';
 import { ActionSteps } from '../components/mobileWorkflow';
 /* Реестр отчётов прорабов: офис видит всех, прораб — только свои. */
 import React, { useEffect, useState } from 'react';
@@ -44,7 +45,7 @@ export default function ReportsList() {
     <div>
       <PageHeader title="Отчёты прорабов"
         subtitle={data ? `Период ${data.period.from} … ${data.period.to} · найдено ${data.total}` : ''}
-        right={<Btn kind="ghost" icon="⟳" onClick={reload}>Обновить</Btn>} />
+        right={<Btn kind="ghost" icon="⟳" onClick={reload}><Translate id="common.refresh" /></Btn>} />
 
       <ActionSteps>
       {error && <Notice kind="err">{errText(error)}</Notice>}
@@ -56,7 +57,7 @@ export default function ReportsList() {
         <Kpi label="Возвращены" value={byStatus.returned || 0} kind={(byStatus.returned || 0) ? 'err' : undefined} />
       </div>
 
-      <Card title="Фильтры" flat>
+      <Card title={<Translate id="common.filters" />} flat>
         <div className="filters">
           <ActionSteps>
           <Field label="Период с"><DateInput value={from} onChange={(e) => setFrom(e.target.value)} /></Field>
@@ -78,7 +79,7 @@ export default function ReportsList() {
           <Field label="Поиск по прорабу / шифру" className="grow">
             <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Фамилия или ПС-01" />
           </Field>
-          <Btn onClick={reload}>Применить</Btn>
+          <Btn onClick={reload}><Translate id="common.apply" /></Btn>
           </ActionSteps>
         </div>
       </Card>

@@ -1,3 +1,4 @@
+import { Translate } from '../i18n';
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { get, nf, shiftIso, todayIso, errText } from '../api';
@@ -19,7 +20,7 @@ export default function Progress() {
       <PageHeader title="Прогресс объекта" subtitle="Прогресс по РД за всё время"
         right={(
           <>
-            <Btn kind="ghost" icon="⟳" onClick={prog.reload}>Обновить</Btn>
+            <Btn kind="ghost" icon="⟳" onClick={prog.reload}><Translate id="common.refresh" /></Btn>
             <Link className="btn" to="/reports-center">Центр отчётов</Link>
           </>
         )} />
@@ -57,7 +58,7 @@ export default function Progress() {
       </Card>
 
       <Card title="Альбомы РД: армирование и бетон">
-        <Table compact rows={p.albums || []} empty="Нет данных" columns={[
+        <Table compact rows={p.albums || []} empty={<Translate id="common.empty" />} columns={[
           { key: 'album', title: 'Альбом' },
           { key: 'name', title: 'Название' },
           { key: 'section', title: 'Секция' },

@@ -1,3 +1,4 @@
+import { Translate } from '../i18n';
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { errText, get, nf, patch, upload } from '../api';
@@ -39,7 +40,7 @@ function List({ title, rows, columns, keyFor }) {
 
 function Pages({ page, pages, setPage }) {
   return <div className="btn-row">
-    <Btn sm disabled={page === 0} onClick={() => setPage(page - 1)}>Назад</Btn>
+    <Btn sm disabled={page === 0} onClick={() => setPage(page - 1)}><Translate id="common.back" /></Btn>
     <span>Страница {page + 1} из {pages}</span>
     <Btn sm disabled={page + 1 >= pages} onClick={() => setPage(page + 1)}>Далее</Btn>
   </div>;
@@ -94,7 +95,7 @@ function CorrectRow({ row, fields, action, onClose, onSaved }) {
         <Btn kind="primary" type="submit" busy={busy} disabled={!reason.trim() || (edit && !Object.keys(values).length)}>
           {edit ? 'Сохранить правку' : action === 'exclude' ? 'Исключить из учёта' : 'Вернуть в учёт'}
         </Btn>
-        <Btn onClick={onClose} disabled={busy}>Отмена</Btn>
+        <Btn onClick={onClose} disabled={busy}><Translate id="common.cancel" /></Btn>
       </div>
     </form>
   </Modal>;

@@ -8,6 +8,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 
 import dailyLocale from './dailyLocale.json';
+import interfaceLocale from './interfaceLocale.json';
 
 export const LANGS = [
   { code: 'ru', title: 'Русский', short: 'RU' },
@@ -591,15 +592,18 @@ const ky = {
 
 const DICTS = { ru, sr, kk, uz, tg, ky };
 
-const I18nCtx = createContext({ lang: 'ru', t: (k) => k, setLang: () => {} });
+function translate(code, key, vars) {
+  let s = interfaceLocale[code][key] || dailyLocale[code][key] || DICTS[code][key]
+    || interfaceLocale.ru[key] || dailyLocale.ru[key] || ru[key] || key;
+  if (vars) Object.entries(vars).forEach(([k, v]) => { s = s.replace(`{${k}}`, v); });
+  return s;
+}
+
+const I18nCtx = createContext({ lang: 'ru', t: (key, vars) => translate('ru', key, vars), setLang: () => {} });
 
 export function I18nProvider({ children, lang, onLangChange }) {
   const code = DICTS[lang] ? lang : 'ru';
-  const t = useCallback((key, vars) => {
-    let s = dailyLocale[code][key] || DICTS[code][key] || dailyLocale.ru[key] || ru[key] || key;
-    if (vars) Object.entries(vars).forEach(([k, v]) => { s = s.replace(`{${k}}`, v); });
-    return s;
-  }, [code]);
+  const t = useCallback((key, vars) => translate(code, key, vars), [code]);
   const value = useMemo(() => ({ lang: code, t, setLang: onLangChange || (() => {}) }),
     [code, t, onLangChange]);
   useEffect(() => { document.documentElement.lang = code; }, [code]);
@@ -607,6 +611,11 @@ export function I18nProvider({ children, lang, onLangChange }) {
 }
 
 export function useI18n() { return useContext(I18nCtx); }
+
+export function Translate({ id }) {
+  const { t } = useI18n();
+  return t(id);
+}
 
 export const STATUS_KEYS = {
   draft: 'status.draft', submitted: 'status.submitted', verified: 'status.verified',
