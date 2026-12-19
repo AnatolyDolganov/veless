@@ -10,7 +10,7 @@ from .schemas import Group
 SPECS = {
     "spec_concrete": "Бетон", "spec_rebar": "Арматура", "spec_assembly": "Арматура",
     "spec_coupler": "Муфты", "spec_embedded": "Закладные", "spec_anchor": "Закладные",
-    "spec_aux": "Вспомогательные материалы",
+    "spec_aux": "Вспомогательные материалы", "spec_metal": "Металлопрокат",
 }
 SPEC_FIELDS = (
     "group", "element_mark", "parent_pos", "pos", "name", "designation", "concrete_class", "concrete_grade",
@@ -51,7 +51,7 @@ def workbook(db, r, order_only):
         append(passport, (label, r[key]))
     aux_name = SPECS["spec_aux"]
     specs = {name: sheet(name, ("Лист", "Тип", *SPEC_HEADERS))
-             for name in dict.fromkeys(SPECS.values()) if name != aux_name}
+             for name in dict.fromkeys(SPECS.values()) if name not in (aux_name, SPECS["spec_metal"])}
     vrs = sheet("ВРС", ("Лист", "Область", "Марка", "Класс", "Диаметр", "Масса, кг", "Подытог", "Всего, кг", "Итого по классу, кг"))
     details = sheet("Детали", ("Лист", "Позиция", "Вариант", "Параметры", "Переменные"))
     findings = sheet("Проблемы", ("Лист", "Код", "Важность", "Позиция", "Описание", "Закрыто", "Обоснование"))

@@ -19,7 +19,7 @@ from .schemas import BBox, DetailSketch, Group, Placement, Provenance, SpecRow, 
 CIPHER = re.compile(r"[А-ЯA-Z]{2,8}\d{2}(?:\s*-\s*\d+){2}\s*-\s*[КK]Ж\s*-\s*\d+(?:\.\d+)?\s*-\s*РД", re.I)
 REF = re.compile(r"\b[КK]Ж\s*-\s*\d+(?:\.\d+)?\s*-\s*РД\b", re.I)
 SHEET_REF = re.compile(r"(?:см\.?\s*)?(?:лист(?:е|а)?|л\.)\s*(\d+)\b", re.I)
-DETAIL_PARAM = re.compile(r"\b([A-EАВСДЕ]|[xх]['′]?|[αβ]|d\s?оп|don)\s*=\s*(\d+(?:[.,]\d+)?(?:\s*\.\.\.\s*\d+(?:[.,]\d+)?)?|<вариан[^>]*>)", re.I)
+DETAIL_PARAM = re.compile(r"\b([A-EАВСДЕxх]['′]?|[αβ]|d\s?оп|don)\s*=\s*(\d+(?:[.,]\d+)?(?:\s*\.\.\.\s*\d+(?:[.,]\d+)?)?|<вариан[^>]*>)", re.I)
 PARAM_KEY = str.maketrans("АВСДЕх′", "ABCDE x'".replace(" ", ""))
 MM_PT = 72 / 25.4
 EDGE_TOL = 0.65
@@ -39,6 +39,7 @@ TABLE_PREFIXES = (
 SPEC_COLUMNS = {
     TableKind.spec_concrete: 6, TableKind.spec_rebar: 6, TableKind.spec_coupler: 6,
     TableKind.spec_embedded: 6, TableKind.spec_anchor: 7, TableKind.spec_assembly: 4, TableKind.spec_aux: 5,
+    TableKind.spec_metal: 6,
 }
 COLUMN_MARK = r"[кk]м?\s*\d+(?:\.\d+)?[а-я]?"
 COLUMN_SPEC = re.compile(rf"спецификация на колонну\s+({COLUMN_MARK})(?!\w)", re.I)
@@ -335,6 +336,8 @@ def title_kind(line):
         return TableKind.spec_assembly
     if ANCHOR_LAYOUT.fullmatch(s):
         return TableKind.spec_anchor
+    if METAL_PROFILE_SPEC.fullmatch(s):
+        return TableKind.spec_metal
     if AUX_SPEC.match(s):
         return TableKind.spec_aux
     for prefix, kind in TABLE_PREFIXES:
@@ -501,6 +504,92 @@ def extract_anchor_layout(table, grid, words):
         rows.append(SpecRow(pos=mark, designation=mark, name=clean(name), group=Group.assembly, qty=qty, unit="шт",
                             prov=Provenance(page=table.prov.page, bbox=(grid.xs[0], top, grid.xs[-1], bottom),
                                             raw=" | ".join(map(value, cells)))))
+    table.rows = rows
+    return bool(rows)
+
+
+def partial_rules(grid, horizontal, left_col, right_col):
+    """Rules inside merged outer cells are still boundaries for detail rows."""
+    return {y for y, left, right in horizontal
+            if grid.ys[1] < y < grid.ys[-1]
+            and abs(left - grid.xs[left_col]) <= EDGE_TOL
+            and abs(right - grid.xs[right_col]) <= EDGE_TOL}
+
+
+def extract_support_parts(table, grid, words, lines, horizontal, unread):
+    xs = grid.xs
+    headings = [clean(value(cell).replace("\n", " ")).casefold() for cell in grid.cells(words, *grid.ys[:2])]
+    if len(headings) != 6 or not headings[0].startswith("марка") or headings[1] != "поз. дет.":
+        return False
+    rules = partial_rules(grid, horizontal, 1, 5)
+    drawing_marks = {canon_mark(m[1]) for line in lines
+                     if line.y > grid.ys[-1]
+                     and (m := re.fullmatch(r"каркас\s+(кр\d+(?:\.\d+)?)", clean(line.text), re.I))}
+    rows = []
+    for top, bottom in zip(grid.ys[1:], grid.ys[2:]):
+        block = grid.cells(words, top, bottom)
+        if not any(block):
+            continue
+        mark = canon_mark(value(block[0]))
+        mass = number(block[-1])
+        if not re.fullmatch(r"кр\d+(?:\.\d+)?", mark, re.I) or mass is None:
+            return False
+        mismatch = bool(drawing_marks - {mark})
+        message = f"Марка в таблице: {mark}; на схеме: {', '.join(sorted(drawing_marks))}" if mismatch else None
+        spans = [top, *sorted(y for y in rules if top < y < bottom), bottom]
+        for a, b in zip(spans, spans[1:]):
+            _, pos, name, qty, unit_mass, _ = grid.cells(words, a, b)
+            if not any((pos, name, qty, unit_mass)):
+                continue
+            name = clean(value(name))
+            detail = re.fullmatch(r"Ø(\d+)\s+(.+?)\s+[LЛ]\s*=\s*(\d+)", canon_diameter(name), re.I)
+            count, weight = number(qty), number(unit_mass)
+            pos = canon_mark(value(pos))
+            if (not MARK.fullmatch(pos) or not detail or not CLASS_RE.fullmatch(detail[2])
+                    or int(detail[1]) <= 0 or int(detail[3]) <= 0
+                    or count is None or count <= 0 or count != count.to_integral_value() or weight is None):
+                return False
+            note = "; ".join(filter(None, (message, f"Масса каркаса по таблице: {value(block[-1])} кг"))) if not rows else message
+            rows.append(SpecRow(pos=pos, parent_pos=mark, name=name, qty=count, unit="шт", group=Group.details,
+                                diameter_mm=int(detail[1]), steel_class=canon_class(detail[2]),
+                                length_mm=int(detail[3]), mass_unit_kg=weight, note=note, uncertain=mismatch,
+                                prov=Provenance(page=table.prov.page, bbox=(xs[1], a, xs[5], b),
+                                                raw=" | ".join((mark, pos, name, value(qty), value(unit_mass))))))
+        if message:
+            unread.append(message)
+    table.rows = rows
+    return bool(rows)
+
+
+def extract_metal(table, grid, words, horizontal):
+    headers = [clean(value(cell).replace("\n", " ")).casefold() for cell in grid.cells(words, *grid.ys[:2])]
+    if len(headers) != 6 or not (headers[0].startswith("наименование профиля") and headers[3] == "поз."
+                                and headers[4].startswith("масса")):
+        return False
+    rules = partial_rules(grid, horizontal, 1, 6)
+    rows = []
+    for top, bottom in zip(grid.ys[1:], grid.ys[2:]):
+        profile = clean(value(grid.cells(words, top, bottom)[0]).replace("\n", " "))
+        spans = [top, *sorted(y for y in rules if top < y < bottom), bottom]
+        for a, b in zip(spans, spans[1:]):
+            cells = grid.cells(words, a, b)
+            values = [clean(value(cell).replace("\n", " ")) for cell in cells]
+            _, material, size, pos, mass, other_mass = values
+            if values == ["1", "2", "3", "4", "5", "6"] or not any(values[1:]):
+                continue
+            # Subtotals and breakdowns by grade have no profile dimensions.
+            if not size:
+                if not profile or profile.casefold().startswith(("всего", "в том числе")) or material.casefold().startswith("итого"):
+                    continue
+                return False
+            if not (profile and material and pos.isdecimal() and number(cells[4]) is not None):
+                return False
+            note = f"Масса по ведомости: {mass}"
+            if other_mass and other_mass != mass:
+                note += f"; последняя графа: {other_mass}"
+            rows.append(SpecRow(pos=pos, name=f"{profile} · {size}", designation=material,
+                                group=Group.materials, note=note, prov=Provenance(page=table.prov.page,
+                                bbox=(grid.xs[0], a, grid.xs[-1], b), raw=" | ".join((profile, *values[1:])))))
     table.rows = rows
     return bool(rows)
 
@@ -900,7 +989,7 @@ def read_tables(page, words, lines, index):
         if clean(caption.text).casefold() != "ведомость спецификаций":
             continue
         grid = find_grid(caption, horizontal, vertical, None, words)
-        if grid and tuple(clean(value(cell)).casefold() for cell in grid.cells(words, *grid.ys[:2])) == (
+        if grid and tuple(clean(value(cell).replace("\n", " ")).casefold() for cell in grid.cells(words, *grid.ys[:2])) == (
             "лист", "наименование", "примечание",
         ):
             index_boxes.append(grid.box)
@@ -952,6 +1041,12 @@ def read_tables(page, words, lines, index):
             success = extract_vrs(table, grid, inside, vertical, overlay_layers, unread)
         elif kind == TableKind.spec_aux:
             success = extract_aux(table, grid, inside)
+        elif kind == TableKind.spec_metal:
+            success = extract_metal(table, grid, inside, horizontal)
+        elif kind == TableKind.spec_rebar and SUPPORT_SPEC.match(clean(raw)) and len(grid.xs) == 7 and (
+            clean(value(grid.cells(inside, *grid.ys[:2])[1]).replace("\n", " ")).casefold() == "поз. дет."
+        ):
+            success = extract_support_parts(table, grid, inside, lines, horizontal, unread)
         else:
             success = extract_spec(table, grid, inside, lines, unread)
             if kind == TableKind.spec_embedded and any("Наименоваание" in p.text for p in inside):
@@ -986,7 +1081,7 @@ def read_tables(page, words, lines, index):
     return tables, failed
 
 
-PLACEMENT = re.compile(r"([А-ЯA-Z]?\s*\d+(?:[.]\d+)?)\s*,\s*L\s*=\s*(\d+)(?:\s*\.\.\.\s*(\d+))?", re.I)
+PLACEMENT = re.compile(r"([А-ЯA-Z]?\s*\d+(?:[.]\d+)?\*?)\s*,\s*L\s*=\s*(\d+)(?:\s*\.\.\.\s*(\d+))?", re.I)
 SPACING = re.compile(r"шаг\s+(\d+)\b", re.I)
 
 

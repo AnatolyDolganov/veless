@@ -5,7 +5,7 @@ import re
 
 import pymupdf
 
-from .extract import CIPHER, METAL_PROFILE_SPEC, REF, SHEET_REF, page_words, placements_from, read_tables, stamp_from
+from .extract import CIPHER, REF, SHEET_REF, page_words, placements_from, read_tables, stamp_from
 from .normalize import UNCERTAIN, canon_cipher, clean
 from .pdf_text import repair_text_layer
 from .schemas import Document, Sheet
@@ -79,11 +79,6 @@ def parse_document(path: Path, *, filename: str | None = None, file_sha256: str 
                         message = (f"{table.title_raw}: {unread}." if unread else
                                    f"Не удалось разобрать таблицу: {table.title_raw}")
                         doc.issues.append(issue("E114", message, sheet, bbox=table.prov.bbox, kind=table.kind))
-                    for line in lines:
-                        if METAL_PROFILE_SPEC.match(clean(line.text)):
-                            doc.issues.append(issue("E114", f"Таблица «{line.text}» требует ручной проверки: "
-                                                    "разбор спецификаций металлопроката пока не поддерживается.",
-                                                    sheet, bbox=line.box))
                     doc.sheets.append(sheet)
                     if render:
                         render(page, index, sheet)

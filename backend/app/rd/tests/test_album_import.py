@@ -78,14 +78,23 @@ def test_column_schedules_keep_reference_concrete_out_of_quantities(tmp_path, mo
     assert len(starters.rows) == 28
     assert (starters.rows[0].pos, starters.rows[0].mass_total_kg) == ("Г44", Decimal("148.45"))
     assert (starters.rows[-1].pos, starters.rows[-1].mass_total_kg) == ("Г35", Decimal("124.65"))
-    unsupported, = [i for i in doc.issues if i.code == "E114"]
-    assert unsupported.sheet_no == 16 and "металлопроката" in unsupported.message
+    metal, = [t for s in doc.sheets if s.sheet_no == 16 for t in s.tables if t.kind == "spec_metal"]
+    assert [(r.pos, r.note) for r in metal.rows] == [
+        ("1", "Масса по ведомости: 0,048"), ("4", "Масса по ведомости: 0,105"),
+        ("7", "Масса по ведомости: 0,008"),
+    ]
+    assert all(r.group == "Материалы" and r.mass_total_kg is None for r in metal.rows)
+    assert not any(i.code == "E114" and i.sheet_no == 16 for i in doc.issues)
 
     revision = save_revision(doc, "committed")
     with staging.connection() as store:
         for order_only, reference_count in ((False, 9), (True, 0)):
             data = workbook(store, staging.revision(store, revision), order_only)
             export = load_workbook(BytesIO(data), read_only=True)
+            if order_only:
+                assert "Металлопрокат" not in export.sheetnames
+            else:
+                assert len(list(export["Металлопрокат"].values)) == 4
             rows = list(export["Арматура"].values)
             assert sum(row[2] == "Материалы" for row in rows) == reference_count
             export.close()

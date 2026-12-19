@@ -27,6 +27,44 @@ ROTATED_SAMPLE = SAMPLE.with_name("2026.12.15 АГА02-03226-001-КЖ-45-РД-Р
 FACADE_FOUNDATIONS_SAMPLE = SAMPLE.with_name("2026.12.15 АГА02-03226-001-КЖ-04-РД-РЕВ05.pdf")
 
 
+STARRED_MARKS_SAMPLE = SAMPLE.with_name("2026.12.11 АГА02-03226-001-КЖ-49-РД.pdf")
+
+
+def test_foundation_change_reads_frame_parts_without_guessing_the_parent():
+    doc = parse_document(SAMPLE.with_name("2026.12.16 АГА02-03226-001-КЖ-05-РД-Изм.1.pdf"))
+    sheet, = [s for s in doc.sheets if s.stamp.sheet_label == "11.1"]
+    table, = [t for t in sheet.tables if t.kind == "spec_rebar"]
+    assert [(r.pos, r.qty, r.length_mm) for r in table.rows] == [
+        ("а", 3, 1000), ("б", 6, 700), ("в", 3, 600),
+    ]
+    assert all(r.parent_pos == "Кр1" and r.uncertain for r in table.rows)
+    assert any(i.sheet_no == sheet.sheet_no and "на схеме: Кр5" in i.message for i in doc.issues)
+    assert not any(i.sheet_no == sheet.sheet_no and i.code == "E104" for i in doc.issues)
+
+
+def test_starred_marks_keep_specifications_sketches_and_placement_labels():
+    doc = parse_document(STARRED_MARKS_SAMPLE)
+    assert len(doc.sheets) == 13
+    assert not any(i.code == "E114" and i.sheet_no in (3, 8) for i in doc.issues)
+
+    slab = {row.pos: row for row in spec(doc, 3, "spec_rebar")}
+    assert set(slab) == {"П1", "П2", "П3", "П1*", "П1.1", "П1.1*", "Л1", "Л1.1"}
+    assert (slab["П1*"].qty, slab["П1.1*"].qty) == (D("461.69"), D("253.68"))
+    slab_sketches = {detail.pos: detail for detail in tables(doc, 3, "details")[0].details}
+    assert slab_sketches.keys() == slab.keys()
+    assert (slab_sketches["П1*"].params["A"], slab_sketches["П1*"].params["A'"]) == ("160", "210")
+    assert slab_sketches["П1.1*"].params["A'"] == "160"
+    slab_sheet = next(sheet for sheet in doc.sheets if sheet.sheet_no == 3)
+    assert any(p.pos == "П1*" and p.spacing_mm == 200 for p in slab_sheet.placements)
+
+    assert [(row.pos, row.qty, row.length_mm) for row in spec(doc, 8, "spec_rebar")] == [
+        ("Г1*", 4, 1555), ("Г1", 19, 1735), ("Г2*", 3, 3215), ("Г2", 20, 3395),
+    ]
+    assert {d.pos: d.params["A"] for d in tables(doc, 8, "details")[0].details} == {
+        "Г1": "1180", "Г1*": "1000", "Г2": "1180", "Г2*": "1000",
+    }
+
+
 def test_facade_foundations_revision_recovers_all_specifications():
     doc = parse_document(FACADE_FOUNDATIONS_SAMPLE)
     assert doc.revision == "05"

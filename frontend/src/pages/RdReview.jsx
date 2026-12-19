@@ -15,6 +15,7 @@ const KIND = {
   spec_concrete: 'Бетон', spec_rebar: 'Арматура', spec_coupler: 'Муфты',
   spec_embedded: 'Закладные', spec_anchor: 'Анкерные блоки', spec_assembly: 'Каркасы',
   spec_aux: 'Вспомогательные материалы',
+  spec_metal: 'Металлопрокат',
   vrs: 'ВРС', vrs_opening: 'ВРС · обрамление', details: 'Ведомость деталей',
 };
 const FIELDS = [
@@ -538,18 +539,19 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
           {!table && <p className="rd-empty">{data ? 'На этом листе нет таблиц.' : 'Загрузка позиций…'}</p>}
           {!!table?.rows.length && <div className="rd-table-scroll"><table className="rd-table">
             <thead><tr><th>Марка / группа</th><th>Наименование</th><th>Ø</th><th>Количество</th>
-              {table.kind !== 'spec_aux' && <th>{table.kind === 'spec_concrete' ? 'Объём работ по РД (м³)' : hasReferenceVolume ? 'Масса, кг / объём, м³' : 'Масса всего, кг'}</th>}
-              {table.kind === 'spec_aux' && <th>Примечание</th>}
+              {!['spec_aux', 'spec_metal'].includes(table.kind) && <th>{table.kind === 'spec_concrete' ? 'Объём работ по РД (м³)' : hasReferenceVolume ? 'Масса, кг / объём, м³' : 'Масса всего, кг'}</th>}
+              {['spec_aux', 'spec_metal'].includes(table.kind) && <th>Примечание</th>}
               <th>Проверка</th></tr></thead>
             <tbody>{table.rows.map((r) => (
               <tr key={r.id} className={focus?.id === r.id || hovered === r.id ? 'rd-selected' : ''}
                 onClick={() => setFocus({ id: r.id, bbox: r.prov.bbox })}
                 onMouseEnter={() => setHovered(r.id)} onMouseLeave={() => setHovered(null)}>
                 <td><button className="rd-link" onClick={() => setFocus({ id: r.id, bbox: r.prov.bbox })}>{r.pos}</button><small>{r.element_mark || r.parent_pos || r.group}</small></td>
-                <td>{r.name}{r.group === 'Материалы' && <small>Справочно, без переноса в объёмы</small>}
+                <td>{r.name}{table.kind === 'spec_metal' && r.designation && <small>{r.designation}</small>}
+                  {table.kind !== 'spec_metal' && table.kind !== 'spec_aux' && r.note && r.uncertain && <small>{r.note}</small>}{r.group === 'Материалы' && <small>Справочно, без переноса в объёмы</small>}
                   {r.uncertain && <span className="rd-pill rd-warning">Неопределённо</span>}</td>
                 <td>{label(r.diameter_mm)}</td><td>{r.qty ? `${r.qty} ${r.unit || ''}` : '—'}</td>
-                <td>{table.kind === 'spec_aux' ? label(r.note) : r.group === 'Материалы' && r.volume_m3 != null
+                <td>{['spec_aux', 'spec_metal'].includes(table.kind) ? label(r.note) : r.group === 'Материалы' && r.volume_m3 != null
                   ? `${r.volume_m3} м³` : label(r.volume_m3 ?? r.mass_total_kg)}</td>
                 <td>{r.verified ? <span title="Проверено">✓</span> : reviewing && <button disabled={busy} onClick={() =>
                   task(async () => { await post(`${BASE}/items/${r.id}/verify`); await refresh(); })}>Принять</button>}

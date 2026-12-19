@@ -105,7 +105,8 @@ def sheet_issues(sheet):
             yield issue("W107", "Деталь включена в общий итог вместе со сборочной единицей.", sheet, row)
 
     main, opening = mass_by_diameter(sheet, "main"), mass_by_diameter(sheet, "opening")
-    if rebar and (main or opening):
+    # Detail-only tables describe one assembly, while VRS can cover the whole sheet.
+    if any(not row.parent_pos for row in rebar) and (main or opening):
         specification = Counter()
         for row in rebar:
             if row.diameter_mm and row.mass_total_kg is not None and not row.parent_pos:
@@ -164,6 +165,8 @@ def nearby_accounts_for(delta, missing):
 
 def document_issues(doc):
     known = {s.sheet_no for s in doc.sheets}
+    fragments = [s.page_index + 1 for s in doc.sheets
+                 if s.sheet_no <= 0 and not s.stamp.sheet_label and s.stamp.title == "Фрагмент без штампа"]
     by_vrs_key = defaultdict(list)
     couplers = defaultdict(set)
     for sheet in doc.sheets:
@@ -177,7 +180,11 @@ def document_issues(doc):
                         couplers[r.pos].add(r.diameter_mm)
         missing = {int(m[1]) for note in sheet.notes for m in SHEET_REF.finditer(note)} - known
         for ref in sorted(missing):
-            yield issue("E110", f"В комплекте отсутствует лист {ref}.", sheet, target_sheet=ref)
+            message = f"В комплекте отсутствует лист {ref}."
+            if fragments:
+                pages = ", ".join(map(str, fragments))
+                message = f"Лист {ref} не распознан. Проверьте страницы PDF без номера листа: {pages}."
+            yield issue("E110", message, sheet, target_sheet=ref)
     for pos, diameters in couplers.items():
         if len(diameters) > 1:
             yield Issue(code="W111", severity="warning", pos=pos,
