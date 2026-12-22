@@ -85,6 +85,7 @@ from ..schemas import (
     SignIn,
     WorkItemIn,
 )
+from ..services.staff_codes import normalize_code_letter, split_code_letter
 from ..security import (
     ADMIN,
     ENGINEER,
@@ -471,25 +472,52 @@ def list_reports(db: DbDep, user=Depends(current_user), date_from: str | None = 
                  date_to: str | None = None, foreman_id: int | None = None,
                  status_: str | None = Query(default=None, alias="status"),
                  shift: str | None = None, search: str | None = None,
+                 code_letter: str | None = None, sort_by: Literal["date", "letter"] = "date",
                  limit: int = Query(default=200, le=2000), offset: int = 0):
     d1 = parse_date(date_from) or (_date.today() - timedelta(days=30))
     d2 = parse_date(date_to) or _date.today()
-    q = select(ShiftReport).where(ShiftReport.report_date.between(d1, d2))
+    conditions = [ShiftReport.report_date.between(d1, d2)]
     if is_foreman(user):
-        q = q.where(ShiftReport.foreman_id == user.id)
+        conditions.append(ShiftReport.foreman_id == user.id)
     elif foreman_id:
-        q = q.where(ShiftReport.foreman_id == foreman_id)
+        conditions.append(ShiftReport.foreman_id == foreman_id)
     if status_:
-        q = q.where(ShiftReport.status == status_)
+        conditions.append(ShiftReport.status == status_)
     if shift:
-        q = q.where(ShiftReport.shift == shift)
-    total = db.scalar(select(func.count()).select_from(q.subquery())) or 0
-    items = list(db.scalars(q.order_by(ShiftReport.report_date.desc(), ShiftReport.id.desc())
-                            .limit(limit).offset(offset)).all())
-    if search:
-        s = search.strip().lower()
-        items = [r for r in items if r.foreman and (
-            s in r.foreman.full_name.lower() or s in (r.foreman.code or "").lower())]
+        conditions.append(ShiftReport.shift == shift)
+    try:
+        letter = normalize_code_letter(code_letter)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    q = select(ShiftReport).where(*conditions)
+    if letter or sort_by == "letter":
+        # Apply letter filtering and ordering before pagination, including Cyrillic
+        # on SQLite where lower()/collations are not Unicode aware.
+        candidates = list(db.execute(
+            select(ShiftReport.id, User.code, User.full_name)
+            .outerjoin(User, ShiftReport.foreman_id == User.id).where(*conditions)
+            .order_by(ShiftReport.report_date.desc(), ShiftReport.id.desc())))
+        if letter:
+            candidates = [row for row in candidates if split_code_letter(row.code)[1] == letter]
+        if search:
+            term = search.strip().casefold()
+            candidates = [row for row in candidates if term in (row.full_name or "").casefold()
+                          or term in (row.code or "").casefold()]
+        if sort_by == "letter":
+            candidates.sort(key=lambda row: (split_code_letter(row.code)[1] is None,
+                                             split_code_letter(row.code)[1] or ""))
+        total = len(candidates)
+        ids = [row.id for row in candidates[max(offset, 0):max(offset, 0) + limit]]
+        by_id = {r.id: r for r in db.scalars(q.where(ShiftReport.id.in_(ids)))} if ids else {}
+        items = [by_id[rid] for rid in ids if rid in by_id]
+    else:
+        total = db.scalar(select(func.count()).select_from(q.subquery())) or 0
+        items = list(db.scalars(q.order_by(ShiftReport.report_date.desc(), ShiftReport.id.desc())
+                                .limit(limit).offset(offset)).all())
+        if search:
+            s = search.strip().lower()
+            items = [r for r in items if r.foreman and (
+                s in r.foreman.full_name.lower() or s in (r.foreman.code or "").lower())]
     return {
         "items": [report_dict(db, r, full=False) for r in items],
         "total": int(total), "limit": limit, "offset": offset,

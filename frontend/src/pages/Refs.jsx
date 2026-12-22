@@ -4,7 +4,7 @@ import { Translate } from '../i18n';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { del, get, nf, patch, post, errText } from '../api';
-import { useLoad, useToast } from '../store';
+import { useApp, useLoad, useToast } from '../store';
 import { useRefs } from '../data';
 import {
   Badge, Btn, Card, Check, Field, Input, Kpi, Loading, Modal, Notice, Num, PageHeader,
@@ -12,7 +12,7 @@ import {
 } from '../components/ui';
 
 const LABELS = {
-  name: 'Название', code: 'Код', kind: 'Тип',
+  name: 'Название', code: 'Код', kind: 'Тип', code_prefix: 'Сокращение организации',
   is_active: 'Активна', is_hidden: 'Скрытые работы', is_rebar: 'Арматурные',
   unit_id: 'Единица', material_type_id: 'Тип материала', organization_id: 'Организация',
   machinery_type_id: 'Тип техники', position_id: 'Должность', category_id: 'Категория вида работ',
@@ -27,7 +27,7 @@ const STAFF_META = {
 const POSITION_TYPES = [{ id: 'worker', title: 'Рабочая специальность' },
   { id: 'itr', title: 'ИТР / руководитель' }];
 const META = {
-  organizations: { text: ['name'], bool: ['is_active'] },
+  organizations: { text: ['name', 'code_prefix'], bool: ['is_active'] },
   positions: { text: ['name', 'kind'], bool: ['is_active'] },
   specialities: { text: ['name', 'code'], bool: ['is_active'] },
   units: { text: ['name', 'code'], bool: ['is_active'] },
@@ -56,6 +56,7 @@ const PAGE = 100;
 
 export default function Refs() {
   const { toast } = useToast();
+  const { can } = useApp();
   const { refs, reload: reloadRefs } = useRefs();
   const catalog = useLoad(() => get('/api/refs/catalog'), []);
   const [resource, setResource] = useState('work-types');
@@ -224,7 +225,7 @@ export default function Refs() {
       </div>
 
       {form && (
-        <RefForm open resource={resource} meta={meta} item={form.item} fkOptions={fkOptions}
+        <RefForm open resource={resource} meta={meta} item={form.item} fkOptions={fkOptions} canAdmin={can.admin}
           onClose={() => setForm(null)}
           onSaved={() => { setForm(null); list.reload(); catalog.reload(); reloadRefs(); }} />
       )}
@@ -232,7 +233,7 @@ export default function Refs() {
   );
 }
 
-function RefForm({ open, onClose, onSaved, resource, meta, item, fkOptions }) {
+function RefForm({ open, onClose, onSaved, resource, meta, item, fkOptions, canAdmin }) {
   const { toast } = useToast();
   const initial = useMemo(() => {
     const o = {};
@@ -252,6 +253,7 @@ function RefForm({ open, onClose, onSaved, resource, meta, item, fkOptions }) {
   const save = async () => {
     const body = {};
     Object.entries(f).forEach(([k, v]) => {
+      if (resource === 'organizations' && k === 'code_prefix' && !canAdmin) return;
       if ((meta.bool || []).includes(k)) body[k] = !!v;
       else if ((meta.num || []).includes(k)) body[k] = v === '' ? null : Number(v);
       else if (Object.keys(meta.fk || {}).includes(k)) body[k] = v ? Number(v) : null;
@@ -281,7 +283,7 @@ function RefForm({ open, onClose, onSaved, resource, meta, item, fkOptions }) {
           <Field key={k} label={LABELS[k] || k}>
             {resource === 'positions' && k === 'kind' ? (
               <Select value={f[k]} options={POSITION_TYPES} onChange={(e) => set(k, e.target.value)} />
-            ) : <Input value={f[k] || ''} onChange={(e) => set(k, e.target.value)} />}
+            ) : <Input value={f[k] || ''} disabled={resource === 'organizations' && k === 'code_prefix' && !canAdmin} onChange={(e) => set(k, e.target.value)} />}
           </Field>
         ))}
         {Object.entries(meta.fk || {}).map(([k, r]) => (

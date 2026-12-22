@@ -17,7 +17,7 @@ const ICON = {
   bell: '🔔', timesheet: '🕒',
 };
 
-function navFor(role, code) {
+function navFor(role, code, isShopForeman) {
   const work = [];
   const office = [];
   const modules = [];
@@ -27,7 +27,7 @@ function navFor(role, code) {
     work.push({ to: '/daily-report', t: 'nav.daily', ico: ICON.daily });
     // Вкладка «Работы сегодня» (/today) скрыта из меню прораба по требованию.
     work.push({ to: '/facts', t: 'nav.facts', ico: ICON.facts });
-    if (String(code || '').startsWith('ЦЕХ')) work.push({ to: '/shop/my-day', t: 'nav.shopday', ico: ICON.shop });
+    if (isShopForeman ?? String(code || '').startsWith('ЦЕХ')) work.push({ to: '/shop/my-day', t: 'nav.shopday', ico: ICON.shop });
     work.push({ to: '/reports', t: 'nav.reports', ico: ICON.reports });
   } else {
     office.push({ to: '/dashboard', t: 'nav.dashboard', ico: ICON.dash });
@@ -180,7 +180,7 @@ export default function Layout() {
   }, [loc.pathname, app.hasActionRole]);
 
   const rules = app.access?.page_modes;
-  const groups = navFor(app.can.foreman ? 'foreman' : app.actionRole, app.user?.code).map((group) => ({
+  const groups = navFor(app.can.foreman ? 'foreman' : app.actionRole, app.user?.code, app.user?.is_shop_foreman).map((group) => ({
     ...group, items: group.items.filter(({ to }) => to.startsWith('/admin/')
       || canOpenPage(app.role, rules, to)),
   })).filter((group) => group.items.length);

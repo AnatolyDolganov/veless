@@ -28,7 +28,7 @@ def main():
                      admin.post(roles, json={**args, "start_page": invalid}), 422)
         role = admin.post(roles, json=args).raise_for_status().json()
         role_url = f"{roles}/{role['code']}"
-        admin.post("/api/users", json={**credentials, "full_name": "Тест старта", "role": role["code"]}).raise_for_status()
+        admin.post("/api/users", json={**s.user_fields(admin), **credentials, "full_name": "Тест старта", "role": role["code"]}).raise_for_status()
 
         def edit(**changes):
             return admin.put(role_url, json={

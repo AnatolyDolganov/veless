@@ -109,17 +109,18 @@ def body(s: Suite) -> None:
     ws = wb[wb.sheetnames[0]]
     text = cells_text(ws)
     joined = "\n".join(text)
-    s.check("шапка «ВЕЛЕССТРОЙМОНТАЖ · ОТЧЁТ ЗА СМЕНУ»",
-            any("ОТЧЁТ ЗА СМЕНУ" in t for t in text), joined[:200])
+    s.check("заголовок отчёта о выполненных работах за смену",
+            "ОТЧЁТ О ВЫПОЛНЕННЫХ РАБОТАХ ЗА СМЕНУ" in text, joined[:200])
     s.check("в шапке есть дата смены (русский формат)",
             f"«{D.day:02d}»" in joined and str(D.year) in joined, joined[:300])
-    s.check("в шапке есть «Дата смены» и «Смена»",
-            "Дата смены" in joined and "Смена" in joined)
+    s.check("в шапке есть дата и отмечена дневная смена",
+            "Дата смены" in joined and "☑ ДЕНЬ" in joined and "☐ НОЧЬ" in joined)
     s.check("в шапке есть шифр прораба", "Шифр прораба" in joined)
     s.check("в шапке есть подрядчик", "Подрядчик" in joined)
     s.check("в шапке есть статус отчёта", "отправлен" in joined)
     s.check("в шапке есть прораб", "Прораб" in joined)
-    s.check("в шапке есть погода и температура", "ясно" in joined and "-12" in joined.replace(" ", ""),
+    s.check("при отсутствии снимка MET показано отсутствие данных",
+            "Погода · MET Norway" in joined and "Нет данных для этой смены" in joined,
             joined[:400])
     for section in ("1. Выполнение работ за смену", "2. Работа строительной техники"):
         s.check(f"раздел «{section}»", any(section in t for t in text), "")
@@ -154,8 +155,8 @@ def body(s: Suite) -> None:
         s.check(f"в форме есть машина {m['plate_number']}", m["plate_number"] in joined)
     s.check("машино-часы и простой видны в форме", "6" in joined and "ожидание материала" in joined)
     # итоги и подписи
-    s.check("строка «СУММА ЧАСОВ ЗА СМЕНУ»", "СУММА ЧАСОВ ЗА СМЕНУ" in joined)
-    s.check("блок подписей: прораб", any(t.strip() == "Прораб" for t in text))
+    s.check("строка «Сумма часов за смену»", "Сумма часов за смену" in text)
+    s.check("блок подписей: прораб", "Подпись прораба" in text)
     s.check("блок подписей: начальник участка", "Начальник участка" in joined)
     s.check("в подписи есть отметка времени", "подписано" in joined)
     s.check("место для ручной подписи", any("________________" in t for t in text))

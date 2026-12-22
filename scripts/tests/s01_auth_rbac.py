@@ -154,9 +154,9 @@ def body(s: Suite) -> None:
     s.check("пользователей не меньше 6", users["count"] >= 6, str(users["count"]))
     s.eq("в списке 4 роли", len(users["roles"]), 4)
     uname = "t_" + uid("u").replace("-", "")[:10]
-    r = admin.post("/api/users", json={"username": uname, "password": "Test12345",
+    r = admin.post("/api/users", json={**s.user_fields(admin), "username": uname, "password": "Test12345",
                                        "full_name": "Тестовый Прораб (набор 01)",
-                                       "role": "foreman", "position": "Прораб",
+                                       "role": "foreman", "position": "Прораб", "code_series": 5,
                                        "language": "kk", "ui_mode": "simple"})
     if s.status("создание пользователя", r, 201):
         new_id = r.json()["id"]
@@ -164,13 +164,17 @@ def body(s: Suite) -> None:
         s.eq("язык нового пользователя", r.json()["language"], "kk")
         s.check("в ответе есть заголовок роли", bool(r.json().get("role_title")),
                 str(r.json().get("role_title")))
-        r = admin.post("/api/users", json={"username": uname, "password": "Test12345",
+        r = admin.post("/api/users", json={**s.user_fields(admin), "username": uname, "password": "Test12345",
                                            "full_name": "Дубль", "role": "foreman"})
         s.status("дубль логина", r, 409)
         r = admin.post(f"/api/users/{new_id}/auto-code")
         s.status("авто-шифр прораба", r, 200)
         code = r.json().get("code") or ""
-        s.check("шифр формата ПС-###", code.startswith("ПС-") and len(code) == 6, code)
+        org_id = s.user_fields(admin)['organization_id']
+        org = next(o for o in admin.get('/api/refs/organizations').json()['items'] if o['id'] == org_id)
+        prefix = org['code_prefix']
+        s.check("шифр организации и серии прораба", code.startswith(f"{prefix}-")
+                and len(code) == len(prefix) + 4 and code[-3:-1].isdigit() and code[-1] == '5', code)
         r = admin.patch(f"/api/users/{new_id}", json={"position": "Старший прораб",
                                                       "phone": "+7 000 000-00-00"})
         s.status("правка пользователя", r, 200)
@@ -200,8 +204,8 @@ def body(s: Suite) -> None:
         s.status("админ не может отключить сам себя", r, 400)
         r = admin.post(f"/api/users/{new_id}/deactivate")
         s.status("повторное отключение тестового пользователя", r, 200)
-        r = admin.delete(f"/api/users/{new_id}")
-        s.status("удаление пользователя не предусмотрено (405/404/403)", r, (403, 404, 405))
+        r = admin.delete(f"/api/users/{new_id}", params={"delete_reports": False})
+        s.status("админ удаляет пользователя с сохранением отчётов", r, 200)
     r = admin.get("/api/users/999999")
     s.status("несуществующий пользователь", r, (404, 405))
 

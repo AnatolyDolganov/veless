@@ -49,9 +49,9 @@ def body(s):
         s.status("Дубликат с другим регистром отклоняется", admin.post(roles, json=role_payload), 409)
         username = uid("viewer")
         credentials = {"username": username, "password": "Viewer12345", "full_name": "Тест наблюдателя"}
-        s.status("Несуществующая роль не назначается", admin.post("/api/users", json={
+        s.status("Несуществующая роль не назначается", admin.post("/api/users", json={**s.user_fields(admin),
             **credentials, "role": "missing"}), 422)
-        created = admin.post("/api/users", json={
+        created = admin.post("/api/users", json={**s.user_fields(admin),
             **credentials, "role": code}).raise_for_status().json()
         viewer = stack.enter_context(closing(s.client(username, credentials["password"])))
         s.eq("Название роли видно пользователю", viewer.get("/api/auth/me").json()["role_title"], "Наблюдатель")

@@ -23,13 +23,16 @@ export default function ReportsList() {
   const [shift, setShift] = useState('');
   const [status, setStatus] = useState('');
   const [search, setSearch] = useState('');
+  const [codeLetter, setCodeLetter] = useState('');
+  const [sortBy, setSortBy] = useState('date');
   const [foremen, setForemen] = useState([]);
 
   const { data, loading, error, reload } = useLoad(
     () => get('/api/reports', {
-      date_from: from, date_to: to, foreman_id: foremanId, shift, status, search, limit: 500,
+      date_from: from, date_to: to, foreman_id: foremanId, shift, status, search,
+      code_letter: codeLetter, sort_by: sortBy, limit: 500,
     }),
-    [from, to, foremanId, shift, status, search],
+    [from, to, foremanId, shift, status, search, codeLetter, sortBy],
   );
 
   useEffect(() => {
@@ -75,6 +78,15 @@ export default function ReportsList() {
           </Field>
           <Field label="Статус">
             <Select value={status} placeholder="Любой" options={STATUSES} onChange={(e) => setStatus(e.target.value)} />
+          </Field>
+          <Field label="Литера шифра">
+            <Input value={codeLetter} maxLength={1} placeholder="Все" onChange={(e) => setCodeLetter(e.target.value)} />
+          </Field>
+          <Field label="Сортировка">
+            <Select value={sortBy} onChange={(e) => setSortBy(e.target.value)}>
+              <option value="date">По дате</option>
+              <option value="letter">По литере</option>
+            </Select>
           </Field>
           <Field label="Поиск по прорабу / шифру" className="grow">
             <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Фамилия или ПС-01" />

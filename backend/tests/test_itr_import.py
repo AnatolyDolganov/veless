@@ -26,7 +26,7 @@ def system():
     with Session(engine) as db:
         db.add_all([AccessRole(code='admin', title='Admin', permissions=[], page_modes={}, revision=1),
                     User(id=1, username='admin', full_name='Admin', password_hash=hash_password('secret1'), role='admin'),
-                    Organization(id=1, name='Организация А'),
+                    Organization(id=1, name='Организация А', code_prefix='ОРГА'),
                     Position(id=1, name='Старый инженер', kind='itr'),
                     Worker(id=1, full_name='Прежний ИТР', position_id=1, organization_id=1),
                     Worker(id=2, full_name='Рабочий')])
@@ -118,7 +118,8 @@ def test_existing_worker_can_become_itr_without_duplicate(system):
 def test_worker_import_delete_preserves_linked_user(system):
     api = system
     response = api.post('/api/users', json={'username': 'workeruser', 'password': 'Secret123!',
-                                            'full_name': 'Рабочий', 'role': 'admin', 'worker_id': 2})
+                                            'full_name': 'Рабочий', 'role': 'admin', 'worker_id': 2,
+                                            'organization_id': 1, 'position': 'Мастер'})
     assert response.status_code == 201
     result = api.post('/api/imports/apply', json={'resource': 'workers', 'mode': 'delete',
                                                   'mapping': {}, 'rows': [{'full_name': 'Рабочий'}]}).json()

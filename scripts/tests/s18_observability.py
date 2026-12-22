@@ -71,7 +71,7 @@ def body(s: Suite) -> None:
     # заблокированный пользователь с ВЕРНЫМ паролем тоже получает 429
     uname = uid("rlu")
     tmp_pass = "InitPass-123"
-    cr = admin.post("/api/users", json={
+    cr = admin.post("/api/users", json={**s.user_fields(admin),
         "username": uname, "password": tmp_pass,
         "full_name": "Тест Блоковки Входа", "role": "engineer"})
     if s.status("временный пользователь создан", cr, 201):
@@ -84,7 +84,7 @@ def body(s: Suite) -> None:
 
     # успешный вход сбрасывает счётчик учётки
     uname2 = uid("rls")
-    cr2 = admin.post("/api/users", json={
+    cr2 = admin.post("/api/users", json={**s.user_fields(admin),
         "username": uname2, "password": tmp_pass,
         "full_name": "Тест Сброса Счётчика", "role": "engineer"})
     if s.status("второй временный пользователь создан", cr2, 201):

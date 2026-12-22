@@ -31,6 +31,7 @@ from ..models import (
     ReportDelivery, ShiftReport, ShopRecord, User,
 )
 from ..security import current_user
+from ..services.shop_role import is_shop_foreman
 from .reports import (_deadline_dt, ensure_report_access, report_dict,
                     report_deadline)
 
@@ -49,7 +50,7 @@ MAX_ITEMS = 8
 
 def scenario_for(user: User) -> str:
     if user.effective_role == "foreman":
-        return "shop" if str(user.code or "").startswith("ЦЕХ") else "foreman"
+        return "shop" if is_shop_foreman(user) else "foreman"
     return {"engineer": "engineer", "manager": "manager", "admin": "admin"}.get(user.effective_role, "foreman")
 
 

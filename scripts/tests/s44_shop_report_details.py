@@ -51,7 +51,7 @@ def body(s: Suite) -> None:
 
     def foreman(role="foreman"):
         name, password = uid("shop"), "test-shop-details-123"
-        admin.post("/api/users", json={
+        admin.post("/api/users", json={**s.user_fields(admin),
             "username": name, "password": password, "full_name": name, "role": role,
         }).raise_for_status()
         return s.client(name, password)

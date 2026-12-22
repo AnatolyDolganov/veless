@@ -80,7 +80,17 @@ class PasswordIn(BaseModel):
         return validate_password_strength(v)
 
 
-class UserIn(BaseModel):
+class UserCodeLetterModel(BaseModel):
+    code_letter: str | None = None
+
+    @field_validator("code_letter", mode="before")
+    @classmethod
+    def _validate_code_letter(cls, value):
+        from .services.staff_codes import normalize_code_letter
+        return normalize_code_letter(value)
+
+
+class UserIn(UserCodeLetterModel):
     username: str = Field(min_length=2, max_length=64)
     password: str = Field(min_length=6, max_length=128)
     full_name: str
@@ -91,7 +101,9 @@ class UserIn(BaseModel):
     section_id: int | None = None
     language: LANGS = "ru"
     ui_mode: Literal["simple", "detailed"] = "simple"
-    code: str | None = None          # шифр прораба для формы «Отчёт за смену»
+    code: str | None = None          # шифр для формы «Отчёт за смену»
+    is_shop_foreman: bool | None = None
+    code_series: int | None = Field(default=None, ge=1, le=7)
     phone: str | None = None
     email: str | None = None
 
@@ -101,7 +113,7 @@ class UserIn(BaseModel):
         return validate_password_strength(v)
 
 
-class UserPatch(BaseModel):
+class UserPatch(UserCodeLetterModel):
     full_name: str | None = None
     role: str | None = Field(default=None, min_length=2, max_length=16)
     position: str | None = None
@@ -111,6 +123,7 @@ class UserPatch(BaseModel):
     language: LANGS | None = None
     ui_mode: Literal["simple", "detailed"] | None = None
     code: str | None = None
+    is_shop_foreman: bool | None = None
     phone: str | None = None
     email: str | None = None
     is_active: bool | None = None
