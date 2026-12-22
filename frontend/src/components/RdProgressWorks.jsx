@@ -12,11 +12,12 @@ export default function RdProgressWorks({ album, workTypes, onApplied, onReview,
     section.current?.scrollIntoView?.({ block: 'start' });
     section.current?.focus();
     let active = true;
-    get(`/api/work-places/albums/${album.id}/rd-import`).then(({ revisions: list }) => {
+    get(`/api/work-places/albums/${album.id}/rd-import`).then(({ revisions: list, publication }) => {
       if (!active) return;
       const approved = list.filter((revision) => revision.status === 'committed');
       setRevisions(approved);
-      setSelected(String(approved[0]?.id ?? ''));
+      const applied = approved.find((item) => item.id === publication?.options?.rd_revision_id);
+      setSelected(String((applied || approved[0])?.id ?? ''));
     }).catch((error) => { if (active) setError(errText(error)); });
     return () => { active = false; };
   }, [album.id]);

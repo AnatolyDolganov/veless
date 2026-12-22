@@ -231,28 +231,39 @@ def album_sketches(db, album):
     return []
 
 
+def _import_revision(store, revision_id, allow_archived):
+    record = rd.revision(store, revision_id)
+    if not record:
+        raise HTTPException(404, "Ревизия РД не найдена")
+    if record["status"] != "committed":
+        raise HTTPException(409, "Сначала примите все листы и завершите проверку РД")
+    if record["archived"] and not allow_archived:
+        raise HTTPException(409, "Ревизия в архиве. Верните её из архива перед переносом.")
+    sheets = rd.sheets(store, revision_id)
+    stamp_section = next((section for sheet in sheets if sheet["sheet_no"] > 0
+                          and (section := json.loads(sheet["stamp_json"]).get("section")) is not None), None)
+    return dict(record, stamp_section=stamp_section), sheets
+
+
+def revision_for_import(revision_id):
+    with rd.connection(initialized_rd()) as store:
+        record, _ = _import_revision(store, revision_id, False)
+    return record
+
+
 def source_snapshot(revision_id, *, allow_archived=False):
     # The archive is immutable after review. No PDF extraction runs in this request.
     with rd.connection(initialized_rd()) as store:
-        record = rd.revision(store, revision_id)
-        if not record:
-            raise HTTPException(404, "Ревизия РД не найдена")
-        if record["status"] != "committed":
-            raise HTTPException(409, "Сначала примите все листы и завершите проверку РД")
-        if record["archived"] and not allow_archived:
-            raise HTTPException(409, "Ревизия в архиве. Верните её из архива перед переносом.")
+        record, sheets = _import_revision(store, revision_id, allow_archived)
         source = []
         tables = []
-        stamp_section = None
-        for sheet in rd.sheets(store, revision_id):
-            if sheet["sheet_no"] > 0 and stamp_section is None:
-                stamp_section = json.loads(sheet["stamp_json"]).get("section")
+        for sheet in sheets:
             for table in rd.sheet_tables(store, sheet["id"]):
                 tables.append({"id": table["id"], "sheet_no": sheet["sheet_no"], "kind": table["kind"],
                                "title": table["title_raw"]})
                 source.extend((sheet["sheet_no"], table["kind"], {**row, "table_id": table["id"]})
                               for row in table["rows"])
-        return dict(record, stamp_section=stamp_section, tables=tables), source
+        return dict(record, tables=tables), source
 
 
 def units_match(unit, family):
@@ -594,6 +605,23 @@ def validate_target(db, album, record, *, allow_older=False):
     return publication
 
 
+def resolve_import_album(db, record, *, album_id=None, allow_older=False):
+    if album_id is None:
+        sites = db.scalars(select(DrawingAlbum.site_id).where(DrawingAlbum.is_active.is_(True)).distinct()).all()
+        matches = [a for site in sites for a in candidates(db, site, record["cipher_norm"]) if a.is_active]
+        if len(matches) != 1:
+            raise HTTPException(409, "По шифру РД не найден единственный действующий альбом. Откройте альбом в «Древе объекта».")
+        album = matches[0]
+    else:
+        album = db.get(DrawingAlbum, album_id)
+        if not album:
+            raise HTTPException(404, "Альбом РД не найден")
+        if not album.is_active:
+            raise HTTPException(409, "Альбом неактивен")
+    validate_target(db, album, record, allow_older=allow_older)
+    return album
+
+
 def sheet_work_context(db, revision_id, sheet_id, album_id=None):
     """Resolve an active target using the same catalogue rules as PDF import."""
     with rd.connection(initialized_rd()) as store:
@@ -612,19 +640,7 @@ def sheet_work_context(db, revision_id, sheet_id, album_id=None):
     first = next((s for s in sheets if s["sheet_no"] > 0), None)
     record = dict(revision, stamp_section=json.loads(first["stamp_json"]).get("section") if first else None)
 
-    if album_id is None:
-        sites = db.scalars(select(DrawingAlbum.site_id).where(DrawingAlbum.is_active.is_(True)).distinct()).all()
-        matches = [a for site in sites for a in candidates(db, site, record["cipher_norm"])]
-        if len(matches) != 1:
-            raise HTTPException(409, "Откройте нужный альбом в «Древе объекта»: по шифру не найден единственный альбом")
-        album = matches[0]
-    else:
-        album = db.get(DrawingAlbum, album_id)
-        if not album:
-            raise HTTPException(404, "Альбом РД не найден")
-    if not album.is_active:
-        raise HTTPException(409, "Альбом неактивен")
-    validate_target(db, album, record, allow_older=True)
+    album = resolve_import_album(db, record, album_id=album_id, allow_older=True)
     source = {"revision_id": revision_id, "revision": revision["revision"], "cipher": revision["cipher_norm"],
               "file_sha256": revision["file_sha256"], "page": sheet["page_index"] + 1,
               "label": stamp.get("sheet_label") or (str(sheet["sheet_no"]) if sheet["sheet_no"] > 0 else None),

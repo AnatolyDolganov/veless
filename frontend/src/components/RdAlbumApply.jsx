@@ -220,6 +220,7 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
       Number(hasWorkAssignment(a, savedOptions)) - Number(hasWorkAssignment(b, savedOptions)))
     : data?.sources || [];
   const rebarWrites = rebar.filter((row) => row.action === 'create' || row.action === 'update').length;
+  const catalogWorks = [...new Map([...(data?.works || []), ...workTypes].map((work) => [work.id, work])).values()];
   return <section className="rd-panel rd-album" aria-label="Заполнение вкладок альбома">
     <header className="rd-panel-header">
       <div><strong>Сохранение в альбом {album.code}</strong>
@@ -322,16 +323,19 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
         </div>
         {(data.options.concrete_work_id || data.options.rebar_work_id) && <div className="rd-fields">
           {[['concrete', 'Бетон'], ['rebar', 'Арматура']].filter(([kind]) => data.options[`${kind}_work_id`])
-            .map(([kind, title]) => <label key={kind}>{title}: прежнее назначение ко всем спецификациям
+            .map(([kind, title]) => {
+              const eligibleWorks = catalogWorks.filter((work) => work[`is_${kind}`] && !work.is_shop);
+              return <label key={kind}>{title}: прежнее назначение ко всем спецификациям
               <select value={options[`${kind}_work_id`]} disabled={busy} onChange={(e) => change(`${kind}_work_id`, e.target.value)}>
                 <option value="">Снять общее назначение</option>
-                {workTypes.filter((work) => work[`is_${kind}`] && !work.is_shop).map((work) =>
+                {eligibleWorks.map((work) =>
                   <option key={work.id} value={work.id}>{work.name}</option>)}
-                {!workTypes.some((work) => work.id === +data.options[`${kind}_work_id`]) &&
+                {!eligibleWorks.some((work) => work.id === +data.options[`${kind}_work_id`]) &&
                   <option value={data.options[`${kind}_work_id`]}>{data.works.find(
                     (work) => work.id === +data.options[`${kind}_work_id`])?.name || 'Ранее выбранный вид работ'}</option>}
               </select>
-            </label>)}
+              </label>;
+            })}
         </div>}
         {!data.same_file && (Object.keys(data.options.work_bindings || {}).length > 0 ||
           Object.keys(data.options.auxiliary_work_rules || {}).length > 0) &&
