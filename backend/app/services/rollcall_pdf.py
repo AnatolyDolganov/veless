@@ -16,8 +16,6 @@ def rollcall_pdf(report) -> bytes:
         location = (place_path(row.section, row.album, row.zone) if not row.inherits_place else "") or default_place
         table.append([
             index, worker.full_name if worker else f"#{row.worker_id}",
-            (worker.personnel_number or "") if worker else "",
-            worker.speciality.name if worker and worker.speciality else "",
             "Вышел" if row.present else f"Не вышел: {row.absence_reason or 'не указано'}",
             location if row.present else "—",
         ])
@@ -29,9 +27,7 @@ def rollcall_pdf(report) -> bytes:
             ("Объект", report.site.name),
             ("Численность", f"По списку: {len(rows)} · вышло: {present} · отсутствуют: {len(rows) - present}"),
         ]),
-        ("h2", "Фронт работ"),
-        ("note", report.rollcall_front or "Не указан"),
         ("note", "Текущие сохранённые данные переклички на момент формирования. Отработанные часы не указаны."),
-        ("table", ["№", "ФИО", "Табельный №", "Специальность", "Явка / причина отсутствия", "Место работ"],
-         table, [10 * mm, 55 * mm, 23 * mm, 40 * mm, 55 * mm, 74 * mm]),
-    ], table_header_text_color=colors.white)
+        ("table", ["№", "ФИО", "Явка / причина отсутствия", "Место работ"],
+         table, [10 * mm, 55 * mm, 47 * mm, 72 * mm]),
+    ], landscape_=False, table_header_text_color=colors.white)

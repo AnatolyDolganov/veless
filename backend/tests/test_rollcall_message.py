@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from app.database import Base, get_db
-from app.models import AccessRole, DrawingAlbum, Section, ShiftReport, ShiftRollcall, Site, User, Worker, Zone
+from app.models import AccessRole, DrawingAlbum, Section, ShiftReport, ShiftRollcall, Site, Speciality, User, Worker, Zone
 from app.routers import reports
 from app.security import create_token, current_user
 from app.services.rollcall_message import format_rollcall
@@ -69,7 +69,8 @@ def rollcall(request):
         db.add_all([
             Site(id=1, name="Учебная площадка"),
             User(id=1, username="foreman", full_name="Иванов Иван Иванович", password_hash="none", role=role),
-            Worker(id=1, full_name="Петров Пётр Петрович"),
+            Worker(id=1, full_name="Петров Пётр Петрович", personnel_number="T-1234567",
+                   speciality=Speciality(name="Монтажник")),
             Worker(id=2, full_name="Сидоров Степан Семёнович"),
             ShiftReport(id=1, site_id=1, foreman_id=1, report_date=date(2026, 6, 1), shift="day"),
             ShiftRollcall(report_id=1, worker_id=1, present=True),
@@ -186,17 +187,23 @@ def test_rollcall_pdf_requires_confirmation_and_respects_report_access(rollcall)
     assert "2026-06-01_day.pdf" in response.headers["content-disposition"]
     with fitz.open(stream=response.content, filetype="pdf") as document:
         text = "\n".join(page.get_text() for page in document)
+        for page in document:
+            assert page.rect.width < page.rect.height  # A4 portrait
+            assert abs(page.rect.width - 595.28) < 1 and abs(page.rect.height - 841.89) < 1
+            assert all(word[0] >= 0 and word[2] <= page.rect.width for word in page.get_text("words"))
         spans = [span for block in document[0].get_text("dict")["blocks"] if "lines" in block
                  for line in block["lines"] for span in line["spans"]]
         assert any(span["text"] == "ФИО" and span["color"] == 0xffffff for span in spans)
     for expected in ("Табель на начало смены", "Иванов Иван Иванович", "Петров Пётр Петрович",
-                     "Сидоров Степан Семёнович", "Медосмотр", "Учебная площадка", "Монтаж"):
+                     "Сидоров Степан Семёнович", "Медосмотр", "Учебная площадка", "ФИО", "Явка", "Место работ"):
         assert expected in text
+    for omitted in ("Фронт работ", "Монтаж", "Табельный №", "Специальность", "T-1234567", "Монтажник"):
+        assert omitted not in text
     actor.id = 2
     assert client.get(url).status_code == 403
 
 
-def test_rollcall_pdf_handles_long_front_and_multiple_pages(rollcall):
+def test_rollcall_pdf_handles_multiple_pages(rollcall):
     client, _ = rollcall
     client.post(CONFIRM, json={"front": "Монтаж " * 500}).raise_for_status()
     # Populate through the same database fixture used by the endpoint.
@@ -212,6 +219,9 @@ def test_rollcall_pdf_handles_long_front_and_multiple_pages(rollcall):
     response = client.get("/api/reports/1/rollcall.pdf").raise_for_status()
     with fitz.open(stream=response.content, filetype="pdf") as document:
         assert len(document) > 1
+        assert all(page.rect.width < page.rect.height for page in document)
+        assert all(word[0] >= 0 and word[2] <= page.rect.width
+                   for page in document for word in page.get_text("words"))
         text = "\n".join(page.get_text() for page in document)
     assert "Работник номер 89" in text
     assert "По списку: 89" in text
