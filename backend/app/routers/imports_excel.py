@@ -47,6 +47,9 @@ from ..models import (
     Site,
     Speciality,
     Unit,
+    User,
+    FactMachinery,
+    ShiftMachineryItem,
     Worker,
     WorkFact,
     WorkPlan,
@@ -85,6 +88,13 @@ SPECS: dict[str, Spec] = {
          "speciality": "Специальность", "personnel_number": "Табельный №", "phone": "Телефон"},
         required=["full_name"], title="База сотрудников (рабочие специальности)",
         unique=["full_name"], create_fk=True,
+    ),
+    "itr": Spec(
+        Worker,
+        {"full_name": "ФИО", "organization": "Организация", "position": "Должность",
+         "personnel_number": "Табельный №", "phone": "Телефон"},
+        required=["full_name", "organization"], title="Сотрудники ИТР",
+        unique=["full_name", "organization"], create_fk=True,
     ),
     "machinery": Spec(
         Machinery,
@@ -168,7 +178,11 @@ STRUCT_USAGE: dict[str, list[tuple]] = {
 }
 EXTRA_USAGE: dict[str, list[tuple]] = {
     "workers": [(ShiftRollcall, ShiftRollcall.worker_id), (FactWorker, FactWorker.worker_id),
-                (ShiftWorkWorker, ShiftWorkWorker.worker_id)],
+                (ShiftWorkWorker, ShiftWorkWorker.worker_id), (User, User.worker_id),
+                (FactMachinery, FactMachinery.driver_id), (ShiftMachineryItem, ShiftMachineryItem.driver_id)],
+    "itr": [(ShiftRollcall, ShiftRollcall.worker_id), (FactWorker, FactWorker.worker_id),
+            (ShiftWorkWorker, ShiftWorkWorker.worker_id), (User, User.worker_id),
+            (FactMachinery, FactMachinery.driver_id), (ShiftMachineryItem, ShiftMachineryItem.driver_id)],
 }
 
 ALIASES = {
@@ -220,6 +234,15 @@ def _norm_header(h: str) -> str:
 
 def _row_key(value: Any) -> str:
     return " ".join(str(value or "").split()).casefold()
+
+
+def _itr_key(name, organization):
+    return (_row_key(name), _row_key(organization))
+
+
+def _itr_rows(db: Session):
+    from .refs import _staff_scope
+    return db.scalars(select(Worker).where(_staff_scope("itr"))).all()
 
 
 def _start_import_transaction(db: Session) -> None:
@@ -298,7 +321,7 @@ def resources(db: DbDep, user=Depends(current_user)):
         "key": k, "title": s.title, "columns": list(s.columns.values()),
         "required": [s.columns[r] for r in s.required],
         "unique": [s.columns[u] for u in s.unique],
-        "count": db.scalar(select(func.count(s.model.id))) or 0,
+        "count": len(_itr_rows(db)) if k == "itr" else (db.scalar(select(func.count(s.model.id))) or 0),
     } for k, s in SPECS.items()]}
 
 
@@ -311,6 +334,7 @@ def template(resource: str, db: DbDep, user=Depends(current_user)):
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Ресурс «{resource}» не найден")
     columns = list(spec.columns.values())
     example = {
+        "itr": ["Иванов Иван Иванович", "ООО «Монтаж»", "Инженер", "Т-1001", "+7 900 000-00-00"],
         "workers": ["Иванов Иван Иванович", "Бетонщик 4 разряда", "ООО «ВелесстройМонтаж»",
                     "Бетонщик", "Т-1001", "+7 900 000-00-00"],
         "machinery": ["А 123 ВС 04", "Автокран", "Ивановец 25 т", "ИНВ-1001",
@@ -347,11 +371,15 @@ async def preview(resource: str, request: Request, db: DbDep,
 
     missing_required = [spec.columns[r] for r in spec.required if r not in mapping]
     # дубли в БД
-    db_keys: dict[str, int] = {}
-    for u in spec.unique:
-        for (v,) in db.execute(select(getattr(spec.model, u))
-                               .where(getattr(spec.model, u).is_not(None))).all():
-            db_keys[_row_key(v)] = 1
+    db_keys = set()
+    if resource == "itr":
+        db_keys = {_itr_key(w.full_name, w.organization.name if w.organization else "")
+                   for w in db.scalars(select(Worker))}
+    else:
+        for u in spec.unique:
+            for (v,) in db.execute(select(getattr(spec.model, u))
+                                   .where(getattr(spec.model, u).is_not(None))).all():
+                db_keys.add(_row_key(v))
     parsed, dups_file, dups_db, errors = [], {}, {}, []
     blocking: list[dict] = []
     seen: set[str] = set()
@@ -370,7 +398,8 @@ async def preview(resource: str, request: Request, db: DbDep,
         for r in spec.required:
             if not item.get(r):
                 problem = f"не заполнено обязательное поле «{spec.columns[r]}»"
-        key = _row_key(item.get(spec.unique[0])) if spec.unique else ""
+        key = (_itr_key(item.get("full_name"), item.get("organization")) if resource == "itr"
+               else _row_key(item.get(spec.unique[0])) if spec.unique else "")
         if key:
             if key in seen:
                 problem = problem or "дубль в файле"
@@ -438,7 +467,13 @@ def _apply_delete(payload: ImportApplyIn, spec: Spec, db: Session, user, request
                 if not key:
                     raise ValueError(f"не заполнено уникальное поле «{spec.columns[field]}»")
                 column = getattr(spec.model, field)
-                matches = db.scalars(select(spec.model).where(column == key).limit(2)).all()
+                if payload.resource == "itr":
+                    org = str(row.get("organization") or "").strip()
+                    if not org:
+                        raise ValueError("не заполнено обязательное поле «Организация»")
+                    matches = [w for w in _itr_rows(db) if _itr_key(w.full_name, w.organization.name if w.organization else "") == _itr_key(key, org)]
+                else:
+                    matches = db.scalars(select(spec.model).where(column == key).limit(2)).all()
                 if len(matches) > 1:
                     raise ValueError("ключ совпал с несколькими записями")
                 obj = matches[0] if matches else None
@@ -465,7 +500,7 @@ def _apply_delete(payload: ImportApplyIn, spec: Spec, db: Session, user, request
         for outcome in ("deleted", "deactivated", "not_found")
     )
     db.commit()
-    total = db.scalar(select(func.count(spec.model.id))) or 0
+    total = len(_itr_rows(db)) if payload.resource == "itr" else (db.scalar(select(func.count(spec.model.id))) or 0)
     write_audit(db, action="excel_import_delete", user=user, request=request,
                 entity=payload.resource,
                 detail={"deleted": deleted, "deactivated": deactivated,
@@ -495,8 +530,12 @@ def apply_import(payload: ImportApplyIn, request: Request, db: DbDep,
     field_key = spec.unique[0]
     column = getattr(spec.model, field_key)
     keys: dict[str, list[tuple[int, str]]] = {}
-    for pk, name in db.execute(select(spec.model.id, column).where(column.is_not(None))):
-        keys.setdefault(_row_key(name), []).append((pk, name))
+    if payload.resource == "itr":
+        for w in db.scalars(select(Worker)):
+            keys.setdefault(_itr_key(w.full_name, w.organization.name if w.organization else ""), []).append((w.id, w.full_name))
+    else:
+        for pk, name in db.execute(select(spec.model.id, column).where(column.is_not(None))):
+            keys.setdefault(_row_key(name), []).append((pk, name))
 
     def resolve_fk(field: str, value: Any):
         model, creator = FK_FIELDS[field]
@@ -530,14 +569,14 @@ def apply_import(payload: ImportApplyIn, request: Request, db: DbDep,
                     if not str(data.get(field) or "").strip():
                         raise ValueError(f"не заполнено обязательное поле «{spec.columns[field]}»")
                 key = str(data[field_key]).strip()
-                normalized = _row_key(key)
+                normalized = _itr_key(key, data.get("organization")) if payload.resource == "itr" else _row_key(key)
                 matches = keys.get(normalized, [])
                 if matches and payload.mode == "skip":
                     entry = {"row": no, "status": "skipped", "key": key,
                              "error": "дубль в БД (режим skip)"}
                 else:
                     exact = [match for match in matches if match[1] == key]
-                    candidates = exact or matches
+                    candidates = matches if payload.resource == "itr" else (exact or matches)
                     if len(candidates) > 1:
                         raise ValueError("ключ совпал с несколькими записями")
                     existing = db.get(spec.model, candidates[0][0]) if candidates else None
@@ -547,6 +586,10 @@ def apply_import(payload: ImportApplyIn, request: Request, db: DbDep,
                             if existing is None:
                                 setattr(obj, field, key)
                         elif field in FK_FIELDS:
+                            # Организация входит в ключ ИТР: сохраняем её FK, даже если
+                            # написание в файле отличается регистром или пробелами.
+                            if payload.resource == "itr" and field == "organization" and existing is not None:
+                                continue
                             rel = resolve_fk(field, value)
                             if rel is not None or existing is None:
                                 setattr(obj, field + "_id", getattr(rel, "id", None))
@@ -556,6 +599,8 @@ def apply_import(payload: ImportApplyIn, request: Request, db: DbDep,
                             elif field in BOOL_FIELDS:
                                 value = _to_bool(value)
                             setattr(obj, field, value)
+                    if payload.resource == "itr":
+                        obj.staff_kind = "itr"
                     if hasattr(obj, "is_active"):
                         obj.is_active = True
                     if existing is None:
@@ -580,7 +625,7 @@ def apply_import(payload: ImportApplyIn, request: Request, db: DbDep,
     )
 
     db.commit()
-    total = db.scalar(select(func.count(spec.model.id))) or 0
+    total = len(_itr_rows(db)) if payload.resource == "itr" else (db.scalar(select(func.count(spec.model.id))) or 0)
     write_audit(db, action="excel_import", user=user, request=request, entity=payload.resource,
                 detail={"created": created, "updated": updated, "skipped": skipped,
                         "errors": sum(1 for x in log if x["status"] == "error")})

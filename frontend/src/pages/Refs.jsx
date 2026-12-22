@@ -2,6 +2,7 @@
  * а деактивируются (сервер отвечает 409 с пояснением). Доступ — инженер ПТО и администратор. */
 import { Translate } from '../i18n';
 import React, { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { del, get, nf, patch, post, errText } from '../api';
 import { useLoad, useToast } from '../store';
 import { useRefs } from '../data';
@@ -85,7 +86,7 @@ export default function Refs() {
     if (r === 'units') return (refs && refs.units) || [];
     if (r === 'organizations') return (refs && refs.organizations) || [];
     if (r === 'positions') return ((refs && refs.positions) || [])
-      .filter((p) => resource === 'itr' ? p.kind === 'itr' : form?.item || p.kind !== 'itr');
+      .filter((p) => resource === 'itr' || form?.item || p.kind !== 'itr');
     if (r === 'material-types') return (refs && refs.materialTypes) || [];
     return related.data?.resource === r ? related.data.items : [];
   };
@@ -177,11 +178,12 @@ export default function Refs() {
             subtitle={resource === 'workers'
               ? 'Сотрудники рабочих специальностей и сотрудники без назначенной должности'
               : resource === 'itr'
-                ? 'Руководители и инженерно-технические работники. Тип должности задаётся в справочнике «Должности».'
+                ? 'Руководители и инженерно-технические работники. Список можно загрузить из Excel по организациям.'
                 : isOrganizations
                   ? 'Неактивные организации остаются в справочнике и сохраняют связь с персоналом'
                   : 'Записи, используемые в фактах, отчётах и модулях'}
             flat>
+            {resource === 'itr' && canEdit && <p><Link to="/import?resource=itr">Импортировать сотрудников ИТР из Excel</Link></p>}
             <div className="filters">
               <Field label={<Translate id="common.search" />} className="grow">
                 <Input value={search} onChange={(e) => { setSearch(e.target.value); setOffset(0); }}
@@ -271,7 +273,7 @@ function RefForm({ open, onClose, onSaved, resource, meta, item, fkOptions }) {
       footer={(
         <>
           <Btn kind="ghost" onClick={onClose}><Translate id="common.cancel" /></Btn>
-          <Btn kind="primary" disabled={resource === 'itr' && !f.position_id} onClick={save}><Translate id="common.save" /></Btn>
+          <Btn kind="primary" onClick={save}><Translate id="common.save" /></Btn>
         </>
       )}>
       <div className="grid cols-2">
@@ -308,9 +310,6 @@ function RefForm({ open, onClose, onSaved, resource, meta, item, fkOptions }) {
       {resource === 'workers' && item && fkOptions('positions').some((p) =>
         p.id === Number(f.position_id) && p.kind === 'itr') && (
         <Notice kind="info">После сохранения сотрудник появится во вкладке «Сотрудники ИТР».</Notice>
-      )}
-      {resource === 'itr' && !fkOptions('positions').length && (
-        <Notice kind="info">Сначала добавьте должность с типом «ИТР / руководитель» в справочнике «Должности».</Notice>
       )}
     </Modal>
   );

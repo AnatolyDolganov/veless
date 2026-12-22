@@ -38,7 +38,8 @@ function ReferenceImport() {
   const { toast } = useToast();
   const { can } = useApp();
   const resources = useLoad(() => get('/api/imports/resources'), []);
-  const [resource, setResource] = useState('');
+  const [params] = useSearchParams();
+  const [resource, setResource] = useState(params.get('resource') || '');
   const [file, setFile] = useState(null);
   const [preview, setPreview] = useState(null);
   const [mode, setMode] = useState('skip');
@@ -111,7 +112,7 @@ function ReferenceImport() {
               Скачать шаблон XLSX
             </Btn>
             <span className="tiny muted">
-              Ожидаемые колонки: {spec.columns.join(' · ')}
+              Ожидаемые колонки: {spec.columns.join(' · ')}{resource === 'itr' ? ' · укажите организацию в каждой строке' : ''}
             </span>
           </div>
         )}
