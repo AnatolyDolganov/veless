@@ -1,6 +1,6 @@
 /* Пользователи: создание, отключение, удаление и сброс пароля. */
 import { Translate } from '../i18n';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { del, dt, get, patch, post, errText } from '../api';
 import { useApp, useLoad } from '../store';
 import {
@@ -11,20 +11,25 @@ const LANGS = [['ru', 'Русский'], ['sr', 'Српски'], ['kk', 'Қаз�
   ['tg', 'Тоҷикӣ'], ['ky', 'Кыргызча']];
 
 /* Подбор сотрудника из справочника персонала (для привязки учётки к ФИО) */
-function useWorkerSearch() {
+function useWorkerSearch(scope) {
   const [q, setQ] = useState('');
   const [found, setFound] = useState([]);
   const [busy, setBusy] = useState(false);
-  const run = async (text) => {
-    setQ(text);
-    if (text.trim().length < 2) { setFound([]); return; }
+  useEffect(() => {
+    let live = true;
+    if (q.trim().length < 2) { setFound([]); setBusy(false); return () => { live = false; }; }
     setBusy(true);
-    try {
-      const r = await get('/api/workers/search', { q: text.trim(), limit: 25 });
-      setFound(r.items || []);
-    } catch { setFound([]); } finally { setBusy(false); }
-  };
-  return { q, setQ: run, found, busy };
+    const timer = setTimeout(() => {
+      const query = scope === 'itr'
+        ? get('/api/refs/itr', { search: q.trim(), active: true, limit: 25 })
+        : get('/api/workers/search', { q: q.trim(), limit: 25 });
+      query.then((r) => { if (live) setFound(r.items || []); })
+        .catch(() => { if (live) setFound([]); })
+        .finally(() => { if (live) setBusy(false); });
+    }, 250);
+    return () => { live = false; clearTimeout(timer); };
+  }, [q, scope]);
+  return { q, setQ, found, busy };
 }
 
 function UserForm({ user, roles, orgs, sections, onCancel, onSaved }) {
@@ -39,7 +44,8 @@ function UserForm({ user, roles, orgs, sections, onCancel, onSaved }) {
   }));
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const ws = useWorkerSearch();
+  const [staffScope, setStaffScope] = useState('itr');
+  const ws = useWorkerSearch(staffScope);
   const foremanMode = code => roles.find(r => r.id === code)?.work_mode === 'foreman';
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
 
@@ -110,20 +116,30 @@ function UserForm({ user, roles, orgs, sections, onCancel, onSaved }) {
             {sections.map((s) => <option key={s.id} value={s.id}>{s.title || s.name}</option>)}
           </Select>
         </Field>
-        <Field label="Сотрудник справочника (worker_id)" className="span-2">
+        <Field label="Сотрудник справочника" className="span-2">
+          <Select value={staffScope} onChange={(e) => { setStaffScope(e.target.value); ws.setQ(''); }}>
+            <option value="itr">Сотрудники ИТР</option>
+            <option value="all">Весь персонал</option>
+          </Select>
           <Input value={ws.q} onChange={(e) => ws.setQ(e.target.value)}
-            placeholder="начните вводить ФИО — покажем совпадения" />
+            placeholder="Начните вводить ФИО" />
+          {ws.busy && <div className="tiny muted">Поиск…</div>}
           {!!ws.found.length && (
             <div className="tiny" style={{ maxHeight: 130, overflow: 'auto', marginTop: 4 }}>
               {ws.found.map((w) => (
                 <button type="button" key={w.id} className="chip" style={{ cursor: 'pointer', margin: '2px 4px 2px 0' }}
-                  onClick={() => { set('worker_id', w.id); if (!form.full_name) set('full_name', w.full_name); ws.setQ(w.full_name); }}>
-                  {w.full_name} · {w.speciality_title || w.speciality_name || ''}
+                  onClick={() => {
+                    setForm((f) => ({ ...f, worker_id: w.id, full_name: w.full_name,
+                      position: w.position || '', organization_id: w.organization_id || '', phone: w.phone || '' }));
+                    ws.setQ('');
+                  }}>
+                  {[w.full_name, w.organization, w.position].filter(Boolean).join(' · ')}
                 </button>
               ))}
             </div>
           )}
-          {form.worker_id ? <div className="tiny muted">Привязан сотрудник #{form.worker_id}</div> : null}
+          {form.worker_id ? <div className="tiny muted">Привязан сотрудник #{form.worker_id}{' '}
+            <button type="button" onClick={() => set('worker_id', '')}>Отвязать</button></div> : null}
         </Field>
         <Field label="Шифр прораба (для формы «Отчёт за смену»)">
           <Input value={form.code} onChange={(e) => set('code', e.target.value)} placeholder="ПС-014" />

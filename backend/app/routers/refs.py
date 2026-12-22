@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from ..audit import write_audit
@@ -186,15 +186,9 @@ ITR_TITLE = "Сотрудники ИТР"
 
 
 def _staff_scope(kind: str):
-    itr = Worker.position.has(Position.kind == "itr")
+    itr = or_(Worker.staff_kind.is_not(None) & (Worker.staff_kind == "itr"),
+              Worker.position.has(Position.kind == "itr"))
     return itr if kind == "itr" else ~itr
-
-
-def _check_itr_position(db: Session, position_id: int | None) -> None:
-    position = db.get(Position, position_id) if position_id is not None else None
-    if not position or position.kind != "itr":
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
-                            "Выберите должность с типом «ИТР / руководитель»")
 
 
 def _catalog_data(db: Session, resource: str, data: dict) -> dict:
@@ -602,12 +596,13 @@ def create_worker(request: Request, db: Session, admin, data: dict, resource: st
     fio = " ".join(str(payload.get("full_name") or "").split())
     if not fio:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Поле «ФИО» обязательно")
-    if db.scalar(select(Worker).where(Worker.full_name == fio)):
-        raise HTTPException(status.HTTP_409_CONFLICT, f"Сотрудник «{fio}» уже есть в базе")
-    w = Worker(full_name=fio, source="manual")
-    _apply(STAFF_SPEC, w, {k: v for k, v in payload.items() if k != "full_name"}, db)
+    duplicate = select(Worker).where(Worker.full_name == fio)
     if resource == "itr":
-        _check_itr_position(db, w.position_id)
+        duplicate = duplicate.where(Worker.organization_id == (payload.get("organization_id") or None))
+    if db.scalar(duplicate):
+        raise HTTPException(status.HTTP_409_CONFLICT, f"Сотрудник «{fio}» уже есть в базе")
+    w = Worker(full_name=fio, source="manual", staff_kind="itr" if resource == "itr" else None)
+    _apply(STAFF_SPEC, w, {k: v for k, v in payload.items() if k != "full_name"}, db)
     db.add(w)
     db.commit()
     db.refresh(w)
@@ -618,7 +613,7 @@ def create_worker(request: Request, db: Session, admin, data: dict, resource: st
 
 def _get_staff(db: Session, pk: int, resource: str) -> Worker:
     w = get_or_404(db, Worker, pk, "Сотрудник")
-    if resource == "itr" and (not w.position or w.position.kind != "itr"):
+    if resource == "itr" and w.staff_kind != "itr" and (not w.position or w.position.kind != "itr"):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Сотрудник ИТР не найден")
     return w
 
@@ -631,7 +626,7 @@ def update_worker(pk: int, request: Request, db: Session, admin, data: dict, res
         w.full_name = " ".join(str(payload["full_name"]).split())
     _apply(STAFF_SPEC, w, {k: v for k, v in payload.items() if k != "full_name"}, db, partial=True)
     if resource == "itr":
-        _check_itr_position(db, w.position_id)
+        w.staff_kind = "itr"
     w.version = (w.version or 0) + 1
     db.commit()
     write_audit(db, action="ref_update", user=admin, request=request, entity=resource,

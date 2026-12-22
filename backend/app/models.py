@@ -129,6 +129,7 @@ class Worker(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     full_name: Mapped[str] = mapped_column(String(255), index=True)
+    staff_kind: Mapped[str | None] = mapped_column(String(16))  # explicit itr; NULL uses legacy position type
     position_id: Mapped[int | None] = mapped_column(ForeignKey("positions.id"))
     speciality_id: Mapped[int | None] = mapped_column(ForeignKey("specialities.id"))
     organization_id: Mapped[int | None] = mapped_column(ForeignKey("organizations.id"))
