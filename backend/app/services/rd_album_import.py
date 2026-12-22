@@ -18,8 +18,8 @@ from ..models import (
     DrawingAlbum, Material, MaterialType, RebarPosition, Unit, WorkType,
 )
 from ..rd import repository as rd
-from ..rd.normalize import canon_cipher, canon_class
-from ..rd.schemas import Group
+from ..rd.normalize import PROJECT_CODE, SHORT_ALBUM_CODE, canon_cipher, canon_class
+from ..rd.schemas import Group, TableKind
 from .album_pdf_plan import intersects, row_ids, scope_key
 from .album_specialty_plan import plan_rows, unit_factor
 from .catalog_identity import material_identity
@@ -43,7 +43,6 @@ WORK_SPECS = {
     "spec_anchor": ("Анкерные блоки", "count", "шт", "product"),
 }
 NUMBERED_SECTION = re.compile(r"секция\s+(\d+)", re.I)
-CODE_TAIL = re.compile(r"(КЖ-\d+(?:\.\d+)?)(?:-РД)?$")
 
 
 class ManualQuantity(BaseModel):
@@ -85,20 +84,19 @@ def digest(value):
 
 
 def matching_codes(code):
-    original = canon_cipher(str(code or "").replace("–", "-").replace("—", "-"))
-    normalized = canon_cipher(normalize_album_code(code) or "")
-    for candidate in (original, normalized):
-        if match := CODE_TAIL.fullmatch(candidate):
-            return {original, normalized, match[1]}
-    return {original, normalized}
+    aliases = {canon_cipher(str(code or "")), canon_cipher(normalize_album_code(code) or "")} - {""}
+    for candidate in tuple(aliases):
+        if match := SHORT_ALBUM_CODE.fullmatch(candidate):
+            aliases.add(match["short"])
+    return aliases
 
 
 def candidates(db, site_id, cipher):
     full = canon_cipher(cipher)
-    suffix = CODE_TAIL.search(full)
+    suffix = PROJECT_CODE.fullmatch(full)
     aliases = matching_codes(cipher)
     if suffix:
-        aliases.add(suffix[1])
+        aliases.add(suffix["short"])
     return [
         album for album in db.scalars(select(DrawingAlbum).where(DrawingAlbum.site_id == site_id))
         if any(matching_codes(code) & aliases for code in [album.code, *(album.former_codes or [])])
@@ -292,26 +290,37 @@ def normalized_quantity(value):
 
 
 def eligible_rows(source):
-    blocked_marks = {(sheet, kind, row["pos"]) for sheet, kind, row in source
+    def key(sheet, kind, row, field):
+        # Equipment positions are numbered independently within each system.
+        return sheet, kind, row.get("element_mark") if kind == TableKind.spec_network else None, row[field]
+
+    blocked_marks = {key(sheet, kind, row, "pos") for sheet, kind, row in source
                      if row.get("group") != Group.materials and (row["uncertain"] or row["length_variable"])}
     for sheet, kind, row in source:
         if (row["verified"] and row.get("group") != Group.materials
-                and (sheet, kind, row["pos"]) not in blocked_marks
-                and (sheet, kind, row["parent_pos"]) not in blocked_marks):
+                and key(sheet, kind, row, "pos") not in blocked_marks
+                and key(sheet, kind, row, "parent_pos") not in blocked_marks):
             yield sheet, kind, row
 
 
 SHOP_POSITION_SOURCE = "rd_pdf"
 
 
+def assembly_parents(accepted):
+    parents = defaultdict(list)
+    for sheet, kind, row in accepted:
+        if (kind in (TableKind.spec_rebar, TableKind.spec_assembly)
+                and row["group"] == Group.assembly and not row["parent_pos"]):
+            # A parent printed in the frame table describes only that table's parts.
+            table_id = row["table_id"] if kind == TableKind.spec_assembly else None
+            parents[sheet, scope_key(row["pos"]), table_id].append(row)
+    return parents
+
+
 def shop_positions(source):
     """Adapt verified piece specifications, separately from the mass-only album plan."""
     accepted = list(eligible_rows(source))
-    parents = defaultdict(list)
-    for sheet, kind, row in accepted:
-        if (kind == "spec_rebar" and row["group"] == "Сборочные единицы" and not row["parent_pos"]
-                and row["qty"] is not None and normalize(row["unit"]).rstrip(".") == "шт"):
-            parents[sheet, scope_key(row["pos"])].append(row)
+    parents = assembly_parents(accepted)
 
     result = {}
     for sheet, kind, row in accepted:
@@ -333,14 +342,16 @@ def shop_positions(source):
         if kg_m is None:
             continue
 
-        mark, pos, total = row["element_mark"], row["pos"], qty
+        mark, pos, total = row["element_mark"], row["pos"], qty * (row.get("assembly_count") or 1)
         if parent := row["parent_pos"]:
             pos = f"{parent}/{pos}"
-            matches = parents[sheet, scope_key(parent)]
+            key = (sheet, scope_key(parent))
+            matches = parents[*key, None] + parents[*key, row["table_id"]]
+            matches = [p for p in matches if p["qty"] is not None and normalize(p["unit"]).rstrip(".") == "шт"]
             total = None
             if len(matches) == 1:
                 mark = mark or matches[0]["element_mark"]
-                total = normalized_quantity(qty * Decimal(matches[0]["qty"]))
+                total = normalized_quantity(qty * Decimal(matches[0]["qty"]) * (matches[0].get("assembly_count") or 1))
         construct = mark or "Арматурные детали"
         if len(pos) > 32 or len(construct) > 255 or len(grade) > 16:
             continue
@@ -460,19 +471,23 @@ def source_rows(source):
                 excluded["assembly_detail"] += 1
             elif row["steel_class"] and row["diameter_mm"]:
                 steel = (canon_class(row["steel_class"]), row["diameter_mm"])
-                add("rebar", key, f"Арматура {steel[0]} Ø{steel[1]}", row["mass_total_kg"], "кг", row, steel=steel)
+                mass = row["mass_total_kg"]
+                if mass is not None:
+                    mass = Decimal(mass) * (row.get("assembly_count") or 1)
+                add("rebar", key, f"Арматура {steel[0]} Ø{steel[1]}", mass, "кг", row, steel=steel)
             elif row["group"] == "Сборочные единицы":
                 add("rebar", key, f"Арматурная деталь {pos}", row["mass_total_kg"], "кг", row)
             else:
                 excluded["missing_material"] += 1
-        elif kind == "spec_aux":
+        elif kind in ("spec_aux", "spec_network"):
             unit = auxiliary_unit(row["unit"])
             if unit and len(unit) <= 32:
                 add("aux", "", row["name"], row["qty"], unit, row, row["note"])
             else:
                 excluded["missing_amount"] += 1
         elif kind == "spec_assembly":
-            excluded["assembly_detail"] += 1
+            if parent:
+                excluded["assembly_detail"] += 1
         elif kind == "spec_coupler" and row["diameter_mm"]:
             add("count", "", f"Муфта {pos} Ø{row['diameter_mm']}", row["qty"], "шт", row)
         elif kind in ("spec_embedded", "spec_anchor"):
@@ -504,21 +519,23 @@ def work_sources(record, source, proposals, construction):
                 add(spec, proposal["scope"], row_id, amount)
 
     accepted = list(eligible_rows(source))
-    assemblies = defaultdict(list)
+    assemblies = assembly_parents(accepted)
     references = defaultdict(set)
     for sheet, kind, row in accepted:
-        if kind == "spec_rebar" and row["group"] == "Сборочные единицы" and not row["parent_pos"]:
-            assemblies[sheet, scope_key(row["pos"])].append(row)
-        elif kind == "spec_assembly" and row["parent_pos"]:
-            references[sheet, scope_key(row["parent_pos"])].add(row["table_id"])
+        if kind == "spec_assembly":
+            mark = row["parent_pos"] or (row["pos"] if row["group"] == Group.assembly else None)
+            if mark:
+                references[sheet, scope_key(mark)].add(row["table_id"])
 
     for key, ids in references.items():
-        parents = assemblies[key]
-        if len(ids) == 1 and len(parents) == 1:
-            row = parents[0]
+        if len(ids) != 1:
+            continue
+        table_id, = ids
+        parents = assemblies[*key, None] + assemblies[*key, table_id]
+        if len(parents) == 1:
+            row, = parents
             if row["qty"] is not None and normalize(row["unit"]).rstrip(".") == "шт":
-                add(entries[next(iter(ids))], scope_key(row["element_mark"]), row["id"],
-                    normalized_quantity(row["qty"]))
+                add(entries[table_id], scope_key(row["element_mark"]), row["id"], normalized_quantity(row["qty"]))
 
     for _, kind, row in accepted:
         entry = entries.get(row["table_id"])
@@ -1099,7 +1116,6 @@ def apply(db, album, record, options, preview):
     if not publication:
         publication = AlbumRdPublication(album_id=album.id, cipher_norm=record["cipher_norm"])
         db.add(publication)
-    bind_shop_positions(db, album, preview["shop_positions"])
     publication.file_sha256 = record["file_sha256"]
     publication.revision = record["revision"]
     removed = [] if options.restore_removed_works else sorted(removed_work_scopes(publication))
@@ -1109,4 +1125,5 @@ def apply(db, album, record, options, preview):
         "work_bindings": {str(k): v for k, v in bindings.items()}, "manual_quantities": manual_json(manual),
         "auxiliary_work_rules": auxiliary_rules_json(aux_rules)}
     publication.managed = [{"kind": k, "id": i, "hash": h} for (k, i), h in managed.items()]
+    bind_shop_positions(db, album, preview["shop_positions"])
     db.flush()

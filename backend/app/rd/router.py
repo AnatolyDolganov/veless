@@ -231,7 +231,7 @@ def reparse_revision(revision_id: int, path: DBPath, actor: Reviewer):
             UNION ALL SELECT 1 FROM rd_issue WHERE revision_id=? AND resolved=1
             UNION ALL SELECT 1 FROM rd_item i JOIN rd_table t ON t.id=i.table_id
                 JOIN rd_sheet s ON s.id=t.sheet_id
-                WHERE s.revision_id=? AND (i.verified=1 OR i.source<>'rule')
+                WHERE s.revision_id=? AND (i.verified=1 OR i.source NOT IN ('rule','ocr'))
             UNION ALL SELECT 1 FROM rd_vrs v JOIN rd_sheet s ON s.id=v.sheet_id
                 WHERE s.revision_id=? AND json_extract(v.payload_json,'$.prov.source')='manual'
             UNION ALL SELECT 1 FROM rd_detail d JOIN rd_sheet s ON s.id=d.sheet_id
@@ -373,7 +373,7 @@ def restore_rebar(table_id: int, path: DBPath, actor: Reviewer):
 def add_item(table_id: int, changes: Annotated[dict, Body()], path: DBPath, actor: Reviewer):
     with rd.connection(path, write=True) as db:
         table = found(db.execute("SELECT * FROM rd_table WHERE id=?", (table_id,)).fetchone(), "Таблица")
-        if not table["kind"].startswith("spec_"):
+        if not table["kind"].startswith("spec_") and table["kind"] != "work_quantities":
             raise HTTPException(422, "Ручная позиция добавляется в спецификацию.")
         sheet = sheet_context(db, table["sheet_id"])
         review(sheet)
@@ -506,6 +506,9 @@ def accept_sheet(sheet_id: int, path: DBPath, actor: Reviewer):
     with rd.connection(path, write=True) as db:
         s = sheet_context(db, sheet_id)
         review(s)
+        if db.execute("""SELECT 1 FROM rd_item i JOIN rd_table t ON i.table_id=t.id
+                         WHERE t.sheet_id=? AND i.verified=0 AND i.source='ocr' LIMIT 1""", (sheet_id,)).fetchone():
+            raise HTTPException(409, "Сверьте и примите каждую строку OCR перед принятием листа.")
         for row in db.execute("""SELECT i.* FROM rd_item i JOIN rd_table t ON i.table_id=t.id
                                  WHERE t.sheet_id=? AND i.verified=0""", (sheet_id,)).fetchall():
             item = SpecRow.model_validate_json(row["payload_json"])

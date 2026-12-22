@@ -24,6 +24,14 @@ DPI = 150
 MAX_RENDER_PIXELS = 20_000_000
 
 
+def stamp_ocr_enabled():
+    return os.getenv("RD_OCR_STAMPS", "1") != "0"
+
+
+def table_ocr_enabled():
+    return os.getenv("RD_OCR_TABLES", "1") != "0"
+
+
 def cache_preview(page, index, digest):
     target = preview_path(digest, index)
     if target.is_file():
@@ -82,7 +90,8 @@ def run_next():
                     if file_digest(pdf, "sha256").hexdigest() != digest:
                         raise ValueError("Сохранённый PDF не совпадает с исходным файлом ревизии.")
             doc = parse_document(source, filename=row["filename"], file_sha256=digest,
-                                 progress=progress, render=render)
+                                 progress=progress, render=render, ocr_stamps=stamp_ocr_enabled(),
+                                 ocr_tables=table_ocr_enabled())
             with connection(write=True) as db:
                 if reparse:
                     clear_reparsed_data(db, revision_id)
@@ -118,7 +127,8 @@ def run_comparison():
         with source.open("rb") as pdf:
             if file_digest(pdf, "sha256").hexdigest() != row["file_sha256"]:
                 raise ValueError("Сохранённый PDF не совпадает с исходным файлом ревизии.")
-        doc = parse_document(source, filename=row["filename"], file_sha256=row["file_sha256"])
+        doc = parse_document(source, filename=row["filename"], file_sha256=row["file_sha256"],
+                             ocr_stamps=stamp_ocr_enabled(), ocr_tables=table_ocr_enabled())
         with connection(write=True) as db:
             data = comparison.report(db, row["id"], doc)
             db.execute("UPDATE rd_comparison SET status='ready',report_json=? WHERE revision_id=?",

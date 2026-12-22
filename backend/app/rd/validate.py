@@ -59,6 +59,15 @@ def row_issues(row, sheet=None):
     return results
 
 
+def frame_mass_issue(sheet, parent, parts):
+    if parent and parent.mass_unit_kg is not None and all(None not in (p.qty, p.mass_unit_kg) for p in parts):
+        calculated = sum(p.qty * p.mass_unit_kg for p in parts)
+        if abs(calculated - parent.mass_unit_kg) > TOL:
+            return issue("E106", "Масса каркаса не равна сумме массы деталей.", sheet, parent,
+                         calculated=str(calculated), declared=str(parent.mass_unit_kg))
+    return None
+
+
 def sheet_issues(sheet):
     for table in sheet.tables:
         a, b = table.title_elevation, sheet.stamp.elevation
@@ -88,18 +97,23 @@ def sheet_issues(sheet):
                     bbox=sheet.stamp.prov.bbox)
 
     rebar = [r for t in sheet.tables if t.kind == TableKind.spec_rebar for r in t.rows]
-    assemblies = [r for t in sheet.tables if t.kind == TableKind.spec_assembly for r in t.rows]
     parents = {r.pos: r for r in rebar if r.group == Group.assembly}
     children = defaultdict(list)
-    for row in assemblies:
-        children[row.parent_pos].append(row)
+    for table in sheet.tables:
+        if table.kind != TableKind.spec_assembly:
+            continue
+        local_parents = {r.pos: r for r in table.rows if r.group == Group.assembly and not r.parent_pos}
+        local_parts = defaultdict(list)
+        for row in table.rows:
+            if row.parent_pos:
+                target = local_parts if row.parent_pos in local_parents else children
+                target[row.parent_pos].append(row)
+        for pos, parts in local_parts.items():
+            if finding := frame_mass_issue(sheet, local_parents[pos], parts):
+                yield finding
     for pos, parts in children.items():
-        parent = parents.get(pos)
-        if parent and parent.mass_unit_kg is not None and all(None not in (p.qty, p.mass_unit_kg) for p in parts):
-            calculated = sum(p.qty * p.mass_unit_kg for p in parts)
-            if abs(calculated - parent.mass_unit_kg) > TOL:
-                yield issue("E106", "Масса каркаса не равна сумме массы деталей.", sheet, parent,
-                            calculated=str(calculated), declared=str(parent.mass_unit_kg))
+        if finding := frame_mass_issue(sheet, parents.get(pos), parts):
+            yield finding
     for row in rebar:
         if row.parent_pos in parents:
             yield issue("W107", "Деталь включена в общий итог вместе со сборочной единицей.", sheet, row)
@@ -110,12 +124,12 @@ def sheet_issues(sheet):
         specification = Counter()
         for row in rebar:
             if row.diameter_mm and row.mass_total_kg is not None and not row.parent_pos:
-                specification[row.diameter_mm] += row.mass_total_kg
+                specification[row.diameter_mm] += row.mass_total_kg * (row.assembly_count or 1)
         # An assembly is included once under its only diameter when its whole mass
         # is printed in that VRS column and is absent from the specification sum.
         for pos, parent in parents.items():
             diameters = {p.diameter_mm for p in children[pos]}
-            if len(diameters) == 1 and parent.mass_total_kg is not None:
+            if len(diameters) == 1 and parent.diameter_mm is None and parent.mass_total_kg is not None:
                 d = next(iter(diameters))
                 if any(r.diameter_mm == d and r.mass_kg == parent.mass_total_kg
                        for t in sheet.tables for r in t.vrs if not r.is_subtotal):
@@ -128,7 +142,7 @@ def sheet_issues(sheet):
             for row in reversed(rebar):
                 if row.diameter_mm is None or row.mass_total_kg is None or row.parent_pos:
                     break
-                tail[row.diameter_mm] += row.mass_total_kg
+                tail[row.diameter_mm] += row.mass_total_kg * (row.assembly_count or 1)
                 if not mismatch(tail, opening):
                     break
                 if any(tail[d] - opening[d] > TOL for d in tail):

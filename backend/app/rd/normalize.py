@@ -12,6 +12,38 @@ MARK = re.compile(r"(?:[А-ЯA-Z]{1,3}[а-яa-z]{0,2}-?)?\d+(?:\.\d+)?\*?|[аб�
 NUMBER = re.compile(r"[+-]?\d+(?:[.,]\d+)?")
 ELEVATION = re.compile(r"отм\.?\s*([+-]?\d+[.,]\d+)", re.I)
 
+DASHES = str.maketrans("–—−‑", "----")
+SHORT_CODE = r"[^\W\d_][^\W_]*(?:[._][^\W_]+)*\s*-\s*\d+(?:\.\d+)?"
+# Only use this shape in free text and filenames. The code field itself does
+# not require a project numbering scheme, discipline name or stage suffix.
+PROJECT_CODE = re.compile(
+    rf"(?<!\w)[^\W\d_][^\W_]*\d(?:\s*-\s*\d+){{2}}\s*-\s*(?P<short>{SHORT_CODE})\s*-\s*РД(?!\w)", re.I,
+)
+SHORT_REFERENCE = re.compile(rf"\b{SHORT_CODE}\s*-\s*РД\b", re.I)
+SHORT_ALBUM_CODE = re.compile(rf"(?P<short>{SHORT_CODE})(?:\s*-\s*РД)?", re.I)
+CODE_FIELD = r"[^\W_]+(?:\s*[-/_.:+#]\s*[^\W_]+)*"
+APPENDIX_CODE = re.compile(rf"({CODE_FIELD})\.([СC][ОO]|[ВB][ОO][РP]|[ТT]У)", re.I)
+CODE_LABEL = re.compile(r"^(?:шифр(?:\s+(?:альбома|документа|проекта))?|обозначение)(?:\s*[:№]\s*|\s+)", re.I)
+
+
+def code_in_field(text: str, *, positioned: bool = False) -> str | None:
+    """Read a code only from a labeled field or from the expected stamp slot."""
+    label = CODE_LABEL.match(text := clean(text).translate(DASHES))
+    if not label and not positioned:
+        return None
+    candidate = text[label.end():] if label else text
+    candidate = candidate.strip(' «»"')
+    if not candidate or not any(ch.isalnum() for ch in candidate):
+        return None
+    if label:
+        return candidate
+    if not re.fullmatch(CODE_FIELD, candidate):
+        return None
+    if (re.fullmatch(r"\d{1,2}[./-]\d{1,2}[./-]\d{2,4}", candidate)
+                      or candidate.casefold() in {"шифр", "обозначение", "ревизия", "лист", "формат"}):
+        return None
+    return candidate
+
 
 def clean(s: str) -> str:
     s = "".join(ch for ch in s if unicodedata.category(ch) != "Cf")
@@ -31,7 +63,7 @@ def canon_mark(s: str) -> str:
 
 
 def canon_cipher(s: str) -> str:
-    return canon_class(s)
+    return canon_class(s.translate(DASHES))
 
 
 def num(s: str) -> Decimal:

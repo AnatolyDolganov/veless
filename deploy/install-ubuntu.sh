@@ -33,7 +33,8 @@ echo "==> Системные пакеты"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq python3 python3-venv python3-pip nginx certbot \
-    python3-certbot-nginx rsync openssl curl ca-certificates >/dev/null
+    python3-certbot-nginx rsync openssl curl ca-certificates \
+    tesseract-ocr tesseract-ocr-eng tesseract-ocr-rus >/dev/null
 
 # Node.js 20.x нужен только если фронтенд собирается на сервере
 need_node=0

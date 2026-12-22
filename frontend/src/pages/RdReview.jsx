@@ -15,19 +15,21 @@ const KIND = {
   spec_concrete: 'Бетон', spec_rebar: 'Арматура', spec_coupler: 'Муфты',
   spec_embedded: 'Закладные', spec_anchor: 'Анкерные блоки', spec_assembly: 'Каркасы',
   spec_aux: 'Вспомогательные материалы',
-  spec_metal: 'Металлопрокат',
+  spec_metal: 'Металлопрокат', spec_network: 'Спецификация материалов', work_quantities: 'Объёмы работ',
   vrs: 'ВРС', vrs_opening: 'ВРС · обрамление', details: 'Ведомость деталей',
 };
 const FIELDS = [
   ['pos', 'Марка'], ['name', 'Наименование'], ['group', 'Группа'],
   ['designation', 'Обозначение'], ['element_mark', 'Марка элемента'], ['parent_pos', 'Родительская позиция'],
   ['steel_class', 'Класс стали'], ['concrete_class', 'Класс бетона'], ['concrete_grade', 'Марка бетона'],
-  ['diameter_mm', 'Диаметр, мм'], ['length_mm', 'Длина, мм'], ['qty', 'Количество'], ['unit', 'Ед.'],
+  ['assembly_count', 'Количество изделий по ВРС'], ['diameter_mm', 'Диаметр, мм'], ['length_mm', 'Длина, мм'], ['qty', 'Количество'], ['unit', 'Ед.'],
   ['mass_unit_kg', 'Масса ед., кг'], ['mass_total_kg', 'Масса всего, кг'],
   ['volume_m3', 'Объём работ по РД (м³)'], ['plate_thickness_mm', 'Толщина плиты, мм'], ['note', 'Примечание'],
   ['uncertain', 'Неопределённо'], ['length_variable', 'Переменная длина'], ['length_is_total', 'Погонная длина'],
 ];
 const MiB = 1024 * 1024;
+const hasOcrStamp = (s) => s.stamp?.prov?.source === 'ocr';
+const hasOcrNumber = (s) => hasOcrStamp(s) && (s.sheet_no > 0 || !!s.stamp.sheet_label);
 const sheetLabel = (s) => s.stamp?.sheet_label ? `Лист ${s.stamp.sheet_label}`
   : s.sheet_no > 0 ? `Лист ${s.sheet_no}` : `PDF ${s.page_index + 1}`;
 const label = (value) => value === null || value === undefined || value === '' ? '—' : String(value);
@@ -74,6 +76,8 @@ function ComparisonReport({ comparison }) {
   return <section className="rd-panel rd-issues" aria-label="Результат повторного разбора">
     <h3>Результат повторного разбора</h3>
     <p>Сравнение с сохранённой ревизией. Принятые данные не заменены.</p>
+    {report.ocr_sheets?.map(({ page_index, sheet_no }) =>
+      <p key={page_index}>OCR штампа: страница PDF {page_index + 1} — лист {sheet_no}.</p>)}
     <details open>
       <summary>Различия: {report.changes.length}</summary>
       {!report.changes.length && <p>Различий нет.</p>}
@@ -154,7 +158,11 @@ function PagePreview({ sheet, marks, focus, hovered, onFocus, onHover }) {
     </div>
     <div className="rd-preview-footer">
       <button type="button" disabled={!focus?.bbox} onClick={() => setZoom(zoom < 3 ? 3 : 6)}>К источнику</button>
-      <span>Выберите строку, чтобы увидеть её на чертеже.</span>
+      {hasOcrNumber(sheet) && <button type="button"
+        onClick={() => onFocus({ id: 'ocr-stamp', bbox: sheet.stamp.prov.bbox })}>Показать номер в штампе</button>}
+      <span>{hasOcrNumber(sheet) ? 'Номер листа распознан OCR. Сверьте его со штампом.'
+        : hasOcrStamp(sheet) ? 'Сверьте штамп скана с оригиналом.'
+          : 'Выберите строку, чтобы увидеть её на чертеже.'}</span>
     </div>
   </section>;
 }
@@ -376,19 +384,22 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
   }
   const errors = meta?.issue_counts.error || 0;
   const unaccepted = sheets.filter((s) => !s.accepted);
+  const ocrPending = (data?.tables || []).flatMap((t) => t.rows)
+    .filter((r) => r.prov?.source === 'ocr' && !r.verified).length;
   function openPendingSheet(id) {
     selectSheet(id);
     document.querySelector('.rd-workspace')?.scrollIntoView({ block: 'start' });
   }
   const openIssues = issues?.filter((f) => !f.resolved) || [];
   const hasReferenceVolume = table?.rows.some((r) => r.group === 'Материалы' && r.volume_m3 != null);
+  const hasNoteColumn = ['spec_aux', 'spec_metal', 'spec_network', 'work_quantities'].includes(table?.kind);
   const totals = table?.rows.length ? table.rows.reduce((total, r) =>
     total + Number(table.kind === 'spec_concrete' ? r.volume_m3 : r.mass_total_kg), 0) : null;
 
   return <div className="rd-review">
     {!album && <div className="rd-heading">
-      <div><span className="rd-eyebrow">РАБОЧАЯ ДОКУМЕНТАЦИЯ · КЖ</span><h1>Проверка РД</h1>
-        <p>Загрузите векторный PDF и сверьте извлечённые позиции с чертежами.</p></div>
+      <div><span className="rd-eyebrow">РАБОЧАЯ ДОКУМЕНТАЦИЯ</span><h1>Проверка РД</h1>
+        <p>Загрузите PDF с векторными листами или сканами и сверьте позиции с чертежами.</p></div>
     </div>}
     <div className="rd-panel rd-import">
       {!showArchive && <form onSubmit={(e) => {
@@ -501,7 +512,7 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
     {ready && <>
       <div className="rd-selects">
         <label>Лист<select value={sheetId || ''} disabled={busy} onChange={(e) => selectSheet(Number(e.target.value))}>
-          {sheets.map((s) => <option key={s.id} value={s.id}>{sheetLabel(s)} · {s.title}{s.accepted ? ' ✓' : reviewing ? ' · не принят' : ''}</option>)}
+          {sheets.map((s) => <option key={s.id} value={s.id}>{sheetLabel(s)} · {s.title}{hasOcrStamp(s) ? ' · OCR' : ''}{s.accepted ? ' ✓' : reviewing ? ' · не принят' : ''}</option>)}
         </select></label>
         {!!tables.length && <label>Таблица<select value={table?.id || ''} disabled={busy}
           onChange={(e) => selectTable(Number(e.target.value))}>
@@ -532,26 +543,31 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
         <section className="rd-panel rd-data" aria-label="Извлечённые позиции">
           <header className="rd-panel-header"><div><strong>{KIND[table?.kind] || 'Данные листа'}</strong>
             <small>{table?.title_raw || sheet.title}</small></div>
-            {reviewing && <button disabled={busy || !!sheet.accepted || !data} onClick={() => task(async () => {
+            {reviewing && <button disabled={busy || !!sheet.accepted || !data || ocrPending > 0} onClick={() => task(async () => {
               await post(`${BASE}/sheets/${sheet.id}/accept`); await refresh();
             })}>{sheet.accepted ? 'Лист принят ✓' : 'Принять лист'}</button>}
           </header>
+          {reviewing && ocrPending > 0 && <p className="rd-empty">
+            Сверьте и примите строки OCR во всех таблицах листа. Осталось: {ocrPending}.
+          </p>}
           {!table && <p className="rd-empty">{data ? 'На этом листе нет таблиц.' : 'Загрузка позиций…'}</p>}
           {!!table?.rows.length && <div className="rd-table-scroll"><table className="rd-table">
             <thead><tr><th>Марка / группа</th><th>Наименование</th><th>Ø</th><th>Количество</th>
-              {!['spec_aux', 'spec_metal'].includes(table.kind) && <th>{table.kind === 'spec_concrete' ? 'Объём работ по РД (м³)' : hasReferenceVolume ? 'Масса, кг / объём, м³' : 'Масса всего, кг'}</th>}
-              {['spec_aux', 'spec_metal'].includes(table.kind) && <th>Примечание</th>}
+              {!hasNoteColumn && <th>{table.kind === 'spec_concrete' ? 'Объём работ по РД (м³)' : hasReferenceVolume ? 'Масса, кг / объём, м³' : 'Масса всего, кг'}</th>}
+              {hasNoteColumn && <th>Примечание</th>}
               <th>Проверка</th></tr></thead>
             <tbody>{table.rows.map((r) => (
               <tr key={r.id} className={focus?.id === r.id || hovered === r.id ? 'rd-selected' : ''}
                 onClick={() => setFocus({ id: r.id, bbox: r.prov.bbox })}
                 onMouseEnter={() => setHovered(r.id)} onMouseLeave={() => setHovered(null)}>
                 <td><button className="rd-link" onClick={() => setFocus({ id: r.id, bbox: r.prov.bbox })}>{r.pos}</button><small>{r.element_mark || r.parent_pos || r.group}</small></td>
-                <td>{r.name}{table.kind === 'spec_metal' && r.designation && <small>{r.designation}</small>}
-                  {table.kind !== 'spec_metal' && table.kind !== 'spec_aux' && r.note && r.uncertain && <small>{r.note}</small>}{r.group === 'Материалы' && <small>Справочно, без переноса в объёмы</small>}
+                <td>{r.name}{r.prov?.source === 'ocr' && <small>OCR</small>}
+                  {hasNoteColumn && r.designation && <small>{r.designation}</small>}
+                  {!hasNoteColumn && r.note && r.uncertain && <small>{r.note}</small>}{r.group === 'Материалы' && <small>Справочно, без переноса в объёмы</small>}
                   {r.uncertain && <span className="rd-pill rd-warning">Неопределённо</span>}</td>
-                <td>{label(r.diameter_mm)}</td><td>{r.qty ? `${r.qty} ${r.unit || ''}` : '—'}</td>
-                <td>{['spec_aux', 'spec_metal'].includes(table.kind) ? label(r.note) : r.group === 'Материалы' && r.volume_m3 != null
+                <td>{label(r.diameter_mm)}</td><td>{r.qty != null ? `${r.qty} ${r.unit || ''}` : '—'}
+                  {r.assembly_count > 1 && <small>На одно изделие · в ВРС ×{r.assembly_count}</small>}</td>
+                <td>{hasNoteColumn ? label(r.note) : r.group === 'Материалы' && r.volume_m3 != null
                   ? `${r.volume_m3} м³` : label(r.volume_m3 ?? r.mass_total_kg)}</td>
                 <td>{r.verified ? <span title="Проверено">✓</span> : reviewing && <button disabled={busy} onClick={() =>
                   task(async () => { await post(`${BASE}/items/${r.id}/verify`); await refresh(); })}>Принять</button>}

@@ -3,6 +3,7 @@ from pathlib import Path
 import subprocess
 import sys
 from types import SimpleNamespace
+from decimal import Decimal
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -13,9 +14,12 @@ import pytest
 
 from app.rd.repository import connection, pdf_path
 from app.rd.router import router
+from app.rd.stamp_ocr import read_general_data_stamp, tesseract_command
+from app.rd.schemas import Provenance, Stamp
 from app.security import current_user
+from app.services.rd_album_import import source_rows, source_snapshot, work_sources
 
-from test_golden import SAMPLE, VERTICAL_SAMPLE
+from test_golden import FLOOR_R1_SAMPLE, SAMPLE, VERTICAL_SAMPLE
 
 
 @pytest.fixture
@@ -29,6 +33,109 @@ def client(tmp_path, monkeypatch):
 
 def run_worker():
     subprocess.run([sys.executable, "-m", "app.rd.worker", "--once"], check=True, timeout=60)
+
+
+def test_worker_recovers_general_data_sheet_and_reports_ocr_on_comparison(client, tmp_path, monkeypatch):
+    if not tesseract_command():
+        pytest.skip("Tesseract with rus and eng is required for real stamp OCR")
+    api, _ = client
+    sample = tmp_path / FLOOR_R1_SAMPLE.name
+    with pymupdf.open(FLOOR_R1_SAMPLE) as original, pymupdf.open() as pdf:
+        pdf.insert_pdf(original, from_page=1, to_page=2)
+        pdf.save(sample)
+    with sample.open("rb") as file:
+        monkeypatch.setenv("RD_OCR_STAMPS", "0")
+        rid = api.post("documents", files={"file": (sample.name, file)}).raise_for_status().json()["revision_id"]
+    run_worker()
+    path = f"revisions/{rid}"
+    before, other = api.get(f"{path}/sheets").raise_for_status().json()
+    assert (before["sheet_no"], other["sheet_no"]) == (0, 2)
+    assert any(i["code"] == "E110" for i in api.get("issues", params={"revision_id": rid}).json())
+
+    monkeypatch.setenv("RD_OCR_STAMPS", "1")
+    with sample.open("rb") as file:
+        api.post("documents", params={"compare": True},
+                 files={"file": (sample.name, file)}).raise_for_status()
+    run_worker()
+    report = api.get(path).raise_for_status().json()["comparison"]["report"]
+    assert report["ocr_sheets"] == [{"page_index": 0, "sheet_no": 1}]
+    assert not report["changes"]
+    assert api.get(f"{path}/sheets").json() == [before, other]
+
+    api.post(f"{path}/reparse").raise_for_status()
+    run_worker()
+    recovered, unaffected = api.get(f"{path}/sheets").raise_for_status().json()
+    assert (recovered["sheet_no"], recovered["title"], recovered["accepted"]) == (1, "Общие данные", 0)
+    assert (recovered["stamp"]["prov"]["source"], recovered["stamp"]["sheets_total"]) == ("ocr", 12)
+    assert unaffected["stamp"] == other["stamp"]
+    assert not any(i["code"] == "E110" for i in api.get("issues", params={"revision_id": rid}).json())
+
+
+def test_stamp_ocr_does_not_assign_a_sheet_from_a_different_album():
+    if not (exe := tesseract_command()):
+        pytest.skip("Tesseract with rus and eng is required for real stamp OCR")
+    code = "АГА02-03226-001-КЖ-49-РД"
+    expected = Stamp(cipher=code, cipher_norm=code, sheet_no=0, title="", prov=Provenance(page=1))
+    with pymupdf.open(FLOOR_R1_SAMPLE) as pdf:
+        assert read_general_data_stamp(exe, pdf[1], expected, "01") is None
+
+
+def test_ocr_reads_outlined_revision_before_assigning_the_first_sheet():
+    if not (exe := tesseract_command()):
+        pytest.skip("Tesseract with rus and eng is required for real stamp OCR")
+    sample = FLOOR_R1_SAMPLE.with_name("АГА02-03226-001-КЖ-29-РД.pdf")
+    code = "АГА02-03226-001-КЖ-29-РД"
+    expected = Stamp(cipher=code, cipher_norm=code, sheet_no=-5, title="", prov=Provenance(page=5))
+    with pymupdf.open(sample) as pdf:
+        assert read_general_data_stamp(exe, pdf[5], expected, "00") is None
+        recovered = read_general_data_stamp(exe, pdf[5], expected, "01")
+        assert recovered and (recovered.sheet_no, recovered.revision, recovered.sheets_total) == (1, "01", 16)
+
+
+def test_import_image_only_pdf_and_verify_scanned_table_rows(client, tmp_path, monkeypatch):
+    if not tesseract_command():
+        pytest.skip("Tesseract with rus and eng is required for scan OCR")
+    monkeypatch.setenv("RD_OCR_TABLES", "1")
+    api, _ = client
+    sample = tmp_path / FLOOR_R1_SAMPLE.name
+    with pymupdf.open(FLOOR_R1_SAMPLE) as src, pymupdf.open() as scan:
+        for index in (1, 6):
+            page = src[index]
+            scale = min(3, (18_000_000 / page.rect.get_area()) ** .5)
+            pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), colorspace=pymupdf.csGRAY, alpha=False)
+            target = scan.new_page(width=page.rect.width, height=page.rect.height)
+            target.insert_image(target.rect, pixmap=pix)
+            assert not target.get_text().strip() and not target.get_drawings()
+        scan.save(sample, deflate=True)
+    with sample.open("rb") as file:
+        result = api.post("documents", files={"file": (sample.name, file)}).raise_for_status().json()
+    rid = result["revision_id"]
+    run_worker()
+    path = f"revisions/{rid}"
+    assert api.get(path).raise_for_status().json()["status"] == "review"
+    first, drawing = api.get(f"{path}/sheets").raise_for_status().json()
+    assert (first["sheet_no"], drawing["sheet_no"]) == (1, 6)
+    assert all(s["stamp"]["prov"]["source"] == "ocr" for s in (first, drawing))
+    data = api.get(f"sheets/{drawing['id']}/items").raise_for_status().json()
+    frames, = [t for t in data["tables"] if t["kind"] == "spec_assembly"]
+    row = next(r for r in frames["rows"] if r["pos"] == "Кр2")
+    assert (Decimal(str(row["qty"])), Decimal(str(row["mass_unit_kg"]))) == (73, Decimal("11.25"))
+    assert row["prov"]["source"] == "ocr" and not row["verified"]
+    assert not row["uncertain"]
+    assert pymupdf.Rect(row["prov"]["bbox"]) in pymupdf.Rect(frames["bbox"])
+    assert api.post(f"sheets/{drawing['id']}/accept").status_code == 409
+    assert api.post(f"{path}/commit").status_code == 409
+    for table in data["tables"]:
+        for item in table["rows"]:
+            api.post(f"items/{item['id']}/verify").raise_for_status()
+    for sheet in (first, drawing):
+        api.post(f"sheets/{sheet['id']}/accept").raise_for_status()
+    api.post(f"{path}/commit").raise_for_status()
+    record, source = source_snapshot(rid)
+    construction, materials, _ = source_rows(source)
+    planned = work_sources(record, source, materials, construction)
+    assert sum(amount for _, item_id, amount in planned[frames["id"]]["parts"] if item_id == row["id"]) == 73
+    assert api.get(f"{path}/export.xlsx").status_code == 200
 
 
 def test_reparse_review_is_atomic_and_preserves_checked_data(client, tmp_path):
