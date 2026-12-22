@@ -17,7 +17,7 @@ from .extract import (
     FRAME_ROW, FOUNDATION_PARTS, Grid, REVISION, SPEC_COLUMNS, VOLUME_M3, Text,
     extract_aux, extract_details, extract_metal, extract_spec, extract_untitled_frames, title_kind,
 )
-from .normalize import (CLASS_RE, DASHES, MARK, NUMBER, PROJECT_CODE, canon_cipher, canon_class, canon_mark,
+from .normalize import (CLASS_RE, DASHES, MARK, NUMBER, PROJECT_CODE, amendment_revision, canon_cipher, canon_class, canon_mark,
                         clean, code_in_field, num)
 from .schemas import Group, Provenance, Source, SpecRow, Stamp, Table, TableKind, VrsRow
 from .stamp_ocr import CODE_GLYPHS, recognize
@@ -396,7 +396,7 @@ def scan_stamp(exe, page, index, filename):
     rev_box = (max(0, w-160), max(0, h-203), max(0, w-8), max(0, h-168))
     found = REVISION.search(recognize(exe, page, rev_box, psm="7")) if rev_box[1] < rev_box[3] else None
     rev = found or REVISION.search(filename)
-    revision = re.sub(r"\D", "", rev[1]) if rev else "00"
+    revision = amendment_revision(filename, re.sub(r"\D", "", rev[1]) if rev else "00")
     sheet_box = (max(0, w-109), max(0, h-82), max(0, w-75), max(0, h-61))
     labels = {clean(s).casefold() for s in stamp_text.splitlines()}
     label_box = (max(0, w-155), max(0, h-97), max(0, w-17), max(0, h-86))

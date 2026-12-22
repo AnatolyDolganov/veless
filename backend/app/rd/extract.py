@@ -12,7 +12,7 @@ from rapidfuzz.fuzz import ratio
 
 from .normalize import (
     APPENDIX_CODE, CLASS_RE, DASHES, MARK, NUMBER, PROJECT_CODE, UNCERTAIN, canon_cipher, canon_class, canon_diameter,
-    canon_mark, clean, code_in_field, elevation, join_split_number, num, parse_date,
+    amendment_revision, canon_mark, clean, code_in_field, elevation, join_split_number, num, parse_date,
 )
 from .schemas import BBox, DetailSketch, Group, Placement, Provenance, SpecRow, Stamp, Table, TableKind, VrsRow
 
@@ -393,7 +393,8 @@ def stamp_from(lines, page, index, filename, *, words=(), use_filename_code=True
                  "ВОР": "Ведомость объёмов работ", "ТУ": "Технические условия"}[appendix]
         return Stamp(cipher=match[1], cipher_norm=canon_cipher(match[1]), sheet_no=0,
                      sheet_label=f"{appendix} · {label}" if label and label.isdecimal() else None,
-                     title=title, prov=Provenance(page=index, bbox=box, raw=code_line.text))
+                     revision=amendment_revision(filename, "00"), title=title,
+                     prov=Provenance(page=index, bbox=box, raw=code_line.text))
     glyphs = [p for p in lines if PROJECT_CODE.fullmatch(clean(p.text).translate(DASHES))]
     stamp_codes = [p for p in glyphs if p.x >= box[0] and p.y >= box[1] - 15]
     cipher_line = (min(stamp_codes, key=lambda p: abs(p.y - (sheet_label.y - 65)))
@@ -424,7 +425,7 @@ def stamp_from(lines, page, index, filename, *, words=(), use_filename_code=True
     dotted_sheet = sheet_value if sheet_value and re.fullmatch(r"\d+\.\d+", sheet_value) else None
     revision_line = selected(r"ревизи[яи]\s*\d+", [p for p in lines if p.x >= box[0] and p.y >= box[1] - 100])
     revision = REVISION.search(revision_line.text if revision_line else filename)
-    revision_no = re.sub(r"\D", "", revision[1]) if revision else "00"
+    revision_no = amendment_revision(filename, re.sub(r"\D", "", revision[1]) if revision else "00")
     general_title = None
     if sheet_no is None and dotted_sheet is None and not sheet_label and has_stamp_code and any(
         clean(p.text).casefold() == "ведомость рабочих чертежей основного комплекта" for p in lines

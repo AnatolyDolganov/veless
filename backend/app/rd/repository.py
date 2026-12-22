@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sqlite3
 
+from .normalize import amendment_revision
 from .schemas import Document, Sheet, Stamp, SpecRow, VrsRow, DetailSketch, Provenance, Source, Table, TableKind
 from .validate import document_issues
 
@@ -170,11 +171,18 @@ def persist(db, revision_id, doc, sketches=None):
             parsed_at=CURRENT_TIMESTAMP, failure=NULL WHERE id=?""", (doc_id, doc.revision, official.issued_date, revision_id))
 
 
+def revision_info(row):
+    # Older workers saved 00 for these PDFs. Correct the label on read,
+    # without modifying the reviewed rows or the publication status.
+    return dict(row, revision=amendment_revision(row["filename"], row["revision"]))
+
+
 def revision(db, revision_id):
-    return db.execute("""
+    row = db.execute("""
         SELECT r.*, d.cipher_norm, a.revision_id IS NOT NULL AS archived
         FROM rd_revision r LEFT JOIN rd_document d ON r.document_id=d.id
         LEFT JOIN rd_archived_revision a ON a.revision_id=r.id WHERE r.id=?""", (revision_id,)).fetchone()
+    return revision_info(row) if row else None
 
 
 def link_sketch(db, sheet_id, detail_id, bbox, image):

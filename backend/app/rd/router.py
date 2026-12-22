@@ -94,7 +94,7 @@ def drop_upload(token: str, path: DBPath, actor: Reviewer):
 @router.get("/documents")
 def documents(path: DBPath, archived: bool = False):
     with rd.connection(path) as db:
-        return [dict(row) for row in db.execute("""
+        return [rd.revision_info(row) for row in db.execute("""
             SELECT r.id,r.filename,r.revision,r.status,r.reparse_of,d.cipher_norm,
                    a.revision_id IS NOT NULL AS archived
             FROM rd_revision r LEFT JOIN rd_document d ON d.id=r.document_id
@@ -106,7 +106,7 @@ def documents(path: DBPath, archived: bool = False):
 def get_revision(revision_id: int, path: DBPath):
     with rd.connection(path) as db:
         r = found(rd.revision(db, revision_id), "Ревизия")
-        other = [dict(row) for row in db.execute("""
+        other = [rd.revision_info(row) for row in db.execute("""
             SELECT id,revision,filename,reparse_of FROM rd_revision WHERE document_id=? AND id<>? ORDER BY id DESC
             """, (r["document_id"], revision_id))]
         remaining = db.execute("SELECT count(*) FROM rd_sheet WHERE revision_id=? AND accepted=0", (revision_id,)).fetchone()[0]

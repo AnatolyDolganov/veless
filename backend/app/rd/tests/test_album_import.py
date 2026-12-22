@@ -1500,3 +1500,47 @@ def test_pdf_replacement_preserves_work_with_manual_sheet_volume(env, parsed):
     api.post(route(revision, "apply"), json={**options, "token": preview["token"]}).raise_for_status()
     with Session(engine) as db:
         assert db.get(AlbumWorkItem, created["id"]).planned_volume == 3
+
+
+def test_published_amendment_mislabelled_zero_can_assign_and_apply_works(env, parsed):
+    api, engine, _ = env
+    base = parsed.model_copy(deep=True, update={"revision": "01", "file_sha256": "a" * 64})
+    base_id = save_revision(base, "committed")
+    with Session(engine) as db:
+        db.add(AlbumRdPublication(album_id=1, cipher_norm=base.cipher_norm, revision="01",
+                                  file_sha256=base.file_sha256, options={"rd_revision_id": base_id}, managed=[]))
+        db.commit()
+
+    amended = parsed.model_copy(deep=True, update={
+        "filename": "2026.12.21 АГА02-03226-001-КЖ-44-РД-ИЗМ2.pdf",
+        "file_sha256": "b" * 64, "revision": "00",
+    })
+    for sheet in amended.sheets:
+        for table in sheet.tables:
+            for row in table.rows:
+                row.verified = True
+    amended_id = save_revision(amended, "committed")
+    assert api.get(f"/api/rd/revisions/{amended_id}").raise_for_status().json()["revision"] == "02"
+    assert api.get(f"/api/work-places/rd/{amended_id}/import-album").raise_for_status().json()["id"] == 1
+    options = api.get(route(amended_id, "work-options")).raise_for_status().json()
+    source = next(s for s in options["sources"] if s["kind"] == "spec_assembly")
+    work = api.post(route(amended_id, "work-types"), json={
+        "name": "Монтаж каркасов по изменению", "table_id": source["id"],
+    }).raise_for_status().json()
+    bindings = {"work_bindings": {str(source["id"]): [work["id"]]}}
+    preview = api.post(route(amended_id, "preview"), json=bindings).raise_for_status().json()
+    assert preview["can_apply"]
+    api.post(route(amended_id, "apply"), json={**bindings, "token": preview["token"]}).raise_for_status()
+
+    with Session(engine) as db:
+        publication = db.get(AlbumRdPublication, 1)
+        assert publication.revision == "02"
+        item = db.scalar(select(AlbumWorkItem).where(AlbumWorkItem.work_type_id == work["id"]))
+        assert item.planned_volume == 123
+        # An earlier worker may also have saved the wrong revision on the album.
+        publication.revision = "00"
+        db.commit()
+    assert api.get("/api/work-places/albums/1/rd-import").json()["publication"]["revision"] == "02"
+    assert api.get(route(base_id, "work-options")).status_code == 409
+    with staging.connection() as store:
+        assert store.execute("SELECT revision FROM rd_revision WHERE id=?", (amended_id,)).fetchone()[0] == "00"

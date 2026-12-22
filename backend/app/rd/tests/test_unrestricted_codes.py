@@ -3,7 +3,7 @@ from decimal import Decimal
 import pymupdf
 import pytest
 
-from app.rd.normalize import canon_cipher
+from app.rd.normalize import amendment_revision, canon_cipher
 from app.rd.pipeline import parse_document
 from app.rd.schemas import Source
 from app.rd.stamp_ocr import tesseract_command
@@ -134,3 +134,22 @@ def test_ocr_does_not_conflate_square_and_cubic_units(tmp_path):
     sheet, = parse_document(path, ocr_tables=True).sheets
     row, = [row for table in sheet.tables for row in table.rows]
     assert row.volume_m3 is None and row.uncertain
+
+
+@pytest.mark.parametrize("marker", ["ИЗМ1", "Изм.1", "Изменение №1"])
+def test_reads_amendment_number_from_filename(tmp_path, marker):
+    path = tmp_path / f"2026.12.21 АГА02-03226-123-ОВ-08-РД-{marker}.pdf"
+    make_sample(path, ("АГА02-03226-123-ОВ-08-РД",))
+    result = parse_document(path)
+    assert result.revision == "01"
+    assert result.sheets[0].stamp.revision == "01"
+
+
+@pytest.mark.parametrize(("filename", "saved", "expected"), [
+    ("2026.12.21 КЖ-33-РД.pdf", "00", "00"),
+    ("КЖ-33-РД-ИЗМ1.2.pdf", "00", "00"),
+    ("КЖ-33-РД-ИЗМ1-ИЗМ2.pdf", "00", "00"),
+    ("КЖ-33-РД-ИЗМ9.pdf", "02", "02"),
+])
+def test_amendment_fallback_only_for_unambiguous_initial_revision(filename, saved, expected):
+    assert amendment_revision(filename, saved) == expected
