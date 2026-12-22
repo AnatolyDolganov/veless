@@ -113,7 +113,7 @@ function Shell() {
   if (app.booting) {
     return <I18nProvider lang={app.lang}><BootMessage /></I18nProvider>;
   }
-  const shopForeman = app.role === 'reinforcement' || (mobile && String(app.user?.code || '').startsWith('ЦЕХ'));
+  const shopForeman = app.role === 'reinforcement' || (mobile && (app.user?.is_shop_foreman ?? String(app.user?.code || '').startsWith('ЦЕХ')));
   const shopWorkflow = shopForeman && app.can.foreman
     && ['/daily-report', '/shop/my-day'].every((path) => canOpenPage(app.role, app.access?.page_modes, path));
   const preferred = app.user?.landing || (app.can.foreman ? '/daily-report' : '/dashboard');

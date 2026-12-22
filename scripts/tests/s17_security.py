@@ -110,7 +110,7 @@ def body(s: Suite) -> None:
     admin = s.client("admin")
     uname = uid("s17u")
     tmp_pass = "TempPass-123"
-    cr = admin.post("/api/users", json={
+    cr = admin.post("/api/users", json={**s.user_fields(admin),
         "username": uname, "password": tmp_pass,
         "full_name": "Тест принудительной смены пароля",
         "role": "engineer"})

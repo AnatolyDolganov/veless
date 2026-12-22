@@ -24,7 +24,7 @@ def body(s: Suite) -> None:
 
     suffix = "d23"
     uname = f"draft{suffix}"
-    created = adm.post("/api/users", json={
+    created = adm.post("/api/users", json={**s.user_fields(adm),
         "username": uname, "password": "flow123",
         "full_name": "Тест Черновиков", "role": "foreman"})
     if not s.status("создан тестовый прораб", created, 201):

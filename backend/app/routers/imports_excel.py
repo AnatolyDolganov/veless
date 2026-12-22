@@ -57,6 +57,7 @@ from ..models import (
     WorkTypeCategory,
     Zone,
 )
+from ..page_access import lock_access
 from ..schemas import ImportApplyIn
 from ..security import EDIT_REF_ROLES, current_user, has_granted_page_read, require_roles
 from ..services.exports import import_template
@@ -523,6 +524,8 @@ def apply_import(payload: ImportApplyIn, request: Request, db: DbDep,
     spec = SPECS.get(payload.resource)
     if not spec:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Ресурс «{payload.resource}» не найден")
+    if payload.resource == "organizations":
+        lock_access(db)
     if payload.mode == "delete":
         return _apply_delete(payload, spec, db, user, request)
     _start_import_transaction(db)

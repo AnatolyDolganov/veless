@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import pathlib
+import os
 import sys
 from uuid import uuid4
 
@@ -24,6 +25,18 @@ def body(s: Suite) -> None:
     eng = s.client("engineer")
     man = s.client("manager")
 
+    # Датированная фикстура не зависит от возраста демо-журнала.
+    backend = pathlib.Path(__file__).resolve().parents[2] / "backend"
+    os.environ["DATABASE_URL"] = f"sqlite:///{backend / 'data' / 'test_veles.db'}"
+    sys.path.insert(0, str(backend))
+    from app.database import SessionLocal
+    from app.models import ShopRecord
+    with SessionLocal() as db:
+        record = ShopRecord(record_date=today(), position_no="TEST", weight=1, source="manual", linked=False)
+        db.add(record)
+        db.commit()
+        record_id = record.id
+
     # ------------------------------------------------------------------ #
     s.section("брифинг: сценарии по ролям и структура пунктов")
     want_sc = {"prorab": "foreman", "shop_foreman": "shop", "engineer": "engineer",
@@ -42,23 +55,22 @@ def body(s: Suite) -> None:
         for it in j["items"][:3]:
             s.check(f"структура пункта {it['key']}", ITEM_KEYS <= set(it))
 
+    with SessionLocal() as db:
+        db.delete(db.get(ShopRecord, record_id))
+        db.commit()
+
     # ------------------------------------------------------------------ #
     s.section("предпроверка отчёта: перекличка есть, табель пуст")
     suffix = uuid4().hex[:8]
     uname = f"assist{suffix}"
-    created = adm.post("/api/users", json={
+    created = adm.post("/api/users", json={**s.user_fields(adm),
         "username": uname, "password": "Assist21-flow",
         "full_name": "Тест помощника", "role": "foreman"})
     if s.status("создан тестовый прораб", created, 201):
         tcl = s.client(uname, "Assist21-flow")
         b0 = _brief(tcl)
         s.check("брифинг пустого черновика без падений", b0.status_code == 200)
-        import os
-        backend = pathlib.Path(__file__).resolve().parents[2] / "backend"
-        os.environ["DATABASE_URL"] = f"sqlite:///{backend / 'data' / 'test_veles.db'}"
-        sys.path.insert(0, str(backend))
         from sqlalchemy import select
-        from app.database import SessionLocal
         from app.models import Worker
         with SessionLocal() as db:
             wid, extra_worker = db.scalars(select(Worker.id).where(Worker.is_active.is_(True)).limit(2)).all()

@@ -70,6 +70,7 @@ class Organization(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(255), unique=True)
     inn: Mapped[str | None] = mapped_column(String(32))
+    code_prefix: Mapped[str | None] = mapped_column(String(24))
     kind: Mapped[str] = mapped_column(String(16), default="subcontractor")  # general | subcontractor
     contact: Mapped[str | None] = mapped_column(String(255))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -93,6 +94,15 @@ class Position(Base):
     name: Mapped[str] = mapped_column(String(120), unique=True)
     kind: Mapped[str] = mapped_column(String(16), default="worker")  # worker | itr
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class UserCodeSequence(Base):
+    """Last issued number by organization prefix and position series."""
+    __tablename__ = "user_code_sequences"
+
+    code_prefix: Mapped[str] = mapped_column(String(24), primary_key=True)
+    series: Mapped[int] = mapped_column(Integer, primary_key=True)
+    last_number: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 
 class Speciality(Base):
@@ -163,7 +173,8 @@ class User(Base):
     language: Mapped[str] = mapped_column(String(8), default="ru")  # ru|sr|kk|uz|tg|ky
     ui_mode: Mapped[str] = mapped_column(String(16), default="simple")  # simple | detailed
     theme: Mapped[str] = mapped_column(String(8), default="light")  # light | dark
-    code: Mapped[str | None] = mapped_column(String(32), unique=True)  # шифр прораба для «Отчёт за смену»
+    code: Mapped[str | None] = mapped_column(String(32), unique=True)  # шифр для «Отчёт за смену»
+    is_shop_foreman: Mapped[bool | None] = mapped_column(Boolean)  # NULL: legacy ЦЕХ prefix
     phone: Mapped[str | None] = mapped_column(String(32))
     email: Mapped[str | None] = mapped_column(String(128))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)

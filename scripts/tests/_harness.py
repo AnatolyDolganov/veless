@@ -85,6 +85,17 @@ class Suite:
             self.login(c, username, password or PASSWORD)
         return c
 
+    def user_fields(self, admin: httpx.Client) -> dict:
+        """Configure a demo organization for the user creation contract."""
+        if not hasattr(self, '_user_org_id'):
+            rows = admin.get('/api/refs/organizations').raise_for_status().json()['items']
+            organization = next(row for row in rows if row['is_active'])
+            if not organization.get('code_prefix'):
+                admin.patch(f"/api/refs/organizations/{organization['id']}",
+                            json={'data': {'code_prefix': 'ТЕСТ'}}).raise_for_status()
+            self._user_org_id = organization['id']
+        return {'organization_id': self._user_org_id, 'code_series': 7}
+
     @staticmethod
     def login(c: httpx.Client, username: str, password: str | None = None) -> dict:
         r = c.post("/api/auth/login",

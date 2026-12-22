@@ -202,7 +202,8 @@ def body(s: Suite) -> None:
     r = eng.get("/api/imports/resources")
     s.status("список ресурсов импорта", r, 200)
     imp = {x["key"]: x for x in r.json()["items"]}
-    s.eq("13 ресурсов импорта (справочники + сотрудники + структура)", len(imp), 13)
+    s.eq("14 ресурсов импорта (справочники + сотрудники + структура)", len(imp), 14)
+    s.check("справочник ИТР доступен для импорта", "itr" in imp)
     s.check("структура объекта в ресурсах импорта",
             {"sections", "albums", "zones"} <= set(imp), str(sorted(imp)))
     s.check("у ресурса «workers» обязательна колонка ФИО",
@@ -456,8 +457,9 @@ def body(s: Suite) -> None:
     pos = eng.post("/api/refs/positions", json={"data": {"name": itr_name, "kind": "itr"}})
     if s.status("создание должности ИТР", pos, 201):
         pid = pos.json()["id"]
-        s.status("нельзя добавить ИТР без должности",
-                 eng.post(itr_url, json={"data": {"full_name": itr_name}}), 422)
+        without_position = eng.post(itr_url, json={"data": {"full_name": itr_name + " without position"}})
+        if s.status("можно добавить ИТР без должности", without_position, 201):
+            s.status("удаление ИТР без должности", eng.delete(f"{itr_url}/{without_position.json()['id']}"), 200)
         payload = {"data": {"full_name": itr_name, "position_id": pid}}
         s.status("прораб не может добавить ИТР", pro.post(itr_url, json=payload), 403)
         r = eng.post(itr_url, json=payload)

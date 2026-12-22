@@ -22,7 +22,7 @@ def body(s):
             return admin.delete(f"{roles}/{code}", params={"revision": revision})
 
         code, role = create_role("del")
-        user = admin.post("/api/users", json={"username": uid("deluser"), "password": "Test12345",
+        user = admin.post("/api/users", json={**s.user_fields(admin), "username": uid("deluser"), "password": "Test12345",
                           "full_name": "Тест роли", "role": code}).raise_for_status().json()
         s.status("Чужая роль не удаляется инженером",
                  engineer.delete(f"{roles}/{code}", params={"revision": role["revision"]}), 403)
@@ -72,7 +72,7 @@ def body(s):
         def race_assign():
             with closing(s.client("admin")) as c:
                 barrier.wait()
-                return c.post("/api/users", json={"username": uid("raceuser"), "password": "Test12345",
+                return c.post("/api/users", json={**s.user_fields(admin), "username": uid("raceuser"), "password": "Test12345",
                               "full_name": "Тест одновременных действий", "role": race_code}).status_code
 
         with ThreadPoolExecutor(max_workers=2) as pool:

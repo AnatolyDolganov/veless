@@ -13,7 +13,7 @@ def main():
         settings = {"title": "Диспетчер", "page_modes": {"/reports": "menu"}, "start_page": "/reports"}
         role = admin.post(roles, json={**settings, "code": uid("role"), "base_role": "engineer"}).raise_for_status().json()
         credentials = {"username": uid("tester"), "password": "local-base-test"}
-        admin.post("/api/users", json={**credentials, "role": role["code"], "full_name": "Диспетчер"}).raise_for_status()
+        admin.post("/api/users", json={**s.user_fields(admin), **credentials, "role": role["code"], "full_name": "Диспетчер"}).raise_for_status()
         s.eq("Вход на штатный экран", s.login(viewer, **credentials)["landing"], "/reports")
         s.eq("Код назначения сохранён", viewer.get("/api/auth/me").json()["role"], role["code"])
         s.eq("Меню содержит только выбранную страницу", list(viewer.get("/api/access/context").json()["labels"]), ["/reports"])

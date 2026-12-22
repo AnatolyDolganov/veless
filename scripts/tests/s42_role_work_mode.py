@@ -23,7 +23,7 @@ def main():
         s.status("Встроенный режим защищён", admin.put(f"{roles}/admin", json={
             "title": builtin["title"], "revision": builtin["revision"], "work_mode": "foreman",
         }), 422)
-        user = admin.post("/api/users", json={
+        user = admin.post("/api/users", json={**s.user_fields(admin),
             **credentials, "full_name": "Мастер цеха", "role": role["code"],
         }).raise_for_status().json()
         login = s.login(viewer, **credentials)

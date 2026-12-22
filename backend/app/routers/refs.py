@@ -48,6 +48,7 @@ from ..models import (
     WorkType,
     WorkTypeCategory,
 )
+from ..page_access import lock_access
 from ..schemas import WorkerQuickIn
 from ..security import (
     ADMIN,
@@ -88,11 +89,11 @@ class Spec:
 RESOURCES: dict[str, Spec] = {
     "organizations": Spec(
         Organization,
-        fields=["name", "inn", "kind", "contact", "is_active"],
-        writable=["name", "inn", "kind", "contact", "is_active"],
+        fields=["name", "inn", "kind", "contact", "code_prefix", "is_active"],
+        writable=["name", "inn", "kind", "contact", "code_prefix", "is_active"],
         unique=["name"], title="Организации (подрядчики)",
         search_fields=["name", "inn", "contact"],
-        used_by=[(Worker, Worker.organization_id)],
+        used_by=[(Worker, Worker.organization_id), (User, User.organization_id)],
     ),
     "positions": Spec(
         Position, fields=["name", "kind", "is_active"], writable=["name", "kind", "is_active"],
@@ -192,6 +193,13 @@ def _staff_scope(kind: str):
 
 
 def _catalog_data(db: Session, resource: str, data: dict) -> dict:
+    if resource == "organizations" and "code_prefix" in data:
+        data = dict(data)
+        prefix = str(data["code_prefix"] or "").strip().upper()
+        if prefix and (len(prefix) > 24 or not prefix.isalnum()):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                "Сокращение организации должно содержать до 24 букв или цифр")
+        data["code_prefix"] = prefix or None
     if resource == "work-type-categories" and "name" in data:
         name = str(data["name"] or "").strip()
         if not 1 <= len(name) <= 64:
@@ -438,7 +446,12 @@ def create_ref(resource: str, request: Request, db: DbDep,
     spec = RESOURCES.get(resource)
     if not spec:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Справочник «{resource}» не найден")
-    payload = _catalog_data(db, resource, data.get("data", data))
+    payload = data.get("data", data)
+    if resource == "organizations" and "code_prefix" in payload and admin.effective_role != ADMIN:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Сокращение организации задаёт администратор")
+    if resource == "organizations":
+        lock_access(db)
+    payload = _catalog_data(db, resource, payload)
     _check_unique(db, spec, payload)
     obj = spec.model()
     applied = _apply(spec, obj, payload, db)
@@ -465,8 +478,13 @@ def update_ref(resource: str, pk: int, request: Request, db: DbDep,
     spec = RESOURCES.get(resource)
     if not spec:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Справочник «{resource}» не найден")
+    if resource == "organizations":
+        # User creation reads the prefix under the same lock.
+        lock_access(db)
     obj = get_or_404(db, spec.model, pk, spec.title)
     payload = dict(data.get("data", data))
+    if resource == "organizations" and "code_prefix" in payload and admin.effective_role != ADMIN:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Сокращение организации задаёт администратор")
     _check_version(obj, payload.pop("version", None), spec.title)
     payload = _catalog_data(db, resource, payload)
     _check_unique(db, spec, payload, obj)
@@ -494,10 +512,13 @@ def delete_ref(resource: str, pk: int, request: Request, db: DbDep,
     spec = RESOURCES.get(resource)
     if not spec:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Справочник «{resource}» не найден")
+    if resource == "organizations":
+        lock_access(db)
     obj = get_or_404(db, spec.model, pk, spec.title)
     usage = _usage_count(db, spec, pk)
     used = {k: v for k, v in usage.items() if v}
     if used and (not force or resource == "work-type-categories" or
+                 resource == "organizations" and "users" in used or
                  {"album_work_items", "album_material_items"}.intersection(used) or
                  resource == "units" and {"shift_work_items", "shift_material_items"}.intersection(used)):
         if hasattr(obj, "is_active"):

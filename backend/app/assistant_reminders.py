@@ -84,13 +84,14 @@ def collect(db: Session, now: datetime) -> list[Occasion]:
                 f"/daily-report?day={r.report_date.isoformat()}"))
 
     # цеховой сценарий: несоответствия журнала и позиций РД
+    from .services.shop_role import shop_foreman_filter
     since = today - timedelta(days=30)
     unlinked = db.scalar(select(func.count(ShopRecord.id)).where(
         ShopRecord.linked.is_(False), ShopRecord.record_date >= since)) or 0
     if unlinked:
         for u in db.scalars(select(User).where(
                 User.effective_role == "foreman", User.is_active.is_(True),
-                User.code.like("ЦЕХ%"))).all():
+                shop_foreman_filter())).all():
             out.append(Occasion(
                 u.id, "shop_mismatch", f"shop:{today.isoformat()}",
                 f"Цех: записей без привязки к РД — {unlinked}",

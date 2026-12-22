@@ -8,7 +8,7 @@ from _harness import Suite, run, uid
 def body(s):
     with closing(s.client('admin')) as admin, closing(s.client('engineer')) as engineer:
         name = 'ui' + uid('p').replace('-', '')[:12]
-        user = admin.post('/api/users', json={'username': name, 'password': 'Test12345',
+        user = admin.post('/api/users', json={**s.user_fields(admin), 'username': name, 'password': 'Test12345',
             'full_name': 'Тест режима интерфейса', 'role': 'foreman', 'ui_mode': 'detailed'}).raise_for_status().json()
         user_id = user['id']
         s.eq('создание прораба с detailed принудительно simple', user['ui_mode'], 'simple')

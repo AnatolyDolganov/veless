@@ -30,6 +30,8 @@ from .models import (
     Zone,
 )
 from .services.rebar import position_weight_per_meter
+from .services.shop_role import is_shop_foreman
+from .services.staff_codes import split_code_letter
 from .services.work_location import place_path, section_for
 
 
@@ -59,9 +61,11 @@ def _v(v: Any) -> Any:
 def brief_user(u: User | None) -> dict | None:
     if not u:
         return None
+    code_base, code_letter = split_code_letter(u.code)
     return {
         "id": u.id, "username": u.username, "full_name": u.full_name, "role": u.role, "base_role": u.effective_role,
-        "position": u.position, "code": u.code, "language": u.language,
+        "position": u.position, "code": u.code, "code_base": code_base, "code_letter": code_letter,
+        "is_shop_foreman": is_shop_foreman(u), "language": u.language,
         "ui_mode": "simple" if u.effective_role == "foreman" else u.ui_mode,
         "theme": u.theme, "is_active": u.is_active,
         "organization": u.organization.name if u.organization else None,
@@ -264,6 +268,7 @@ def report_brief(r: ShiftReport) -> dict:
         "foreman": r.foreman.full_name if r.foreman else None,
         "foreman_id": r.foreman_id,
         "foreman_code": (r.foreman.code if r.foreman else None),
+        "foreman_code_letter": split_code_letter(r.foreman.code)[1] if r.foreman else None,
         "weather": r.weather,
         "temperature_min": r.temperature_min, "temperature_max": r.temperature_max,
         "works": len(r.work_items or []),

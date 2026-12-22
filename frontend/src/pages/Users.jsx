@@ -4,7 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { del, dt, get, patch, post, errText } from '../api';
 import { useApp, useLoad } from '../store';
 import {
-  Badge, Btn, Card, Field, Input, Kpi, Loading, Modal, Notice, PageHeader, Select, Table,
+  Badge, Btn, Card, Check, Field, Input, Kpi, Loading, Modal, Notice, PageHeader, Select, Table,
 } from '../components/ui';
 
 const LANGS = [['ru', 'Русский'], ['sr', 'Српски'], ['kk', 'Қазақша'], ['uz', "O'zbekcha"],
@@ -39,8 +39,10 @@ function UserForm({ user, roles, orgs, sections, onCancel, onSaved }) {
     role: user?.role || (roles.some((r) => r.id === 'foreman') ? 'foreman' : ''), position: (user && user.position) || '',
     organization_id: (user && user.organization_id) || '', section_id: (user && user.section_id) || '',
     worker_id: (user && user.worker_id) || '', language: (user && user.language) || 'ru',
-    ui_mode: (user && user.ui_mode) || 'simple', code: (user && user.code) || '',
+    ui_mode: (user && user.ui_mode) || 'simple', code: user?.code_base ?? user?.code ?? '',
+    code_letter: user?.code_letter || '',
     phone: (user && user.phone) || '', email: (user && user.email) || '',
+    is_shop_foreman: user ? !!user.is_shop_foreman : null, code_series: '',
   }));
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -56,13 +58,14 @@ function UserForm({ user, roles, orgs, sections, onCancel, onSaved }) {
     ['organization_id', 'section_id', 'worker_id'].forEach((k) => {
       body[k] = body[k] === '' || body[k] == null ? null : Number(body[k]);
     });
-    ['position', 'code', 'phone', 'email'].forEach((k) => { body[k] = (body[k] || '').trim() || null; });
+    ['position', 'code', 'code_letter', 'phone', 'email'].forEach((k) => { body[k] = (body[k] || '').trim() || null; });
+    body.code_series = body.code_series ? Number(body.code_series) : null;
     if (isNew) {
       if (!body.password || body.password.length < 6) {
         setError('Пароль обязателен и не короче 6 символов'); setBusy(false); return;
       }
     } else {
-      delete body.username; delete body.password;
+      delete body.username; delete body.password; delete body.code_series;
     }
     try {
       if (isNew) await post('/api/users', body);
@@ -101,11 +104,12 @@ function UserForm({ user, roles, orgs, sections, onCancel, onSaved }) {
           </Select>
         </Field>
         <Field label="Должность">
-          <Input value={form.position} onChange={(e) => set('position', e.target.value)}
+          <Input value={form.position} onChange={(e) => { const position = e.target.value;
+            setForm((f) => ({ ...f, position, ...(isNew ? { code_series: '' } : {}) })); }}
             placeholder="Прораб / Инженер ПТО…" />
         </Field>
-        <Field label="Организация">
-          <Select value={form.organization_id} onChange={(e) => set('organization_id', e.target.value)}>
+        <Field label="Организация" required={isNew}>
+          <Select required={isNew} value={form.organization_id} onChange={(e) => set('organization_id', e.target.value)}>
             <option value="">—</option>
             {orgs.map((o) => <option key={o.id} value={o.id}>{o.title || o.name}</option>)}
           </Select>
@@ -130,7 +134,8 @@ function UserForm({ user, roles, orgs, sections, onCancel, onSaved }) {
                 <button type="button" key={w.id} className="chip" style={{ cursor: 'pointer', margin: '2px 4px 2px 0' }}
                   onClick={() => {
                     setForm((f) => ({ ...f, worker_id: w.id, full_name: w.full_name,
-                      position: w.position || '', organization_id: w.organization_id || '', phone: w.phone || '' }));
+                      position: w.position || '', organization_id: w.organization_id || '', phone: w.phone || '',
+                      ...(isNew ? { code_series: '' } : {}) }));
                     ws.setQ('');
                   }}>
                   {[w.full_name, w.organization, w.position].filter(Boolean).join(' · ')}
@@ -141,8 +146,25 @@ function UserForm({ user, roles, orgs, sections, onCancel, onSaved }) {
           {form.worker_id ? <div className="tiny muted">Привязан сотрудник #{form.worker_id}{' '}
             <button type="button" onClick={() => set('worker_id', '')}>Отвязать</button></div> : null}
         </Field>
-        <Field label="Шифр прораба (для формы «Отчёт за смену»)">
-          <Input value={form.code} onChange={(e) => set('code', e.target.value)} placeholder="ПС-014" />
+        {isNew ? <Field label="Серия шифра">
+          <Select value={form.code_series} onChange={(e) => set('code_series', e.target.value)}>
+            <option value="">Автоматически по должности</option>
+            <option value="1">001 · Руководители</option>
+            <option value="2">002 · Начальники</option>
+            <option value="3">003 · Ведущие инженеры</option>
+            <option value="4">004 · Инженеры</option>
+            <option value="5">005 · Прорабы и мастера</option>
+            <option value="6">006 · Техники и специалисты</option>
+            <option value="7">007 · Остальные ИТР</option>
+          </Select>
+          <div className="tiny muted">Шифр присваивается при сохранении: например, ВСМ-015 (01 — номер, 5 — серия). Для нераспознанной должности используется серия 007; при необходимости выберите серию вручную.</div>
+        </Field> : <Field label="Шифр пользователя">
+          <Input value={form.code} onChange={(e) => set('code', e.target.value)} />
+        </Field>}
+        <Field label="Литера шифра">
+          <Input value={form.code_letter} maxLength={1} onChange={(e) => set('code_letter', e.target.value)}
+            placeholder="Например, к" />
+          <div className="tiny muted">Необязательно; одна буква после номера шифра.</div>
         </Field>
         <Field label="Язык интерфейса">
           <Select value={form.language} onChange={(e) => set('language', e.target.value)}>
@@ -159,6 +181,8 @@ function UserForm({ user, roles, orgs, sections, onCancel, onSaved }) {
         <Field label="Телефон"><Input value={form.phone} onChange={(e) => set('phone', e.target.value)} /></Field>
         <Field label="E-mail"><Input value={form.email} onChange={(e) => set('email', e.target.value)} /></Field>
       </div>
+      {foremanMode(form.role) && <Check label="Прораб арматурного цеха" checked={!!form.is_shop_foreman}
+        onChange={(e) => set('is_shop_foreman', e.target.checked)} />}
       <div className="row end" style={{ gap: 8, marginTop: 14 }}>
         <Btn kind="ghost" type="button" onClick={onCancel}><Translate id="common.cancel" /></Btn>
         <Btn type="submit" loading={busy}>{isNew ? 'Создать' : 'Сохранить'}</Btn>
@@ -252,7 +276,7 @@ export default function Users() {
         right={can.admin && <Btn icon="+" onClick={() => setEditing({})}>Новый пользователь</Btn>} />
 
       <Notice kind="info">Администратор может отключить или удалить учётную запись.
-        Шифр прораба печатается в форме «Отчёт за смену»; логин и пароль выдаёт администратор.</Notice>
+        Шифр пользователя печатается в форме «Отчёт за смену»; логин и пароль выдаёт администратор.</Notice>
 
       {error && <Notice kind="err">{errText(error)}</Notice>}
 
@@ -292,7 +316,7 @@ export default function Users() {
           { key: 'role_title', title: 'Роль', render: (r) => <Badge kind={r.base_role === 'admin' ? 'acc' : 'info'}>{r.role_title}</Badge> },
           { key: 'code', title: 'Шифр', render: (r) => r.code || <span className="muted">нет</span> },
           { key: 'position', title: 'Должность', render: (r) => r.position || '—' },
-          { key: 'organization', title: 'Организация', cls: 'detailed', render: (r) => (r.organization && (r.organization.title || r.organization.name)) || '—' },
+          { key: 'organization', title: 'Организация', cls: 'detailed', render: (r) => (typeof r.organization === 'string' ? r.organization : r.organization?.title || r.organization?.name) || '—' },
           { key: 'section', title: 'Участок', cls: 'detailed', render: (r) => (r.section && (r.section.title || r.section.name)) || '—' },
           { key: 'language', title: 'Язык', render: (r) => (LANGS.find((l) => l[0] === r.language) || [null, r.language])[1] },
           { key: 'ui_mode', title: 'Режим', cls: 'detailed', render: (r) => (r.ui_mode === 'detailed' ? 'Детальный' : 'Простой') },

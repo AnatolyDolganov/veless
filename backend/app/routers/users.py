@@ -23,6 +23,7 @@ from ..page_access import role_work_mode, ensure_admin_remains, lock_access, rol
 from ..schemas import ResetPasswordIn, UserIn, UserPatch
 from ..security import ADMIN, FOREMAN, ROLE_TITLES, ensure_roles, hash_password, revoke_user_tokens
 from ..security import require_roles
+from ..services.staff_codes import allocate_user_code, attach_code_letter, split_code_letter
 
 router = APIRouter(tags=["users"])
 DbDep = Annotated[Session, Depends(get_db)]
@@ -68,8 +69,13 @@ def create_user(payload: UserIn, request: Request, db: DbDep, admin: AdminDep):
     username = payload.username.strip().lower()
     if db.scalar(select(User).where(User.username == username)):
         raise HTTPException(status.HTTP_409_CONFLICT, f"Логин «{username}» уже занят")
-    if payload.code and db.scalar(select(User).where(User.code == payload.code)):
-        raise HTTPException(status.HTTP_409_CONFLICT, f"Шифр «{payload.code}» уже используется")
+    if payload.code:
+        raise HTTPException(422, "Шифр создаётся автоматически")
+    code = allocate_user_code(db, payload.organization_id, payload.position, payload.code_series)
+    try:
+        code = attach_code_letter(code, payload.code_letter)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
     u = User(
         username=username,
         password_hash=hash_password(payload.password),
@@ -81,7 +87,8 @@ def create_user(payload: UserIn, request: Request, db: DbDep, admin: AdminDep):
         section_id=payload.section_id,
         language=payload.language,
         ui_mode="simple" if role_work_mode(payload.role, db.get(AccessRole, payload.role)) == FOREMAN else payload.ui_mode,
-        code=payload.code,
+        code=code,
+        is_shop_foreman=bool(payload.is_shop_foreman),
         phone=payload.phone,
         email=payload.email,
     )
@@ -89,7 +96,7 @@ def create_user(payload: UserIn, request: Request, db: DbDep, admin: AdminDep):
     db.commit()
     db.refresh(u)
     write_audit(db, action="user_create", user=admin, request=request, entity="user",
-                entity_id=u.id, detail={"username": u.username, "role": u.role})
+                entity_id=u.id, detail={"username": u.username, "role": u.role, "code": u.code})
     return _with_titles(db, u)
 
 
@@ -106,10 +113,31 @@ def patch_user(uid: int, payload: UserPatch, request: Request, db: DbDep, admin:
     assigned_role = data.get("role") or u.role
     if role_work_mode(assigned_role, db.get(AccessRole, assigned_role)) == FOREMAN:
         data["ui_mode"] = "simple"
-    if data.get("code"):
-        other = db.scalar(select(User).where(User.code == data["code"], User.id != uid))
-        if other:
-            raise HTTPException(status.HTTP_409_CONFLICT, "Шифр уже используется другим пользователем")
+    if "code" in data or "code_letter" in data:
+        letter_supplied = "code_letter" in data
+        letter = data.pop("code_letter", None)
+        raw_code = data.get("code", u.code)
+        new_base, inline_letter = split_code_letter(raw_code)
+        old_base, _ = split_code_letter(u.code)
+        try:
+            if letter_supplied:
+                # Existing clients can still submit the complete code in one field.
+                chosen = letter if letter is not None else (inline_letter if "code" in data else None)
+                data["code"] = attach_code_letter(new_base, chosen)
+            else:
+                data["code"] = raw_code
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+        if data["code"]:
+            normalized = data["code"].strip().casefold()
+            old_base_key = (old_base or "").strip().casefold()
+            new_base_key = (new_base or "").strip().casefold()
+            other_codes = db.scalars(select(User.code).where(User.code.is_not(None), User.id != uid))
+            for other in other_codes:
+                other_base, _ = split_code_letter(other.strip())
+                if (other.strip().casefold() == normalized or
+                        (new_base_key != old_base_key and other_base.casefold() == new_base_key)):
+                    raise HTTPException(status.HTTP_409_CONFLICT, "Шифр уже используется другим пользователем")
     changed = {}
     for k, v in data.items():
         if getattr(u, k) != v:
@@ -164,16 +192,12 @@ def auto_code(uid: int, request: Request, db: DbDep, admin: AdminDep):
     """Авто-шифр прораба (для колонки «шифр прораба» в форме «Отчёт за смену»)."""
     lock_access(db, admin)
     u = _account_or_404(db, uid)
-    n = (db.scalar(select(func.count(User.id)).where(User.code.is_not(None))) or 0) + 1
-    prefix = {"foreman": "ПС", "engineer": "ИТР", "manager": "РП", "admin": "АДМ"}.get(u.effective_role, "ПО")
-    code = f"{prefix}-{n:03d}"
-    while db.scalar(select(User).where(User.code == code, User.id != u.id)):
-        n += 1
-        code = f"{prefix}-{n:03d}"
-    u.code = code
+    if u.code:
+        return _with_titles(db, u)
+    u.code = allocate_user_code(db, u.organization_id, u.position)
     db.commit()
     write_audit(db, action="user_auto_code", user=admin, request=request, entity="user",
-                entity_id=u.id, detail={"code": code})
+                entity_id=u.id, detail={"code": u.code})
     return _with_titles(db, u)
 
 

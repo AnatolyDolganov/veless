@@ -56,7 +56,7 @@ def body(s):
                 **settings, 'code': 'reinforcement',
             }).raise_for_status().json()
             credentials = {'username': uid('rebar'), 'password': 'test-rebar-123'}
-            admin.post('/api/users', json={**credentials, 'full_name': 'Прораб цеха',
+            admin.post('/api/users', json={**s.user_fields(admin), **credentials, 'full_name': 'Прораб цеха',
                                           'role': 'reinforcement'}).raise_for_status()
             s.login(reinforcement, **credentials)
             for shift in ('day', 'night'):
