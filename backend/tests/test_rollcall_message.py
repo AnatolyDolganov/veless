@@ -2,6 +2,7 @@ from datetime import date
 from types import SimpleNamespace
 
 import pytest
+import fitz
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -9,9 +10,9 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from app.database import Base, get_db
-from app.models import DrawingAlbum, Section, ShiftReport, ShiftRollcall, Site, User, Worker, Zone
+from app.models import AccessRole, DrawingAlbum, Section, ShiftReport, ShiftRollcall, Site, User, Worker, Zone
 from app.routers import reports
-from app.security import current_user
+from app.security import create_token, current_user
 from app.services.rollcall_message import format_rollcall
 from app.services.work_location import place_path
 
@@ -171,3 +172,70 @@ def test_reinforcement_foreman_can_copy_own_rollcall_without_front(rollcall):
     assert client.post(CONFIRM, json={}).status_code == 403
     actor.role = actor.effective_role = "admin"
     assert "rollcall_message" not in client.post(CONFIRM, json={}).raise_for_status().json()
+
+
+@pytest.mark.parametrize("rollcall", [("foreman", "foreman"), ("reinforcement", "foreman")], indirect=True)
+def test_rollcall_pdf_requires_confirmation_and_respects_report_access(rollcall):
+    client, actor = rollcall
+    url = "/api/reports/1/rollcall.pdf"
+    assert client.get(url).status_code == 409
+    client.post(CONFIRM, json={"front": "Монтаж"}).raise_for_status()
+    response = client.get(url).raise_for_status()
+    assert response.headers["content-type"] == "application/pdf"
+    assert "no-store" in response.headers["cache-control"]
+    assert "2026-06-01_day.pdf" in response.headers["content-disposition"]
+    with fitz.open(stream=response.content, filetype="pdf") as document:
+        text = "\n".join(page.get_text() for page in document)
+        spans = [span for block in document[0].get_text("dict")["blocks"] if "lines" in block
+                 for line in block["lines"] for span in line["spans"]]
+        assert any(span["text"] == "ФИО" and span["color"] == 0xffffff for span in spans)
+    for expected in ("Табель на начало смены", "Иванов Иван Иванович", "Петров Пётр Петрович",
+                     "Сидоров Степан Семёнович", "Медосмотр", "Учебная площадка", "Монтаж"):
+        assert expected in text
+    actor.id = 2
+    assert client.get(url).status_code == 403
+
+
+def test_rollcall_pdf_handles_long_front_and_multiple_pages(rollcall):
+    client, _ = rollcall
+    client.post(CONFIRM, json={"front": "Монтаж " * 500}).raise_for_status()
+    # Populate through the same database fixture used by the endpoint.
+    db_generator = client.app.dependency_overrides[get_db]()
+    db = next(db_generator)
+    try:
+        for index in range(3, 90):
+            db.add(Worker(id=index, full_name=f"Работник номер {index}"))
+            db.add(ShiftRollcall(report_id=1, worker_id=index, present=True))
+        db.commit()
+    finally:
+        db_generator.close()
+    response = client.get("/api/reports/1/rollcall.pdf").raise_for_status()
+    with fitz.open(stream=response.content, filetype="pdf") as document:
+        assert len(document) > 1
+        text = "\n".join(page.get_text() for page in document)
+    assert "Работник номер 89" in text
+    assert "По списку: 89" in text
+
+
+def test_custom_foreman_pdf_access_uses_page_grants_and_ownership(rollcall):
+    client, _ = rollcall
+    client.post(CONFIRM, json={"front": "Монтаж"}).raise_for_status()
+    db_generator = client.app.dependency_overrides[get_db]()
+    db = next(db_generator)
+    try:
+        db.add(AccessRole(code="custom", title="Прораб", permissions=[], page_modes={"/daily-report": "menu"},
+                          work_mode="foreman"))
+        db.add(User(id=2, username="other", full_name="Другой прораб", password_hash="none", role="custom"))
+        db.get(User, 1).role = "custom"
+        db.commit()
+        client.app.dependency_overrides.pop(current_user)
+        token = create_token(1, "foreman", "custom", 0)
+        other_token = create_token(2, "other", "custom", 0)
+        url = "/api/reports/1/rollcall.pdf"
+        assert client.get(url, headers={"Authorization": f"Bearer {token}"}).status_code == 200
+        assert client.get(url, headers={"Authorization": f"Bearer {other_token}"}).status_code == 403
+        db.get(AccessRole, "custom").page_modes = {"/daily-report": "closed"}
+        db.commit()
+        assert client.get(url, headers={"Authorization": f"Bearer {token}"}).status_code == 403
+    finally:
+        db_generator.close()
