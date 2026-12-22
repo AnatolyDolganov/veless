@@ -1,5 +1,6 @@
 import { Translate } from '../i18n';
 import CurrentWeather, { useCaptureReportWeather } from '../components/CurrentWeather';
+import RollcallPdf from '../components/RollcallPdf';
 import { RecordPages, StepNav, useMobileScreen, useMobileWorkflow } from '../components/mobileWorkflow';
 /* Ежедневный отчёт прораба — главный экран этапа 1.
  *
@@ -494,7 +495,7 @@ function MaterialModal({ open, onClose, onSave, saving, refs, items, entries, re
   );
 }
 
-function RollcallCopyDialog({ message, onClose }) {
+function RollcallCopyDialog({ message, reportId, reportDate, shift, onClose }) {
   const { t } = useI18n();
   const textArea = useRef(null);
   const [status, setStatus] = useState('');
@@ -518,6 +519,7 @@ function RollcallCopyDialog({ message, onClose }) {
         <textarea ref={textArea} value={message} readOnly rows={9} />
       </label>
       <p className="small" role="status">{status}</p>
+      <RollcallPdf reportId={reportId} reportDate={reportDate} shift={shift} />
     </Modal>
   );
 }
@@ -720,7 +722,7 @@ export default function DailyReport({ shopWorkflow = false }) {
     try {
       const result = await post(`/api/reports/${rid}/rollcall/confirm`, isReinforcement ? {} : { front: frontDraft });
       if (result.rollcall_message) {
-        setRollcallMessage({ id: result.id, text: result.rollcall_message });
+        setRollcallMessage({ id: result.id, text: result.rollcall_message, date: result.report_date, shift: result.shift });
       } else {
         toast(t('rollcall.confirmed'), 'ok');
       }
@@ -732,7 +734,7 @@ export default function DailyReport({ shopWorkflow = false }) {
   };
 
   const rollcallCopyDialog = rollcallMessage && rollcallMessage.id === rid && (
-    <RollcallCopyDialog message={rollcallMessage.text} onClose={() => {
+    <RollcallCopyDialog message={rollcallMessage.text} reportId={rid} reportDate={rollcallMessage.date} shift={rollcallMessage.shift} onClose={() => {
       setRollcallMessage(null);
       if (shopWorkflow && !mobile) setTab('works');
     }} />
@@ -1016,6 +1018,7 @@ export default function DailyReport({ shopWorkflow = false }) {
           <div className={mobile ? "daily-rollcall-summary" : undefined}>
           {canEdit && <p className="muted small">{t('rollcall.copyHint')}</p>}
           {canEdit && data.rollcall_at && <p className="muted small">{t('rollcall.correctionHint')}</p>}
+          {data.rollcall_at && <RollcallPdf key={`${rid}:${data.rollcall_updated_at || data.rollcall_at}`} reportId={rid} reportDate={data.report_date} shift={data.shift} />}
           <p>{t('rollcall.counts', { total: data.totals.brigade_total, present: data.totals.brigade_present, absent: data.totals.brigade_total - data.totals.brigade_present })}</p>
           {!!(data.rollcall || []).filter((r) => !r.present).length && <p className="small muted">
             {Object.entries((data.rollcall || []).filter((r) => !r.present).reduce((acc, r) => {

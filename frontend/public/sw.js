@@ -40,7 +40,7 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
 
   // Печатные формы содержат персональные данные и отдаются с Cache-Control: no-store.
-  if (/^\/api\/(?:v1\/)?reports\/\d+\/print$/.test(url.pathname)) return;
+  if (/^\/api\/(?:v1\/)?reports\/\d+\/(?:print|rollcall\.pdf)$/.test(url.pathname)) return;
 
   // Role settings and dynamic pages are always fetched for the current session.
   if (/^\/api\/(?:v1\/)?(?:access\/|admin\/|pages\/)/.test(url.pathname)) return;

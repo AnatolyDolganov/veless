@@ -1810,6 +1810,21 @@ def timesheet_xlsx(rid: int, db: DbDep, user=Depends(current_user)):
                              f'attachment; filename="{exports.filename("tabel", r.report_date)}"'})
 
 
+@router.get("/reports/{rid}/rollcall.pdf")
+def rollcall_pdf(rid: int, db: DbDep, user=Depends(current_user)):
+    r = get_report_or_404(db, rid)
+    ensure_report_access(db, user, r)
+    if not r.rollcall_at:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Сначала подайте перекличку")
+    from ..services.rollcall_pdf import rollcall_pdf as build_rollcall_pdf
+
+    name = f"tabel_nachalo_smeny_{r.report_date:%Y-%m-%d}_{r.shift}.pdf"
+    return Response(build_rollcall_pdf(r), media_type="application/pdf", headers={
+        "Content-Disposition": f'attachment; filename="{name}"',
+        "Cache-Control": "no-store, must-revalidate",
+    })
+
+
 @router.get("/reports/{rid}/print", response_class=HTMLResponse)
 def print_report(rid: int, db: DbDep, user=Depends(current_user)):
     """Печать A4 (HTML): форма «Отчёт за смену»."""

@@ -94,7 +94,8 @@ def esc(v) -> str:
             .replace("\n", "<br/>"))
 
 
-def build_pdf(title: str, blocks: list, *, landscape_: bool = True, subtitle: str | None = None) -> bytes:
+def build_pdf(title: str, blocks: list, *, landscape_: bool = True, subtitle: str | None = None,
+              table_header_text_color=None) -> bytes:
     """blocks: список («h2», текст) | («table», headers, rows, col_widths) | («note», текст)."""
     _register_fonts()
     st = _styles()
@@ -135,7 +136,9 @@ def build_pdf(title: str, blocks: list, *, landscape_: bool = True, subtitle: st
             story.append(Spacer(1, 6))
         elif kind == "table":
             _, headers, rows, widths = blk[0], blk[1], blk[2], blk[3] if len(blk) > 3 else None
-            data = [[Paragraph(f"<b>{esc(h)}</b>", st["cellb"]) for h in headers]]
+            header_style = (ParagraphStyle("table_header", parent=st["cellb"], textColor=table_header_text_color)
+                            if table_header_text_color is not None else st["cellb"])
+            data = [[Paragraph(f"<b>{esc(h)}</b>", header_style) for h in headers]]
             for row in rows:
                 cells = []
                 for v in row:

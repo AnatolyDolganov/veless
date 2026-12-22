@@ -126,6 +126,11 @@ export async function download(path, params, fallbackName = 'выгрузка.xl
   const plain = /filename="?([^";]+)"?/i.exec(disposition);
   if (star) name = decodeURIComponent(star[1]);
   else if (plain) name = plain[1];
+  saveBlob(blob, name);
+  return name;
+}
+
+export function saveBlob(blob, name) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -134,7 +139,6 @@ export async function download(path, params, fallbackName = 'выгрузка.xl
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
-  return name;
 }
 
 /* Открываем вкладку сразу по нажатию, затем получаем форму с авторизацией. */
