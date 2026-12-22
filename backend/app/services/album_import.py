@@ -183,7 +183,7 @@ def prepare(db, album, data, update):
                         raise ValueError("Позиция ВОР неактивна, сначала восстановите её в карточке альбома")
                     overlap = bool(current and current.id in pdf_ids[kind])
                     before = getattr(current, field) if current and (not publication or overlap) else None
-                    action = "skip" if publication else "create" if not current else (
+                    action = "skip" if publication or (current and kind == "works" and current.rd_sheet_sources) else "create" if not current else (
                         "update" if update and (before != qty or (current.note or "") != note) else "skip"
                     )
                     seen.add(key)

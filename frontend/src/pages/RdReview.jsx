@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { del, download, get, patch, post, request, upload } from '../api';
 import RdAlbumApply from '../components/RdAlbumApply';
+import RdSheetWorks from '../components/RdSheetWorks';
 import { RdSketchImage } from '../components/RdSketches';
 import { findingLocation, findingParagraphs, findingText } from './rdFindings';
 import './rdReview.css';
@@ -248,7 +249,7 @@ function EditSchedule({ kind, row, busy, onSave, onCancel, onError }) {
   </form>;
 }
 
-export default function RdReview({ album, workTypes = [], onApplied }) {
+export default function RdReview({ album, workTypes = [], onApplied, onSheetWorkSaved }) {
   const [list, setList] = useState([]);
   const [showArchive, setShowArchive] = useState(false);
   const [revisionId, setRevisionId] = useState('');
@@ -509,6 +510,8 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
     <ComparisonReport comparison={meta?.comparison} />
     {album && meta?.status === 'committed' && !meta.archived && <RdAlbumApply key={meta.id}
       album={album} revision={meta} workTypes={workTypes} onApplied={onApplied} />}
+    {ready && sheet && !meta.archived && <RdSheetWorks key={`${revisionId}:${sheet.id}`}
+      revisionId={revisionId} sheetId={sheet.id} albumId={albumId} onSaved={onSheetWorkSaved} />}
     {ready && <>
       <div className="rd-selects">
         <label>Лист<select value={sheetId || ''} disabled={busy} onChange={(e) => selectSheet(Number(e.target.value))}>

@@ -353,6 +353,7 @@ class AlbumWorkItem(Base):
     work_type_id: Mapped[int] = mapped_column(ForeignKey("work_types.id"))
     unit_id: Mapped[int | None] = mapped_column(ForeignKey("units.id"))  # иначе — единица вида работы
     planned_volume: Mapped[float] = mapped_column(Float, default=0.0)
+    rd_sheet_sources: Mapped[list[dict] | None] = mapped_column(JSON(none_as_null=True))
     note: Mapped[str | None] = mapped_column(Text)
     sort_order: Mapped[int] = mapped_column(Integer, default=0)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)

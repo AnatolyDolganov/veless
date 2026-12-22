@@ -572,7 +572,7 @@ function AlbumContent({ albumId }) {
       {canEdit && d.is_active && <details id="album-rd" className="card album-extra"
         open={openRd} onToggle={(e) => setOpenRd(e.currentTarget.open)}>
         <summary>Импорт РД (PDF)</summary>
-        {openRd && <RdReview album={d} workTypes={workTypes.data?.items || []}
+        {openRd && <RdReview album={d} workTypes={workTypes.data?.items || []} onSheetWorkSaved={load}
           onApplied={({ counts, already_applied }) => {
             toast(already_applied ? 'Ревизия уже сохранена в альбоме'
               : `Сохранено. Добавлено: ${counts.create || 0} · Обновлено: ${counts.update || 0}`, 'ok');
