@@ -95,6 +95,8 @@ services:
     environment:
       PYTHONPATH: /srv/backend
       RD_DATA_DIR: /srv/backend/data/rd
+      RD_OCR_STAMPS: ${RD_OCR_STAMPS:-1}
+      RD_OCR_TABLES: ${RD_OCR_TABLES:-1}
     volumes:
       - rddata:/srv/backend/data/rd
     mem_limit: 800m

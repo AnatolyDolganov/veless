@@ -3,6 +3,8 @@ from collections import Counter
 from decimal import Decimal as D
 from io import BytesIO
 from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
 
 import pymupdf
 import pytest
@@ -16,22 +18,42 @@ from app.rd.pipeline import parse_document
 from app.rd.schemas import TableKind
 from app.rd.worker import render_sketch
 
-SAMPLE = Path(__file__).resolve().parents[4] / "2026.11.19 АГА02-03226-001-КЖ-44-РД-РЕВ00.pdf"
-VERTICAL_SAMPLE = SAMPLE.with_name("2026.10.30 АГА02-03226-001-КЖ-40-РД.pdf")
-PLATE_SAMPLE = SAMPLE.with_name("АГА02-03226-001-КЖ-41-РД.pdf")
-ROUND_COLUMN_SAMPLE = SAMPLE.with_name("АГА02-03226-001-КЖ-37-РД.pdf")
-BEAM_SAMPLE = SAMPLE.with_name("АГА02-03226-001-КЖ-33-РД.pdf")
-FOUNDATION_SAMPLE = SAMPLE.with_name("АГА02-03226-001-КЖ-05-РД.pdf")
-FLOOR_R1_SAMPLE = SAMPLE.with_name("2026.12.08 АГА02-03226-001-КЖ-42-РД-РЕВ01.pdf")
-ROTATED_SAMPLE = SAMPLE.with_name("2026.12.15 АГА02-03226-001-КЖ-45-РД-РЕВ00.pdf")
-FACADE_FOUNDATIONS_SAMPLE = SAMPLE.with_name("2026.12.15 АГА02-03226-001-КЖ-04-РД-РЕВ05.pdf")
+RD_SAMPLE_ROOT = Path(__file__).resolve().parents[4]
+archived_samples = TemporaryDirectory(prefix="rd-golden-")
 
 
-STARRED_MARKS_SAMPLE = SAMPLE.with_name("2026.12.11 АГА02-03226-001-КЖ-49-РД.pdf")
+def archived_sample(name, revision):
+    existing = RD_SAMPLE_ROOT / name
+    if existing.is_file():
+        return existing
+    try:
+        pdf = subprocess.check_output(
+            ["git", "cat-file", "blob", f"{revision}:{name}"], cwd=RD_SAMPLE_ROOT, stderr=subprocess.PIPE,
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(
+            f"Нужен архивный PDF «{name}» из {revision}. Используйте полную историю Git или положите PDF в корень."
+        ) from exc
+    output = Path(archived_samples.name) / name
+    output.write_bytes(pdf)
+    return output
+
+
+SAMPLE = archived_sample("2026.11.19 АГА02-03226-001-КЖ-44-РД-РЕВ00.pdf", "758ef853f90cc85ed92f3ab194c02a6a6e6242e9")
+VERTICAL_SAMPLE = archived_sample("2026.10.30 АГА02-03226-001-КЖ-40-РД.pdf", "685b49f765be094953244b45c65f21071a3e3d8f")
+PLATE_SAMPLE = RD_SAMPLE_ROOT / "АГА02-03226-001-КЖ-41-РД.pdf"
+ROUND_COLUMN_SAMPLE = RD_SAMPLE_ROOT / "АГА02-03226-001-КЖ-37-РД.pdf"
+BEAM_SAMPLE = RD_SAMPLE_ROOT / "АГА02-03226-001-КЖ-33-РД.pdf"
+FOUNDATION_SAMPLE = RD_SAMPLE_ROOT / "АГА02-03226-001-КЖ-05-РД.pdf"
+FLOOR_R1_SAMPLE = RD_SAMPLE_ROOT / "2026.12.08 АГА02-03226-001-КЖ-42-РД-РЕВ01.pdf"
+ROTATED_SAMPLE = RD_SAMPLE_ROOT / "2026.12.15 АГА02-03226-001-КЖ-45-РД-РЕВ00.pdf"
+FACADE_FOUNDATIONS_SAMPLE = RD_SAMPLE_ROOT / "2026.12.15 АГА02-03226-001-КЖ-04-РД-РЕВ05.pdf"
+STARRED_MARKS_SAMPLE = RD_SAMPLE_ROOT / "2026.12.11 АГА02-03226-001-КЖ-49-РД.pdf"
 
 
 def test_foundation_change_reads_frame_parts_without_guessing_the_parent():
-    doc = parse_document(SAMPLE.with_name("2026.12.16 АГА02-03226-001-КЖ-05-РД-Изм.1.pdf"))
+    doc = parse_document(RD_SAMPLE_ROOT / "2026.12.16 АГА02-03226-001-КЖ-05-РД-Изм.1.pdf")
     sheet, = [s for s in doc.sheets if s.stamp.sheet_label == "11.1"]
     table, = [t for t in sheet.tables if t.kind == "spec_rebar"]
     assert [(r.pos, r.qty, r.length_mm) for r in table.rows] == [

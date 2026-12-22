@@ -22,6 +22,7 @@ from app.models import (
 )
 from app.rd import repository as staging
 from app.rd.export import workbook
+from app.rd.normalize import canon_cipher
 from app.rd.pipeline import parse_document
 from app.rd.router import router as rd_router
 from app.rd.schemas import DetailSketch, SpecRow, Table
@@ -34,7 +35,7 @@ from app.services.rebar import native_install_events, rebar_view
 from app.services.rd_album_import import eligible_rows
 from app.services.workbook_catalog import bind_rows
 
-from test_golden import PLATE_SAMPLE, SAMPLE
+from test_golden import FLOOR_R1_SAMPLE, PLATE_SAMPLE, RD_SAMPLE_ROOT, SAMPLE
 
 
 @pytest.fixture(scope="module")
@@ -54,7 +55,7 @@ def save_revision(document, status, *, sha=None):
 def test_column_schedules_keep_reference_concrete_out_of_quantities(tmp_path, monkeypatch):
     monkeypatch.setenv("RD_DATA_DIR", str(tmp_path / "rd"))
     staging.initialize(staging.root())
-    doc = parse_document(SAMPLE.with_name("АГА02-03226-001-КЖ-29-РД.pdf"))
+    doc = parse_document(RD_SAMPLE_ROOT / "АГА02-03226-001-КЖ-29-РД.pdf")
     marks = ("К1", "К2", "К3", "К4", "К5", "К6", "К6а", "К7", "К8")
     counts = (4, 3, 4, 4, 6, 3, 3, 4, 3)
     volumes = tuple(map(Decimal, ("3.20", "3.20", "3.69", "5.89", "5.80", "3.63", "4.05", "3.63", "3.20")))
@@ -140,9 +141,52 @@ def route(revision, action, album=1):
     return f"/api/work-places/albums/{album}/rd-import/{revision}/{action}"
 
 
+def test_untitled_frame_schedule_transfers_frame_counts_and_shop_parts(env, tmp_path):
+    api, engine, _ = env
+    with Session(engine) as db:
+        db.get(DrawingAlbum, 1).code = "КЖ-42"
+        db.commit()
+    sample = tmp_path / FLOOR_R1_SAMPLE.name
+    with pymupdf.open(FLOOR_R1_SAMPLE) as original, pymupdf.open() as pdf:
+        pdf.insert_pdf(original, from_page=6, to_page=6)
+        pdf.save(sample)
+    doc = parse_document(sample)
+    sheet, = doc.sheets
+    frame, = [t for t in sheet.tables if t.kind == "spec_assembly"]
+    assert sheet.sheet_no == 6
+    assert [(r.pos, r.qty, r.mass_unit_kg) for r in frame.rows if r.parent_pos is None] == [
+        ("Кр1", 54, Decimal("11.67")), ("Кр2", 73, Decimal("11.25")),
+    ]
+    assert [(r.parent_pos, r.pos, r.length_mm) for r in frame.rows if r.parent_pos] == [
+        ("Кр1", "а", 1000), ("Кр1", "б", 505), ("Кр1", "в", 450),
+        ("Кр2", "а", 1000), ("Кр2", "б", 460), ("Кр2", "в", 450),
+    ]
+    assert all(pymupdf.Rect(r.prov.bbox) in pymupdf.Rect(frame.prov.bbox) for r in frame.rows)
+    assert not any(i.code in ("E106", "E114") for i in doc.issues)
+
+    sheet.tables = [frame]  # Isolate the recovered source from the other tables on the drawing.
+    for row in frame.rows:
+        row.verified = True
+    revision = save_revision(doc, "committed")
+    sources = api.get(route(revision, "work-options")).raise_for_status().json()["sources"]
+    source, = sources
+    assert (source["unit"], Decimal(source["quantity"])) == ("шт", 127)
+    work = api.post(route(revision, "work-types"),
+                    json={"table_id": source["id"], "name": "Монтаж каркасов"}).raise_for_status().json()
+    payload = {"work_bindings": {source["id"]: [work["id"]]}}
+    plan = api.post(route(revision, "preview"), json=payload).raise_for_status().json()
+    assert {r["position_no"]: r["total_count"] for r in plan["shop_positions"]} == {
+        "Кр1/а": 162, "Кр1/б": 324, "Кр1/в": 162, "Кр2/а": 219, "Кр2/б": 438, "Кр2/в": 219,
+    }
+    api.post(route(revision, "apply"), json={**payload, "token": plan["token"]}).raise_for_status()
+    with Session(engine) as db:
+        assert db.scalar(select(AlbumWorkItem.planned_volume).where(AlbumWorkItem.work_type_id == work["id"])) == 127
+        assert db.scalar(select(func.count()).select_from(AlbumMaterialItem)) == 0
+
+
 def test_reapply_foundation_revision_adds_auxiliary_materials(env):
     api, engine, _ = env
-    path = SAMPLE.with_name("2026.12.16 АГА02-03226-001-КЖ-05-РД-Изм.1.pdf")
+    path = RD_SAMPLE_ROOT / "2026.12.16 АГА02-03226-001-КЖ-05-РД-Изм.1.pdf"
     doc = parse_document(path)
     sheet, = [s for s in doc.sheets if s.sheet_no == 14]
     table, = [t for t in sheet.tables if t.kind == "spec_aux"]
@@ -390,6 +434,31 @@ def test_full_pdf_cipher_matches_album_created_in_tree(env):
         db.get(DrawingAlbum, 1).code = "КЖ-41"
         db.commit()
     assert api.post(route(revision, "preview", album=album_id), json={}).status_code == 409
+
+
+
+@pytest.mark.parametrize(("pdf_code", "album_code", "former"), [
+    ("АГА02-03226-123-ОВ-08-РД", "ОВ-08", []),
+    ("N26/14-HVAC-A", "Текущий-15", ["N26/14-HVAC-A"]),
+])
+def test_import_pdf_with_unlisted_discipline_or_format(env, parsed, pdf_code, album_code, former):
+    api, engine, _ = env
+    doc = parsed.model_copy(deep=True, update={"cipher_norm": canon_cipher(pdf_code)})
+    for sheet in doc.sheets:
+        sheet.stamp.cipher = pdf_code
+        sheet.stamp.cipher_norm = doc.cipher_norm
+    with Session(engine) as db:
+        album = db.get(DrawingAlbum, 1)
+        album.code, album.former_codes = album_code, former
+        db.commit()
+    revision = save_revision(doc, "committed")
+    response = api.post(route(revision, "preview"), json={})
+    assert response.status_code == 200, response.text
+
+    with Session(engine) as db:
+        db.add(DrawingAlbum(site_id=1, code=pdf_code))
+        db.commit()
+    assert api.post(route(revision, "preview"), json={}).status_code == 409
 
 
 def test_duplicate_album_cipher_requires_one_target(env, parsed):

@@ -122,7 +122,10 @@ def insert_issue(db, revision_id, issue, generated):
 
 def persist(db, revision_id, doc, sketches=None):
     sketches = sketches or {}
-    official = next(s.stamp for s in doc.sheets if s.sheet_no > 0)
+    matching = [s for s in doc.sheets if (s.stamp.cipher_norm, s.stamp.revision) == (doc.cipher_norm, doc.revision)]
+    official = min(matching or doc.sheets,
+                   key=lambda s: (s.stamp.prov.confidence < 1, s.sheet_no <= 0,
+                                  s.stamp.prov.source != Source.rule, s.page_index)).stamp
     s = official.model_dump(mode="json")
     db.execute("""
         INSERT INTO rd_document(cipher_norm,cipher_raw,object_name,section,elevation,zero_abs,designer_org)

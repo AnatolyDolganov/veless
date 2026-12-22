@@ -37,6 +37,11 @@ printf '%s\n' "$CHANGED" | while read -r f; do
 done
 
 echo "==> 3. Зависимости бэкенда"
+OCR_LANGS=$(tesseract --list-langs 2>/dev/null || true)
+if ! grep -qx eng <<< "$OCR_LANGS" || ! grep -qx rus <<< "$OCR_LANGS"; then
+  apt-get update -qq
+  apt-get install -y -qq --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-rus
+fi
 (cd "$APP/backend" && sudo -u veles .venv/bin/pip install -q -r requirements.txt)
 
 echo "==> 4. Миграции"

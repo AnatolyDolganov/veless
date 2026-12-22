@@ -11,20 +11,21 @@ SPECS = {
     "spec_concrete": "Бетон", "spec_rebar": "Арматура", "spec_assembly": "Арматура",
     "spec_coupler": "Муфты", "spec_embedded": "Закладные", "spec_anchor": "Закладные",
     "spec_aux": "Вспомогательные материалы", "spec_metal": "Металлопрокат",
+    "spec_network": "Материалы НВК", "work_quantities": "Ведомость работ", "vrs": "Бетон", "vrs_opening": "Бетон",
 }
 SPEC_FIELDS = (
     "group", "element_mark", "parent_pos", "pos", "name", "designation", "concrete_class", "concrete_grade",
     "section_mm", "plate_thickness_mm", "volume_m3", "steel_class", "diameter_mm", "length_mm", "length_variable",
-    "qty", "unit", "mass_unit_kg", "mass_total_kg", "note", "uncertain", "verified",
+    "qty", "unit", "mass_unit_kg", "mass_total_kg", "note", "uncertain", "verified", "assembly_count",
 )
 NUMBER_FIELDS = {
-    "volume_m3", "qty", "mass_unit_kg", "mass_total_kg", "diameter_mm", "length_mm", "plate_thickness_mm",
+    "volume_m3", "qty", "assembly_count", "mass_unit_kg", "mass_total_kg", "diameter_mm", "length_mm", "plate_thickness_mm",
 }
 SPEC_HEADERS = (
     "Группа", "Марка элемента", "Родительская позиция", "Позиция", "Наименование", "Обозначение",
     "Класс бетона", "Марка бетона", "Сечение, мм", "Толщина плиты, мм", "Объём работ по РД (м³)", "Класс стали",
     "Диаметр, мм", "Длина, мм", "Переменная длина", "Количество", "Ед.", "Масса ед., кг",
-    "Масса всего, кг", "Примечание", "Неопределённо", "Проверено",
+    "Масса всего, кг", "Примечание", "Неопределённо", "Проверено", "Количество изделий по ВРС",
 )
 
 
@@ -51,7 +52,7 @@ def workbook(db, r, order_only):
         append(passport, (label, r[key]))
     aux_name = SPECS["spec_aux"]
     specs = {name: sheet(name, ("Лист", "Тип", *SPEC_HEADERS))
-             for name in dict.fromkeys(SPECS.values()) if name not in (aux_name, SPECS["spec_metal"])}
+             for name in dict.fromkeys(SPECS.values()) if name not in (aux_name, SPECS["spec_metal"], SPECS["spec_network"], SPECS["work_quantities"])}
     vrs = sheet("ВРС", ("Лист", "Область", "Марка", "Класс", "Диаметр", "Масса, кг", "Подытог", "Всего, кг", "Итого по классу, кг"))
     details = sheet("Детали", ("Лист", "Позиция", "Вариант", "Параметры", "Переменные"))
     findings = sheet("Проблемы", ("Лист", "Код", "Важность", "Позиция", "Описание", "Закрыто", "Обоснование"))
@@ -70,9 +71,9 @@ def workbook(db, r, order_only):
             for item in t["rows"]:
                 if order_only and (item["uncertain"] or item["length_variable"] or not item["verified"]
                                    or item["parent_pos"] in uncertain_parents or item["pos"] in variable_details
-                                   or item["group"] == Group.materials or t["kind"] == "spec_assembly"):
+                                   or item["group"] == Group.materials or t["kind"] in ("spec_assembly", "work_quantities")):
                     continue
-                values = [item[field] for field in SPEC_FIELDS]
+                values = [item.get(field) for field in SPEC_FIELDS]
                 for n, field in enumerate(SPEC_FIELDS):
                     if values[n] is not None and field in NUMBER_FIELDS:
                         values[n] = float(values[n])

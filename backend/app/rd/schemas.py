@@ -31,6 +31,8 @@ class TableKind(StrEnum):
     spec_assembly = "spec_assembly"
     spec_aux = "spec_aux"
     spec_metal = "spec_metal"
+    spec_network = "spec_network"
+    work_quantities = "work_quantities"
     vrs = "vrs"
     vrs_opening = "vrs_opening"
     details = "details"
@@ -86,6 +88,7 @@ class SpecRow(BaseModel):
     length_is_total: bool = False
     length_variable: bool = False
     qty: Decimal | None = None
+    assembly_count: int | None = Field(default=None, gt=0, le=9999)
     unit: str | None = None
     mass_unit_kg: Decimal | None = None
     mass_total_kg: Decimal | None = None

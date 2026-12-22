@@ -3,6 +3,7 @@ from collections import Counter
 import json
 
 from . import repository as rd
+from .schemas import Source
 
 
 def table_entries(sheet_no, kind, rows, vrs, details):
@@ -16,12 +17,15 @@ def table_entries(sheet_no, kind, rows, vrs, details):
             mark = row.get("pos") or row.get("element_mark")
             values = {key: value for key, value in row.items()
                       if key not in {"id", "prov", "verified", "steel_class_raw", "sketch_bbox", "has_image"}}
+            if values.get("assembly_count") is None:
+                values.pop("assembly_count", None)
             yield (sheet_no, kind, mark, *identity), values
 
 
 def report(db, revision_id, doc):
     before, after = {}, {}
     candidates = []
+    ocr_sheets = []
 
     def collect(target, sheet_no, kind, rows, vrs, details):
         for key, values in table_entries(sheet_no, kind, rows, vrs, details):
@@ -33,6 +37,8 @@ def report(db, revision_id, doc):
     saved_sheets = {s["page_index"]: s for s in rd.sheets(db, revision_id)}
     for sheet in doc.sheets:
         saved = saved_sheets.get(sheet.page_index)
+        if saved and saved["sheet_no"] != sheet.sheet_no and sheet.stamp.prov.source == Source.ocr:
+            ocr_sheets.append({"page_index": sheet.page_index, "sheet_no": sheet.sheet_no})
         saved_tables = rd.sheet_tables(db, saved["id"]) if saved and saved["sheet_no"] == sheet.sheet_no else []
         for table in sheet.tables:
             # Only recover a completely empty rebar table with an unambiguous match.
@@ -59,7 +65,7 @@ def report(db, revision_id, doc):
                             "change": "changed" if a and b else "added" if b else "removed",
                             "before": [json.loads(row) for row in (a - b).elements()],
                             "after": [json.loads(row) for row in (b - a).elements()]})
-    return {"changes": changes, "restore_candidates": candidates, "errors": [
+    return {"changes": changes, "restore_candidates": candidates, "ocr_sheets": ocr_sheets, "errors": [
         {"code": issue.code, "message": issue.message, "sheet_no": issue.sheet_no, "pos": issue.pos}
         for issue in doc.issues if issue.severity == "error"
     ]}

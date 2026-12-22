@@ -37,8 +37,9 @@ prometheus-fastapi-instrumentator>=6.0
 sentry-sdk[fastapi]>=2.0
 python-telegram-bot>=21.0
 
-# Векторный РД: отдельный воркер
+# РД: отдельный воркер, векторные PDF и сканы
 PyMuPDF==2.2
+numpy>=2.0,<3
 fonttools==4.69.1
 pdfplumber==0.11.11
 rapidfuzz==3.14.7
