@@ -26,6 +26,23 @@ APPENDIX_CODE = re.compile(rf"({CODE_FIELD})\.([СC][ОO]|[ВB][ОO][РP]|[ТT]�
 CODE_LABEL = re.compile(r"^(?:шифр(?:\s+(?:альбома|документа|проекта))?|обозначение)(?:\s*[:№]\s*|\s+)", re.I)
 
 
+# Match a change designation, not a date, sheet index or digits in the cipher.
+AMENDMENT = re.compile(
+    r"(?:^|[\s._–—-])изм(?:енени[ея])?\s*[.№]?\s*(\d{1,4})(?![^\W_]|[.\-–—]\s*\d)", re.I,
+)
+
+
+def amendment_revision(filename: str, revision: str | None) -> str | None:
+    """Read ИЗМ1 / Изм.1 when the existing stamp or filename supplied only 00."""
+    if revision is None or not revision.isdecimal() or int(revision) != 0:
+        return revision
+    stem = re.sub(r"\.pdf$", "", filename, flags=re.I)
+    numbers = {int(m[1]) for m in AMENDMENT.finditer(stem)}
+    if len(numbers) == 1:
+        return f"{numbers.pop():02d}"
+    return revision
+
+
 def code_in_field(text: str, *, positioned: bool = False) -> str | None:
     """Read a code only from a labeled field or from the expected stamp slot."""
     label = CODE_LABEL.match(text := clean(text).translate(DASHES))

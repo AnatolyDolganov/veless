@@ -685,7 +685,7 @@ def album_rd_sources(aid: int, db: DbDep, user: AlbumEditor):
     publication = db.get(AlbumRdPublication, aid)
     return {
         "revisions": rd_album_import.list_revisions(db, album),
-        "publication": {"revision": publication.revision, "cipher_norm": publication.cipher_norm,
+        "publication": {"revision": rd_album_import.publication_revision(publication), "cipher_norm": publication.cipher_norm,
                         "options": publication.options} if publication else None,
     }
 

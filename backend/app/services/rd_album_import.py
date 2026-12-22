@@ -18,7 +18,7 @@ from ..models import (
     DrawingAlbum, Material, MaterialType, RebarPosition, Unit, WorkType,
 )
 from ..rd import repository as rd
-from ..rd.normalize import PROJECT_CODE, SHORT_ALBUM_CODE, canon_cipher, canon_class
+from ..rd.normalize import PROJECT_CODE, SHORT_ALBUM_CODE, amendment_revision, canon_cipher, canon_class
 from ..rd.schemas import Group, TableKind
 from .album_pdf_plan import intersects, row_ids, scope_key
 from .album_specialty_plan import plan_rows, unit_factor
@@ -114,7 +114,7 @@ def list_revisions(db, album):
         """).fetchall()
     allowed = {cipher for cipher in {row["cipher_norm"] for row in rows}
                if {a.id for a in candidates(db, album.site_id, cipher)} == {album.id}}
-    return [dict(row) for row in rows if row["cipher_norm"] in allowed]
+    return [rd.revision_info(row) for row in rows if row["cipher_norm"] in allowed]
 
 
 def initialized_rd():
@@ -579,6 +579,19 @@ def work_factor(work, family, *, legacy=False):
     return units_match(work.unit, family)
 
 
+def publication_revision(publication):
+    if not publication or integer_or_none(publication.revision) != 0:
+        return publication.revision if publication else None
+    with rd.connection(initialized_rd()) as store:
+        source = store.execute("""
+            SELECT r.filename FROM rd_revision r JOIN rd_document d ON d.id=r.document_id
+            WHERE r.file_sha256=? AND d.cipher_norm=? AND r.status='committed'
+              AND (r.id=? OR (? IS NULL AND r.reparse_of IS NULL)) LIMIT 1
+        """, (publication.file_sha256, publication.cipher_norm,
+              publication.options.get("rd_revision_id"), publication.options.get("rd_revision_id"))).fetchone()
+    return amendment_revision(source["filename"], publication.revision) if source else publication.revision
+
+
 def validate_target(db, album, record, *, allow_older=False):
     def fail(message):
         raise HTTPException(409, message)
@@ -598,10 +611,10 @@ def validate_target(db, album, record, *, allow_older=False):
     target_section = NUMBERED_SECTION.fullmatch(normalize(album.section.name)) if album.section else None
     if source_section and target_section and int(source_section[1]) != int(target_section[1]):
         fail("Номер секции в штампе РД отличается от секции альбома")
-    old = integer_or_none(publication.revision) if publication else None
+    old = integer_or_none(publication_revision(publication)) if not allow_older else None
     new = integer_or_none(record["revision"])
     if not allow_older and old is not None and new is not None and new < old:
-        fail("Более новая ревизия уже сохранена в альбоме")
+        fail(f"Более новая ревизия уже сохранена в альбоме (сохранённая: {old:02d}, выбрана: {new:02d}).")
     return publication
 
 
