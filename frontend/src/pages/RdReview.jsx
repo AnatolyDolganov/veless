@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { del, download, get, patch, post, request, upload } from '../api';
 import RdAlbumApply from '../components/RdAlbumApply';
-import RdSheetWorks from '../components/RdSheetWorks';
 import { RdSketchImage } from '../components/RdSketches';
 import { findingLocation, findingParagraphs, findingText } from './rdFindings';
 import './rdReview.css';
@@ -249,11 +248,12 @@ function EditSchedule({ kind, row, busy, onSave, onCancel, onError }) {
   </form>;
 }
 
-export default function RdReview({ album, workTypes = [], onApplied, onSheetWorkSaved }) {
+export default function RdReview({ album, workTypes = [], onApplied }) {
   const [list, setList] = useState([]);
   const [showArchive, setShowArchive] = useState(false);
   const [revisionId, setRevisionId] = useState('');
   const [meta, setMeta] = useState(null);
+  const [assignmentAlbum, setAssignmentAlbum] = useState(null);
   const [sheets, setSheets] = useState([]);
   const [sheetId, setSheetId] = useState(null);
   const [data, setData] = useState(null);
@@ -342,6 +342,7 @@ export default function RdReview({ album, workTypes = [], onApplied, onSheetWork
 
   function selectRevision(id) {
     setNotice('');
+    setAssignmentAlbum(null);
     setMeta(null); setSheets([]); setData(null); setIssues(null); setFocus(null);
     setSheetId(null); setTableId(null); setEditing(null); setResolving(null); setDiff(null); setRevisionId(id);
   }
@@ -487,7 +488,10 @@ export default function RdReview({ album, workTypes = [], onApplied, onSheetWork
         })}>Повторить разбор</button>}
         {reviewing && <button className="rd-primary" disabled={busy || meta.sheets_unaccepted > 0}
           title={meta.sheets_unaccepted ? 'Примите все листы' : undefined}
-          onClick={() => task(async () => { await post(`${revision}/commit`); await refresh(); await loadList(); })}>{album ? 'Завершить проверку' : 'Опубликовать'}</button>}
+          onClick={() => task(async () => {
+            await post(`${revision}/commit`); await refresh(); await loadList();
+            if (album) setAssignmentAlbum(album);
+          })}>{album ? 'Завершить проверку' : 'Опубликовать'}</button>}
         {!reviewing && !meta.archived && <button onClick={() => task(() => download(`${revision}/export.xlsx`, { order_only: true }))} disabled={busy || errors > 0}
           title={errors ? 'Закройте ошибки в комментариях альбома' : undefined}>XLSX для заказа</button>}
       </div>}
@@ -501,17 +505,23 @@ export default function RdReview({ album, workTypes = [], onApplied, onSheetWork
           title={s.title || undefined} onClick={() => openPendingSheet(s.id)}>{sheetLabel(s)}</button>)}
       </div>}
     </section>}
-    {!album && meta?.status === 'committed' && !meta.archived && <section className="rd-panel rd-publish-check" aria-label="Перенос данных РД">
-      <strong>Опубликованная ревизия готова к переносу в альбом</strong>
-      <p>Чтобы перенести объёмы по бетону и арматуре, откройте нужный альбом → «Импорт РД (PDF)»,
-        выберите эту ревизию, нажмите «Проверить перенос» и подтвердите сохранение.</p>
-      <Link to="/structure">Открыть «Древо объекта»</Link>
+    {meta?.status === 'committed' && !meta.archived && <section className="rd-panel rd-publish-check" aria-label="Назначение работ из РД">
+      <strong>Работы из РД</strong>
+      <p>Назначьте виды работ спецификациям, проверьте объёмы и подтвердите перенос. Этот шаг можно открыть повторно после публикации.</p>
+      {assignmentAlbum ? <button type="button" onClick={() => setAssignmentAlbum(null)}>Свернуть назначение работ</button>
+        : <button type="button" className="rd-primary" disabled={busy} onClick={() => task(async () => {
+          setAssignmentAlbum(album || await get(`/api/work-places/rd/${meta.id}/import-album`));
+        })}>Добавить работы из РД</button>}
+      {!album && <> <Link to="/structure">Открыть «Древо объекта»</Link></>}
     </section>}
+    {assignmentAlbum && meta?.status === 'committed' && !meta.archived && <RdAlbumApply
+      key={`${assignmentAlbum.id}:${meta.id}`} album={assignmentAlbum} revision={meta} workTypes={workTypes}
+      prioritizeUnassigned onApplied={(result) => {
+        setAssignmentAlbum(null);
+        if (onApplied) onApplied(result);
+        else setNotice(result.already_applied ? 'Ревизия уже сохранена в альбоме.' : 'Работы и объёмы сохранены в альбоме.');
+      }} />}
     <ComparisonReport comparison={meta?.comparison} />
-    {album && meta?.status === 'committed' && !meta.archived && <RdAlbumApply key={meta.id}
-      album={album} revision={meta} workTypes={workTypes} onApplied={onApplied} />}
-    {ready && sheet && !meta.archived && <RdSheetWorks key={`${revisionId}:${sheet.id}`}
-      revisionId={revisionId} sheetId={sheet.id} albumId={albumId} onSaved={onSheetWorkSaved} />}
     {ready && <>
       <div className="rd-selects">
         <label>Лист<select value={sheetId || ''} disabled={busy} onChange={(e) => selectSheet(Number(e.target.value))}>

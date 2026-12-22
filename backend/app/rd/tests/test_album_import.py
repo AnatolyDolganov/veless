@@ -467,6 +467,7 @@ def test_duplicate_album_cipher_requires_one_target(env, parsed):
     with Session(engine) as db:
         db.add(DrawingAlbum(id=3, site_id=1, code=parsed.cipher_norm))
         db.commit()
+    assert api.get(f"/api/work-places/rd/{revision}/import-album").status_code == 409
     response = api.post(route(revision, "preview"), json={})
     assert response.status_code == 409
     assert api.get("/api/work-places/albums/1/rd-import").json()["revisions"] == []
@@ -638,10 +639,13 @@ def test_assign_and_create_several_works_from_individual_specifications(env, par
             for row in table.rows:
                 row.verified = True
     revision = save_revision(doc, "committed")
+    target = f"/api/work-places/rd/{revision}/import-album"
+    assert api.get(target).raise_for_status().json() == {"id": 1, "code": "КЖ-44"}
     legacy = {"concrete_work_id": 1}
     initial = api.post(route(revision, "preview"), json=legacy).json()
     assert api.post(route(revision, "apply"), json={**legacy, "token": initial["token"]}).status_code == 200
 
+    assert api.get(target).raise_for_status().json()["id"] == 1
     items = api.get(route(revision, "work-options")).json()
     assert items["same_file"] and items["options"]["concrete_work_id"] == 1
     couplers = [s for s in items["sources"] if s["kind"] == "spec_coupler"]
@@ -1433,6 +1437,7 @@ def test_archive_published_pdf_keeps_applied_album_and_its_source(env):
 def test_add_work_by_sheet_before_and_after_publication(env, parsed):
     api, engine, role = env
     revision = save_revision(parsed, "review")
+    assert api.get(f"/api/work-places/rd/{revision}/import-album").status_code == 409
     with staging.connection() as store:
         sheets = staging.sheets(store, revision)
         before = [dict(s) for s in sheets]

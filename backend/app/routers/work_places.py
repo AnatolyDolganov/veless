@@ -698,6 +698,13 @@ class RdWorkIn(BaseModel):
     auxiliary_source_id: int | None = Field(default=None, gt=0)
 
 
+@router.get("/work-places/rd/{revision_id}/import-album")
+def rd_import_target(revision_id: int, db: DbDep, user: AlbumEditor):
+    record = rd_album_import.revision_for_import(revision_id)
+    album = rd_album_import.resolve_import_album(db, record)
+    return {"id": album.id, "code": album.code}
+
+
 @router.get(RD_IMPORT + "/{revision_id}/work-options")
 def album_rd_work_options(aid: int, revision_id: int, db: DbDep, user: AlbumEditor):
     album = _active_album(db, aid)
