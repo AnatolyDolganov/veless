@@ -1428,3 +1428,70 @@ def test_archive_published_pdf_keeps_applied_album_and_its_source(env):
     assert api.post(route(draft_id, "apply"), json=dict(opts, token=updated["token"])).status_code == 200
     with Session(engine) as db:
         assert db.get(AlbumRdPublication, 1).options["rd_revision_id"] == draft_id
+
+
+def test_add_work_by_sheet_before_and_after_publication(env, parsed):
+    api, engine, role = env
+    revision = save_revision(parsed, "review")
+    with staging.connection() as store:
+        sheets = staging.sheets(store, revision)
+        before = [dict(s) for s in sheets]
+    first, second = sheets[:2]
+
+    def endpoint(sheet):
+        return f"/api/work-places/rd/{revision}/sheets/{sheet['id']}/works"
+
+    payload = {"album_id": 1, "work_type_id": 1, "quantity": "2.75", "reason": "По чертежу"}
+    assert api.get(endpoint(first)).raise_for_status().json()["album"]["id"] == 1
+    assert api.post(endpoint(first), json={**payload, "album_id": 2}).status_code == 409
+    assert api.post(f"/api/work-places/rd/{revision}/sheets/999999/works", json=payload).status_code == 404
+    role.effective_role = "foreman"
+    assert api.post(endpoint(first), json=payload).status_code == 403
+    role.effective_role = "engineer"
+
+    created = api.post(endpoint(first), json=payload).raise_for_status().json()
+    assert created["planned_volume"] == 2.75
+    assert api.post(endpoint(first), json=payload).status_code == 409
+    with staging.connection(write=True) as store:
+        store.execute("UPDATE rd_revision SET status='committed' WHERE id=?", (revision,))
+
+    existing = api.post(endpoint(second), json={**payload, "quantity": "3.25"}).raise_for_status().json()
+    assert (existing["id"], existing["planned_volume"]) == (created["id"], 6)
+    first_row, = api.get(endpoint(first), params={"album_id": 1}).raise_for_status().json()["rows"]
+    assert first_row["quantity"] == "2.75" and first_row["page"] == first["page_index"] + 1
+    with staging.connection() as store:
+        assert [dict(s) for s in staging.sheets(store, revision)] == before
+    with Session(engine) as db:
+        row = db.get(AlbumWorkItem, created["id"])
+        assert len(row.rd_sheet_sources) == 2
+    assert api.patch(f"/api/work-places/album-work-items/{created['id']}", json={
+        "work_type_id": 1, "unit_id": 1, "planned_volume": 5, "is_active": True,
+    }).status_code == 409
+
+
+
+def test_pdf_replacement_preserves_work_with_manual_sheet_volume(env, parsed):
+    api, engine, _ = env
+    with Session(engine) as db:
+        db.add(WorkType(id=2, name="Монтаж муфт", unit_id=3))
+        db.commit()
+    doc = parsed.model_copy(deep=True)
+    sheet = doc.sheets[0]
+    prov = sheet.stamp.prov
+    sheet.tables.append(Table(kind="spec_coupler", title_raw="Ручная ведомость муфт", prov=prov,
+                              rows=[SpecRow(pos="М1", name="Муфта", diameter_mm=20, qty=4,
+                                            unit="шт", prov=prov, verified=True)]))
+    revision = save_revision(doc, "committed")
+    with staging.connection() as store:
+        first = staging.sheets(store, revision)[0]
+        table = next(t for t in staging.sheet_tables(store, first["id"]) if t["title_raw"] == "Ручная ведомость муфт")
+    endpoint = f"/api/work-places/rd/{revision}/sheets/{first['id']}/works"
+    created = api.post(endpoint, json={"album_id": 1, "work_type_id": 2, "quantity": 3,
+                                       "reason": "Работа по листу"}).raise_for_status().json()
+    options = {"work_bindings": {str(table["id"]): [2]}, "replace_existing": True}
+    preview = api.post(route(revision, "preview"), json=options).raise_for_status().json()
+    row, = [row for row in preview["rows"] if row["kind"] == "works" and row.get("ref_id") == 2]
+    assert row["action"] == "skip" and row["before"]["id"] == created["id"]
+    api.post(route(revision, "apply"), json={**options, "token": preview["token"]}).raise_for_status()
+    with Session(engine) as db:
+        assert db.get(AlbumWorkItem, created["id"]).planned_volume == 3

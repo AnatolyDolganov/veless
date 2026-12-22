@@ -568,7 +568,7 @@ def work_factor(work, family, *, legacy=False):
     return units_match(work.unit, family)
 
 
-def validate_target(db, album, record):
+def validate_target(db, album, record, *, allow_older=False):
     def fail(message):
         raise HTTPException(409, message)
 
@@ -589,9 +589,54 @@ def validate_target(db, album, record):
         fail("Номер секции в штампе РД отличается от секции альбома")
     old = integer_or_none(publication.revision) if publication else None
     new = integer_or_none(record["revision"])
-    if old is not None and new is not None and new < old:
+    if not allow_older and old is not None and new is not None and new < old:
         fail("Более новая ревизия уже сохранена в альбоме")
     return publication
+
+
+def sheet_work_context(db, revision_id, sheet_id, album_id=None):
+    """Resolve an active target using the same catalogue rules as PDF import."""
+    with rd.connection(initialized_rd()) as store:
+        revision = rd.revision(store, revision_id)
+        if not revision:
+            raise HTTPException(404, "Ревизия РД не найдена")
+        if revision["status"] not in ("review", "committed") or revision["archived"]:
+            raise HTTPException(409, "Лист доступен для работ после разбора, пока ревизия не в архиве")
+        sheets = rd.sheets(store, revision_id)
+    sheet = next((s for s in sheets if s["id"] == sheet_id), None)
+    if sheet is None:
+        raise HTTPException(404, "Лист не относится к этой ревизии")
+    stamp = json.loads(sheet["stamp_json"])
+    if stamp["cipher_norm"] and stamp["cipher_norm"] != revision["cipher_norm"]:
+        raise HTTPException(409, "Шифр листа не совпадает с шифром комплекта РД")
+    first = next((s for s in sheets if s["sheet_no"] > 0), None)
+    record = dict(revision, stamp_section=json.loads(first["stamp_json"]).get("section") if first else None)
+
+    if album_id is None:
+        sites = db.scalars(select(DrawingAlbum.site_id).where(DrawingAlbum.is_active.is_(True)).distinct()).all()
+        matches = [a for site in sites for a in candidates(db, site, record["cipher_norm"])]
+        if len(matches) != 1:
+            raise HTTPException(409, "Откройте нужный альбом в «Древе объекта»: по шифру не найден единственный альбом")
+        album = matches[0]
+    else:
+        album = db.get(DrawingAlbum, album_id)
+        if not album:
+            raise HTTPException(404, "Альбом РД не найден")
+    if not album.is_active:
+        raise HTTPException(409, "Альбом неактивен")
+    validate_target(db, album, record, allow_older=True)
+    source = {"revision_id": revision_id, "revision": revision["revision"], "cipher": revision["cipher_norm"],
+              "file_sha256": revision["file_sha256"], "page": sheet["page_index"] + 1,
+              "label": stamp.get("sheet_label") or (str(sheet["sheet_no"]) if sheet["sheet_no"] > 0 else None),
+              "title": sheet["title"]}
+    return album, source
+
+
+def same_work_sheet(left, right):
+    return ((left["file_sha256"], left["page"]) == (right["file_sha256"], right["page"])
+            or bool(left["label"] and left["cipher"] == right["cipher"] and left["label"] == right["label"]))
+
+
 
 
 def auxiliary_sources(record, source):
@@ -803,6 +848,8 @@ def prepare(db, album, record, source, options):
         note = " · ".join(sorted(proposal["notes"])) or None
         if current:
             touched.add((kind, current.id))
+        if kind == WORKS and current and current.rd_sheet_sources:
+            reason = "Объём сохранён: по этой позиции есть ручные работы с листов РД."
         if kind == WORKS and current is None and (ref.id, key) in removed_works:
             reason = "Позиция исключена вручную. Для возврата разрешите восстановление удалённых работ из РД."
         if not reason and current and current.unit_id != unit.id:
@@ -1006,7 +1053,7 @@ def prepare(db, album, record, source, options):
         if not item or item.album_id != album.id:
             continue
         state = before(item, kind)
-        same = old_hash == digest(state)
+        same = old_hash == digest(state) and not (kind == WORKS and item.rd_sheet_sources)
         ref = db.get(Material if kind == MATERIALS else WorkType, state["ref_id"])
         rows.append({
             "kind": kind, "action": "remove" if same else "skip",

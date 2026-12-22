@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from typing import Annotated
+from decimal import Decimal
 from pathlib import PurePosixPath
 from typing import Literal
 
@@ -45,7 +46,7 @@ from ..security import EDIT_REF_ROLES, current_user, require_roles
 from ..services import album_import, album_constructions, album_progress, rd_album_import
 from ..services.album_pdf_plan import forget_rows, row_ids
 from ..services.catalog_identity import material_identity
-from ..services.site_catalog import lock_catalog, new_reference, normalize
+from ..services.site_catalog import is_available, lock_catalog, new_reference, normalize
 from ..services.excel_history import add_balances, rollup_history, tree_history
 from ..services.concrete import balance_poured, concrete_view
 from ..services.rebar import normalize_album_code, rebar_view
@@ -568,6 +569,84 @@ def update_album_progress(aid: int, payload: album_progress.ProgressLayout,
 RD_IMPORT = "/work-places/albums/{aid}/rd-import"
 
 
+RD_SHEET_WORKS = "/work-places/rd/{revision_id}/sheets/{sheet_id}/works"
+
+
+class RdSheetWorkIn(rd_album_import.ManualQuantity):
+    album_id: int = Field(gt=0)
+    work_type_id: int = Field(gt=0)
+    construction_id: int | None = Field(default=None, gt=0)
+
+
+@router.get(RD_SHEET_WORKS)
+def rd_sheet_works(revision_id: int, sheet_id: int, db: DbDep, user: AlbumEditor, album_id: int | None = None):
+    album, source = rd_album_import.sheet_work_context(db, revision_id, sheet_id, album_id)
+    rows = []
+    for item in db.scalars(select(AlbumWorkItem).where(AlbumWorkItem.album_id == album.id)):
+        for entry in item.rd_sheet_sources or ():
+            if rd_album_import.same_work_sheet(entry, source):
+                unit = item.unit or item.work_type.unit
+                rows.append({**entry, "id": item.id, "work_type": item.work_type.name,
+                             "construction": album_constructions.brief(item.construction),
+                             "unit": unit.name if unit else None, "active": item.is_active})
+    choices = [work for work in db.scalars(select(WorkType).where(
+        WorkType.is_active.is_(True), WorkType.is_hidden.is_not(True), WorkType.is_shop.is_not(True),
+    ).order_by(WorkType.name, WorkType.id)) if work.unit and work.unit.is_active
+               and is_available(db, "works", work, album.site_id)]
+    return {"album": {"id": album.id, "code": album.code, "name": album.name},
+            "works": [{"id": w.id, "name": w.name, "unit": w.unit.name} for w in choices],
+            "constructions": [c for c in album_constructions.choices(db, album_id=album.id) if not c["is_group"]],
+            "rows": rows}
+
+
+@router.post(RD_SHEET_WORKS, status_code=201)
+def add_rd_sheet_work(revision_id: int, sheet_id: int, body: RdSheetWorkIn,
+                      request: Request, db: DbDep, user: AlbumEditor):
+    from ..services.album_accounting import complete_album
+    from ..services.album_progress import display_unit
+
+    lock_catalog(db)
+    album, source = rd_album_import.sheet_work_context(db, revision_id, sheet_id, body.album_id)
+    album_constructions.resolve(db, body.construction_id, album.id)
+    work = get_or_404(db, WorkType, body.work_type_id, "Вид работы")
+    if (not work.is_active or work.is_hidden or work.is_shop or not work.unit or not work.unit.is_active
+            or not is_available(db, "works", work, album.site_id)):
+        raise HTTPException(422, "Выберите действующий вид работ с единицей измерения для этого объекта")
+    if rd_album_import.units_match(work.unit, "count") and body.quantity != body.quantity.to_integral_value():
+        raise HTTPException(422, "Количество в штуках должно быть целым")
+    item = db.scalar(select(AlbumWorkItem).where(
+        AlbumWorkItem.album_id == album.id, AlbumWorkItem.work_type_id == work.id,
+        AlbumWorkItem.construction_id == body.construction_id,
+    ))
+    if item and (not item.is_active or item.unit_id not in (None, work.unit_id)):
+        raise HTTPException(409, "Позиция уже есть в альбоме, но неактивна или использует другую единицу")
+    entries = list(item.rd_sheet_sources or ()) if item else []
+    if any(rd_album_import.same_work_sheet(entry, source) for entry in entries):
+        raise HTTPException(409, "Этот вид работы уже добавлен по листу для выбранной конструкции")
+    current = [_boq_item_dict(item, db)] if item else []
+    complete_album(db, album.id, current)
+    if any(row.get("read_only") and row["work_type_id"] == work.id
+           and row["construction_id"] == body.construction_id
+           and display_unit(row["unit"]) == display_unit(work.unit.name) for row in current):
+        raise HTTPException(409, "Объём этой позиции задан утверждённой ведомостью Excel")
+    if item is None:
+        item = AlbumWorkItem(album_id=album.id, work_type_id=work.id, construction_id=body.construction_id,
+                             unit_id=work.unit_id, planned_volume=0)
+        db.add(item)
+    total = Decimal(str(item.planned_volume)) + body.quantity
+    if total > 1_000_000_000:
+        raise HTTPException(422, "Суммарный объём превышает допустимое значение")
+    entry = {**source, "quantity": str(body.quantity), "reason": body.reason}
+    item.rd_sheet_sources = [*entries, entry]
+    item.planned_volume = float(total)
+    db.flush()
+    write_audit(db, action="album_rd_sheet_work_add", user=user, request=request, entity="album_work_item",
+                entity_id=item.id, detail={"album_id": album.id, **entry}, commit=False)
+    db.commit()
+    return _boq_item_dict(item, db)
+
+
+
 RD_COMMENTS = "/work-places/albums/{aid}/rd-comments"
 
 
@@ -974,6 +1053,12 @@ def update_boq_item(iid: int, payload: AlbumWorkItemIn, request: Request, db: Db
     _active_album(db, it.album_id)
     target = payload.construction_id if "construction_id" in payload.model_fields_set else it.construction_id
     album_constructions.resolve(db, target, it.album_id)
+    if it.rd_sheet_sources and (
+        payload.work_type_id != it.work_type_id or target != it.construction_id
+        or (payload.unit_id or it.work_type.unit_id) != (it.unit_id or it.work_type.unit_id)
+        or Decimal(str(payload.planned_volume)) < sum(Decimal(source["quantity"]) for source in it.rd_sheet_sources)
+    ):
+        raise HTTPException(409, "Позиция связана с листами РД: сохраните вид работы, конструкцию, единицу и объём по листам")
     if payload.work_type_id != it.work_type_id or target != it.construction_id:
         dup = db.scalar(select(AlbumWorkItem).where(
             AlbumWorkItem.album_id == it.album_id,
