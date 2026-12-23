@@ -4,7 +4,7 @@ from decimal import Decimal
 from itertools import combinations
 import re
 
-from .normalize import UNCERTAIN
+from .normalize import CLASS_RE, UNCERTAIN, canon_class
 from .extract import MM_PT, SHEET_REF
 from .schemas import Group, Issue, Severity, TableKind
 
@@ -24,6 +24,12 @@ def issue(code, message, sheet=None, row=None, bbox=None, **payload):
 
 def mixed_script(token):
     return bool(re.search(r"[A-Za-z]", token) and re.search(r"[А-Яа-я]", token))
+
+
+def ambiguous_steel_class(raw, normalized):
+    return mixed_script(raw) and not (
+        CLASS_RE.fullmatch(raw) and normalized == canon_class(raw)
+    )
 
 
 def row_issues(row, sheet=None):
@@ -54,7 +60,7 @@ def row_issues(row, sheet=None):
             or (row.length_mm and row.length_mm > 12000)):
         results.append(issue("W109", "Объём или длина выходят за типовой диапазон.", sheet, row))
     raw = row.steel_class_raw or ""
-    if mixed_script(raw):
+    if ambiguous_steel_class(raw, row.steel_class):
         results.append(issue("W112", "Класс арматуры содержит кириллицу и латиницу.", sheet, row, token=raw))
     return results
 
@@ -78,9 +84,10 @@ def sheet_issues(sheet):
             yield issue("W113", "Заголовок содержит имя вида или опечатку.", sheet, bbox=table.prov.bbox)
         for row in table.rows:
             yield from row_issues(row, sheet)
-        mixed_classes = {r.steel_class_raw for r in table.vrs if r.steel_class_raw and mixed_script(r.steel_class_raw)}
+        mixed_classes = {r.steel_class_raw for r in table.vrs
+                         if r.steel_class_raw and ambiguous_steel_class(r.steel_class_raw, r.steel_class)}
         for token in sorted(mixed_classes):
-            yield issue("W112", "Класс арматуры в ВРС содержит кириллицу и латиницу.",
+            yield issue("W112", f"Не удалось однозначно распознать класс арматуры «{token}» в ВРС.",
                         sheet, bbox=table.prov.bbox, token=token)
         for detail in table.details:
             if detail.variable:

@@ -44,7 +44,7 @@ COLUMN_SPEC = re.compile(rf"спецификация на колонну\s+({COL
 COLUMN_HEADING = re.compile(rf"колонна\s+{COLUMN_MARK}", re.I)
 KG_TOTAL = re.compile(r"(\d+(?:[.,]\d+)?)\s*кг", re.I)
 WALL_SPEC = re.compile(r"спецификация на стены\b", re.I)
-BEAM_SPEC = re.compile(r"спецификация к (?:схеме )?армирования балок\b", re.I)
+BEAM_SPEC = re.compile(r"спецификация к (?:схеме )?армирования балок\b|спецификация на армирование банкеток\b", re.I)
 BEAM_MARK = re.compile(r"Бм\d+(?:\.\d+)?[а-я]?", re.I)
 STARTER_BAR_SPEC = re.compile(r"спецификация (?:к схеме (?:расположения )?выпусков|на выпуски)\b", re.I)
 METAL_PROFILE_SPEC = re.compile(r"спецификация металлопроката\b", re.I)
@@ -208,12 +208,28 @@ def trim_frame(grid, kind, words):
     candidates = []
     for left, right, xs in ((grid.xs[0], grid.xs[1], grid.xs[1:]),
                             (grid.xs[-2], grid.xs[-1], grid.xs[:-1])):
-        if right - left <= 1.5 and not any(left <= p.x < right and grid.ys[0] <= p.y < grid.ys[-1] for p in words):
+        foundation_outer = (kind == TableKind.spec_concrete and xs == grid.xs[:-1]
+                            and clean(value(grid.cells(words, *grid.ys[:2])[0])).casefold() == "марка"
+                            and clean(value(grid.cells(words, *grid.ys[:2])[-2]).replace("-\n", "")).casefold() == "примечание")
+        if right - left <= (4 if foundation_outer else 1.5) and not any(left <= p.x < right and grid.ys[0] <= p.y < grid.ys[-1] for p in words):
             candidates.append(xs)
     return Grid(candidates[0], grid.ys, grid.overlaps) if len(candidates) == 1 else grid
 
 
 def find_grid(title, horizontal, vertical, kind, words):
+    if kind == TableKind.vrs:
+        # Some schedules print their title inside the grid, beside a merged volume column.
+        added = []
+        for y, left, right in horizontal:
+            if not (0 < title.y - y < 22 and left < title.x < right):
+                continue
+            for rule, start, end in horizontal:
+                if not (0 < rule - title.y < 25 and abs(start - left) <= EDGE_TOL and left < end < right):
+                    continue
+                if any(abs(x - right) <= EDGE_TOL and top <= y + EDGE_TOL and bottom > rule + 20
+                       for x, top, bottom in vertical):
+                    added.append((rule, left, right))
+        horizontal = sorted(set(horizontal) | set(added))
     min_cols = 3 if kind is None else 2 if kind == TableKind.details else 4
     candidates = []
     for y, left, right in horizontal:
@@ -265,6 +281,15 @@ def find_grid(title, horizontal, vertical, kind, words):
                 overlaps.append(([start, *old], [start, *new[:stop]]))
                 extended.append(end)
             bottom = max(extended)
+        if kind == TableKind.spec_aux:
+            # One side can restart at a shared rule while the other is continuous.
+            while full_rule_at(bottom):
+                ends = [max((bb for x, tt, bb in vertical if abs(x - edge) <= EDGE_TOL
+                             and tt <= bottom + EDGE_TOL and bb > bottom + 8), default=bottom)
+                        for edge in (left, right)]
+                if min(ends) <= bottom:
+                    break
+                bottom = min(ends)
         if kind == TableKind.details:
             # A continuation can start at the same horizontal rule with slightly shifted sides.
             while True:
@@ -296,6 +321,25 @@ def find_grid(title, horizontal, vertical, kind, words):
             ys.extend((a + b) / 2 for a, b in zip(starts, starts[1:]))
             if bottom > y0 + EDGE_TOL:
                 ys.append(bottom)
+        if kind == TableKind.spec_rebar and len(xs) == 7 and len(ys) >= 3:
+            # A complete final row may have vertical borders but no closing rule.
+            top = ys[-1]
+            height = top - ys[-2]
+            if abs(bottom - top - height) <= EDGE_TOL and all(
+                any(abs(x - col) <= EDGE_TOL and start <= top + EDGE_TOL
+                    and abs(end - bottom) <= EDGE_TOL for x, start, end in vertical)
+                for col in xs
+            ):
+                grid = Grid(xs, ys)
+                previous = value(grid.cells(words, ys[-2], top)[0])
+                pos, standard, name, qty, mass, total = grid.cells(words, top, bottom)
+                current = value(pos)
+                if (re.fullmatch(r"[0-9]{1,6}", previous) and re.fullmatch(r"[0-9]{1,6}", current)
+                        and int(current) == int(previous) + 1
+                        and re.fullmatch(r"ГОСТ\s+\d+[-–]\d{4}", value(standard))
+                        and CLASS_RE.search(canon_diameter(value(name)))
+                        and all(number(cell) is not None for cell in (qty, mass, total))):
+                    ys.append(bottom)
         if len(ys) >= 3:
             candidates.append(Grid(xs, ys, tuple(overlaps)))
     return min(candidates, key=lambda g: (g.ys[0], abs(title.x - (g.xs[0] + g.xs[-1]) / 2)), default=None)
@@ -345,7 +389,13 @@ def title_kind(line):
         return TableKind.spec_assembly
     if COLUMN_SPEC.match(s) or WALL_SPEC.match(s) or STARTER_BAR_SPEC.match(s):
         return TableKind.spec_rebar
-    if SUPPORT_SPEC.match(s) or SPECIAL_REBAR_SPEC.match(s):
+    if SUPPORT_SPEC.match(s) or SPECIAL_REBAR_SPEC.match(s) or BEAM_SPEC.match(s):
+        return TableKind.spec_rebar
+    if re.fullmatch(
+        r"спецификация к схеме расположения (?:"
+        r"(?:фонового нижнего|нижнего дополнительного|верхнего фонового|верхнего дополнительного) "
+        r"арм[и]?рования|п-образных деталей) фпм\d+(?:\.\d+)?", s
+    ):
         return TableKind.spec_rebar
     if FOUNDATION_LAYOUT.fullmatch(s):
         return TableKind.spec_concrete
@@ -519,6 +569,34 @@ def split_overlaid_spec(grid, words, top, bottom, cells):
     second[1] = second[1] or first[1]
     second[2] = prefix + second[2]
     return [first, second]
+
+
+def extract_material_summary(table, grid, words):
+    """Read the summary of couplers and concrete without duplicating the album plan."""
+    headers = [clean(value(cell).replace("\n", " ")).casefold() for cell in grid.cells(words, *grid.ys[:2])]
+    if headers[:4] != ["поз.", "обозначение", "наименование", "кол."] or len(headers) != 6:
+        return False
+    rows = []
+    for idx, (a, b) in enumerate(zip(grid.ys[1:], grid.ys[2:]), 1):
+        cells = grid.cells(words, a, b)
+        pos, standard, name, amount, mass, note = map(value, cells)
+        name = clean(name.replace("\n", " "))
+        if not any(cells):
+            continue
+        if mass:
+            return False
+        diameter = re.fullmatch(r"муфта стандартная Ø(\d+)", canon_diameter(name), re.I)
+        amount_with_unit = re.fullmatch(r"(\d+(?:[.,]\d+)?)\s*(м[²³23]|м\.?\s*п\.?|шт\.?)", clean(amount), re.I)
+        if diameter and MARK.fullmatch(canon_mark(pos)) and standard and (qty := number(cells[3])) is not None:
+            row = dict(pos=pos, designation=standard, diameter_mm=int(diameter[1]), qty=qty, unit="шт")
+        elif not pos and not standard and name and amount_with_unit:
+            row = dict(pos=f"Строка {idx}", qty=num(amount_with_unit[1]), unit=amount_with_unit[2])
+        else:
+            return False
+        rows.append(SpecRow(**row, name=name, note=note or None, group=Group.materials, prov=Provenance(
+            page=table.prov.page, bbox=(grid.xs[0], a, grid.xs[-1], b), raw=" | ".join(map(value, cells)))))
+    table.rows = rows
+    return bool(rows)
 
 
 def extract_aux(table, grid, words):
@@ -794,6 +872,9 @@ def extract_spec(table, grid, words, lines, unread):
             scope = short_pos
             continue
         group_name = name.rstrip(":").strip()
+        if (kind == TableKind.spec_concrete and not pos and not designation and not any(raw_cells[3:])
+                and group_name.casefold() == "монолитные конструкции фундаментна"):
+            group_name = Group.monolith
         contractor_stamp = column and (
             re.match(r"^генеральный подрядчик\b", clean(f"{pos} {designation}"), re.I)
             or (clean(pos).casefold() == "генеральный"
@@ -1359,7 +1440,9 @@ def read_tables(page, words, lines, index, stamp=None):
         elif kind in (TableKind.vrs, TableKind.vrs_opening):
             success = extract_vrs(table, grid, inside, vertical, overlay_layers, unread)
         elif kind == TableKind.spec_aux:
-            success = extract_aux(table, grid, inside)
+            success = extract_aux(table, grid, inside) or (
+                stamp is not None and stamp.sheet_no == 1 and extract_material_summary(table, grid, inside)
+            )
         elif kind == TableKind.spec_metal:
             success = extract_metal(table, grid, inside, horizontal)
         elif kind == TableKind.spec_rebar and SUPPORT_SPEC.match(clean(raw)) and len(grid.xs) == 7 and (

@@ -633,5 +633,7 @@ def test_cipher_canon(doc):
     assert doc.cipher_norm == "АГА02-03226-001-КЖ-44-РД"
     assert "АГА02-03226-001-КЖ-40-РД" in sheet(doc, 5).refs
     assert "АГА02-03226-001-КЖ-48-РД" in sheet(doc, 8).refs
-    assert any(i.code == "W112" for i in doc.issues)
+    classes = {r.steel_class_raw: r.steel_class for s in doc.sheets for t in s.tables for r in t.vrs}
+    assert classes["A500СЕ"] == "А500СЕ"
+    assert not any(i.code == "W112" for i in doc.issues)
     assert not any(i.code == "E114" for i in doc.issues)

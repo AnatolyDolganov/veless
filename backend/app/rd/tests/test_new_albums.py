@@ -103,3 +103,34 @@ def test_network_appendices_preserve_quantity_units_and_ignore_contractor_stamp(
     assert book["Ведомость работ"].max_row == 48
     assert order["Материалы НВК"].max_row == 2
     assert "Ведомость работ" not in order.sheetnames
+
+
+def test_foundation_change_recovers_tables_even_with_mixed_vrs_classes():
+    path = ROOT / "2026.12.16 АГА02-03226-001-КЖ-06-РД-ИЗМ1.pdf"
+    doc = parse_document(path)
+    sheets = {s.stamp.sheet_label or str(s.sheet_no): s for s in doc.sheets}
+    overview = sheets["1"]
+    steel, = [t for t in overview.tables if t.kind == TableKind.vrs]
+    assert len(steel.vrs) == 36
+    assert next(r for r in steel.vrs if r.element_mark == "ФПм1" and r.diameter_mm == 16).mass_kg == D("10866.69")
+    assert {r.steel_class for r in steel.vrs if r.diameter_mm} == {"А240С", "А500СЕ"}
+    assert any(r.steel_class_raw == "A500СЕ" and r.steel_class == "А500СЕ" for r in steel.vrs)
+    assert not any(i.code == "W112" for i in doc.issues)
+    materials, = [t for t in overview.tables if t.kind == TableKind.spec_aux]
+    assert len(materials.rows) == 15
+    assert [r.qty for r in materials.rows[:4]] == [418, 584, 522, D("221.8")]
+    assert not list(eligible_rows([(1, materials.kind, dict(r.model_dump(), verified=True)) for r in materials.rows]))
+    concrete, = [t for t in sheets["2"].tables if t.kind == TableKind.spec_concrete]
+    assert next(r for r in concrete.rows if r.pos == "ФПм1").volume_m3 == D("1263.98")
+    expected = {"3": 1, "4": 19, "8": 1, "9": 1, "10": 22}
+    for label, count in expected.items():
+        rebar, = [t for t in sheets[label].tables if t.kind == TableKind.spec_rebar]
+        assert len(rebar.rows) == count
+    upper, = [t for t in sheets["10"].tables if t.kind == TableKind.spec_rebar]
+    last = upper.rows[-1]
+    assert (last.pos, last.length_mm, last.qty, last.mass_total_kg) == ("22", 2460, 76, D("295.64"))
+    assert not any(i.sheet_no == 10 and i.code == "E104" for i in doc.issues)
+    assert any(i.sheet_no == 14 and i.code == "E102" for i in doc.issues)
+    banks, = [t for t in sheets["11"].tables if t.kind == TableKind.spec_rebar]
+    assert {r.element_mark for r in banks.rows} == {"Бм1.1", "Бм1.2"}
+    assert {i.sheet_no for i in doc.issues if i.code == "E114"} == {2}
