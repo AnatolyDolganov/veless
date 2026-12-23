@@ -159,6 +159,17 @@ html[data-theme="dark"] .bottomnav a.active { color: var(--accent); }
   .topbar .obj small { display: none; }
 }
 
+/* Планшеты (769–1000px): нижняя навигация уже есть, но экран позволяет
+   компактный «планшетный» режим вместо «телефонного». */
+@media (min-width: 769px) and (max-width: 1000px) {
+  body { font-size: 13.5px; }
+  .content { padding: 14px 14px 88px; }
+  .card { padding: 12px; margin-bottom: 12px; }
+  .kpi .value { font-size: 20px; }
+  .btn { padding: 6px 11px; font-size: 12.5px; }
+  .bottomnav a { max-width: 120px; margin: 0 auto; }               /* не растягивать плитки на всю ширину */
+}
+
 /* -------------------------------------------------------------------------- */
 /* элементы                                                                    */
 /* -------------------------------------------------------------------------- */
@@ -428,6 +439,10 @@ body.ui-simple .detailed { display: none !important; }
   .workflow-shell .topbar { min-height: 48px; gap: 4px; padding-inline: 8px; }
   .workflow-shell .topbar .obj { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .workflow-shell .bottomnav a { min-width: 0; line-height: 1.15; overflow-wrap: anywhere; }
+  /* Компактная нижняя навигация: плитки не растягиваются на всю ширину экрана */
+  .workflow-shell .bottomnav { justify-content: space-evenly; padding-inline: 8px; }
+  .workflow-shell .bottomnav a { flex: 0 1 96px; padding: 4px 4px; font-size: 10px; }
+  .workflow-shell .bottomnav a .ico { font-size: 16px; margin-bottom: 1px; }
   .workflow-shell .card { min-width: 0; padding: 10px; margin-bottom: 8px; }
   .workflow-shell .card > header { flex-wrap: wrap; gap: 6px; }
   .workflow-shell .card > header .btn-row { margin-left: 0; }
