@@ -23,6 +23,9 @@
   --nav-w: 264px;
   --head-h: 58px;
   --font: "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+  /* Шкала плотности интерфейса: меняя одно значение (0.9…1.1),
+     можно сделать весь UI компактнее или крупнее без правок по правилам. */
+  --fs-scale: 1;
 }
 
 html[data-theme="dark"] {
@@ -45,7 +48,7 @@ html, body, #root { height: 100%; }
 body {
   margin: 0;
   font-family: var(--font);
-  font-size: 14px;
+  font-size: calc(14px * var(--fs-scale));
   line-height: 1.45;
   color: var(--text);
   background: var(--bg);
@@ -162,12 +165,25 @@ html[data-theme="dark"] .bottomnav a.active { color: var(--accent); }
 /* Планшеты (769–1000px): нижняя навигация уже есть, но экран позволяет
    компактный «планшетный» режим вместо «телефонного». */
 @media (min-width: 769px) and (max-width: 1000px) {
-  body { font-size: 13.5px; }
+  :root { --fs-scale: .96; }        /* плотность через шкалу, а не точечные правки */
+  body { font-size: calc(14px * var(--fs-scale)); }
   .content { padding: 14px 14px 88px; }
   .card { padding: 12px; margin-bottom: 12px; }
   .kpi .value { font-size: 20px; }
   .btn { padding: 6px 11px; font-size: 12.5px; }
+  .brand-logo { height: 38px; }
   .bottomnav a { max-width: 120px; margin: 0 auto; }               /* не растягивать плитки на всю ширину */
+}
+
+/* Телефоны (≤640px): единый брейкпоинт с JS-хуками useMobileWorkflow /
+   useMobileScreen — ниже по файлу все «мобильные» правила тоже на 640px. */
+@media (max-width: 640px) {
+  :root { --fs-scale: .93; }        /* плотность через шкалу: весь rem/em-текст уменьшается */
+  body { font-size: calc(14px * var(--fs-scale)); }
+  h1 { font-size: 17px; }           /* заголовки компактнее, touch-высота кнопок сохранена */
+  h2 { font-size: 15.5px; }
+  .brand-logo { height: 34px; }
+  .grid.cols-2, .grid.cols-3, .grid.cols-4, .grid.cols-5, .grid.cols-6 { grid-template-columns: 1fr; }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -194,9 +210,7 @@ html[data-theme="dark"] .bottomnav a.active { color: var(--accent); }
 @media (max-width: 900px) {
   .grid.cols-3, .grid.cols-4, .grid.cols-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-@media (max-width: 620px) {
-  .grid.cols-2, .grid.cols-3, .grid.cols-4, .grid.cols-5, .grid.cols-6 { grid-template-columns: 1fr; }
-}
+/* (старый брейкпоинт 620px объединён с 640px — см. правило выше) */
 
 .kpi { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
   padding: 12px; box-shadow: var(--shadow); }
