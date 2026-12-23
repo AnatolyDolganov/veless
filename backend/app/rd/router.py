@@ -112,6 +112,13 @@ def get_revision(revision_id: int, path: DBPath):
         remaining = db.execute("SELECT count(*) FROM rd_sheet WHERE revision_id=? AND accepted=0", (revision_id,)).fetchone()[0]
         comparison = db.execute("SELECT status,report_json,failure FROM rd_comparison WHERE revision_id=?",
                                 (revision_id,)).fetchone()
+        if comparison and comparison["report_json"]:
+            report = json.loads(comparison["report_json"])
+            deleted_tables = rd.tables_with_deleted_items(db, revision_id)
+            if deleted_tables:
+                report["restore_candidates"] = [c for c in report.get("restore_candidates", [])
+                                                if c["table_id"] not in deleted_tables]
+                comparison = dict(comparison, report_json=rd.dumps(report))
         return {**dict(r), "issue_counts": counts(db, revision_id), "sheets_unaccepted": remaining, "related": other,
                 "comparison": {"status": comparison["status"], "failure": comparison["failure"],
                                "report": json.loads(comparison["report_json"] or "null")} if comparison else None}
@@ -325,6 +332,30 @@ def update_item(item_id: int, changes: Annotated[dict, Body()], path: DBPath, ac
         return {"id": item_id, **item.model_dump(mode="json")}
 
 
+def finish_row_deletion(db, sheet_id, revision_id, table_id, actor, action, row_id, before):
+    db.execute("UPDATE rd_sheet SET accepted=0 WHERE id=?", (sheet_id,))
+    rd.audit(db, revision_id, actor.id, action, row_id, dict(before, table_id=table_id))
+    rd.revalidate(db, revision_id)
+
+
+@router.delete("/items/{item_id}", status_code=204)
+def delete_item(item_id: int, path: DBPath, actor: Reviewer):
+    with rd.connection(path, write=True) as db:
+        row = item_context(db, item_id)
+        review(row)
+        before = rd.unpack_item(row, row["kind"])
+        if not before["parent_pos"] and db.execute("""
+            SELECT 1 FROM rd_item i JOIN rd_table t ON t.id=i.table_id
+            WHERE t.sheet_id=? AND i.id<>? AND json_extract(i.payload_json, '$.parent_pos')=?
+              AND (i.element_mark IS NULL OR ? IS NULL OR i.element_mark=?)
+            LIMIT 1
+        """, (row["sheet_id"], item_id, row["pos"], row["element_mark"], row["element_mark"])).fetchone():
+            raise HTTPException(409, "Сначала удалите или измените привязку зависимых деталей.")
+        db.execute("DELETE FROM rd_item WHERE id=?", (item_id,))
+        finish_row_deletion(db, row["sheet_id"], row["revision_id"], row["table_id"],
+                            actor, "delete_item", item_id, before)
+
+
 @router.post("/tables/{table_id}/restore-rebar")
 def restore_rebar(table_id: int, path: DBPath, actor: Reviewer):
     with rd.connection(path, write=True) as db:
@@ -338,6 +369,7 @@ def restore_rebar(table_id: int, path: DBPath, actor: Reviewer):
         report = json.loads(comp["report_json"] or "{}")
         matches = [c for c in report.get("restore_candidates", []) if c["table_id"] == table_id]
         if (len(matches) != 1 or table["kind"] != "spec_rebar"
+                or table_id in rd.tables_with_deleted_items(db, sheet["revision_id"])
                 or matches[0]["sheet_id"] != sheet["id"]
                 or matches[0]["sheet_no"] != sheet["sheet_no"]
                 or matches[0]["title"] != table["title_raw"]
@@ -408,6 +440,16 @@ def table_context(db, table_id):
     return table, sheet
 
 
+def refresh_vrs_totals(db, table_id):
+    rows = [(i, VrsRow.model_validate_json(data)) for i, data in db.execute(
+        "SELECT id,payload_json FROM rd_vrs WHERE table_id=?", (table_id,))]
+    totals = {r.element_mark: r.mass_kg for _, r in rows if r.subtotal_label == "Всего"}
+    for i, r in rows:
+        r.declared_total = totals.get(r.element_mark)
+        db.execute("UPDATE rd_vrs SET payload_json=? WHERE id=?", (r.model_dump_json(), i))
+    return totals
+
+
 def update_schedule_row(db, table_id, row_id, payload, actor):
     table, sheet = table_context(db, table_id)
     is_vrs = isinstance(payload, VrsEdit)
@@ -450,13 +492,7 @@ def update_schedule_row(db, table_id, row_id, payload, actor):
         assignments = ",".join(f"{name}=?" for name in fields)
         db.execute(f"UPDATE {store} SET {assignments} WHERE id=? AND table_id=?", (*parameters, row_id, table_id))
     if is_vrs:
-        rows = [(i, VrsRow.model_validate_json(data)) for i, data in db.execute(
-            "SELECT id,payload_json FROM rd_vrs WHERE table_id=?", (table_id,))]
-        totals = {r.element_mark: r.mass_kg for _, r in rows if r.subtotal_label == "Всего"}
-        for i, r in rows:
-            r.declared_total = totals.get(r.element_mark)
-            db.execute("UPDATE rd_vrs SET payload_json=? WHERE id=?", (r.model_dump_json(), i))
-        row.declared_total = totals.get(row.element_mark)
+        row.declared_total = refresh_vrs_totals(db, table_id).get(row.element_mark)
     db.execute("UPDATE rd_sheet SET accepted=0 WHERE id=?", (sheet["id"],))
     rd.audit(db, sheet["revision_id"], actor.id, "edit_vrs" if is_vrs else "edit_detail",
              row_id, previous, row.model_dump(mode="json"))
@@ -486,6 +522,24 @@ def add_detail(table_id: int, payload: DetailEdit, path: DBPath, actor: Reviewer
 def edit_detail(table_id: int, row_id: int, payload: DetailEdit, path: DBPath, actor: Reviewer):
     with rd.connection(path, write=True) as db:
         return update_schedule_row(db, table_id, row_id, payload, actor)
+
+
+@router.delete("/tables/{table_id}/{schedule}/{row_id}", status_code=204)
+def delete_schedule_row(table_id: int, schedule: Literal["vrs", "details"], row_id: int, path: DBPath, actor: Reviewer):
+    with rd.connection(path, write=True) as db:
+        table, sheet = table_context(db, table_id)
+        is_vrs = schedule == "vrs"
+        if table["kind"] not in (("vrs", "vrs_opening") if is_vrs else ("details",)):
+            raise HTTPException(422, "Тип строки не соответствует таблице.")
+        store = "rd_vrs" if is_vrs else "rd_detail"
+        before = json.loads(found(db.execute(
+            f"SELECT payload_json FROM {store} WHERE id=? AND table_id=?", (row_id, table_id),
+        ).fetchone(), "Строка")[0])
+        db.execute(f"DELETE FROM {store} WHERE id=? AND table_id=?", (row_id, table_id))
+        if is_vrs:
+            refresh_vrs_totals(db, table_id)
+        finish_row_deletion(db, sheet["id"], sheet["revision_id"], table_id, actor,
+                            "delete_vrs" if is_vrs else "delete_detail", row_id, before)
 
 
 @router.post("/items/{item_id}/verify")

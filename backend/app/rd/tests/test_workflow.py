@@ -1,4 +1,5 @@
 from io import BytesIO
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -445,6 +446,24 @@ def test_restore_empty_rebar_preserves_review_and_requires_new_acceptance(client
         assert db.execute("SELECT resolution_note FROM rd_issue WHERE id=?", (old_issue,)).fetchone()[0] == "Согласовано"
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
+    # A stale or newly generated comparison must not restore deliberately deleted rows.
+    parent = next(r for r in recovered["rows"] if r["pos"] == "Кр1")
+    assert api.delete(f"items/{parent['id']}").status_code == 409
+    for table in result:
+        for row in table["rows"]:
+            if row["parent_pos"] == parent["pos"]:
+                assert api.delete(f"items/{row['id']}").status_code == 204
+    for row in recovered["rows"]:
+        assert api.delete(f"items/{row['id']}").status_code == 204
+    with connection(write=True) as db:
+        db.execute("UPDATE rd_comparison SET report_json=? WHERE revision_id=?",
+                   (json.dumps(info["comparison"]["report"]), rid))
+    assert api.get(f"revisions/{rid}").json()["comparison"]["report"]["restore_candidates"] == []
+    assert api.post(endpoint).status_code == 409
+    assert api.post("documents", params={"compare": True}, files={"file": (part.name, content)}).status_code == 202
+    run_worker()
+    assert api.get(f"revisions/{rid}").json()["comparison"]["report"]["restore_candidates"] == []
+
 
 def test_delete_review_revision_allows_reupload_and_preserves_audit(client, tmp_path):
     api, app = client
@@ -586,3 +605,56 @@ def test_reparse_draft_can_be_edited_and_published_without_replacing_source(clie
     assert sheet_and_item(draft_id)[1]["note"] == "Новая правка"
     with connection() as db:
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_delete_review_rows_keeps_audit_and_reopens_sheet(client):
+    api, app = client
+    with SAMPLE.open("rb") as file:
+        rid = api.post("documents", files={"file": (SAMPLE.name, file)}).json()["revision_id"]
+    run_worker()
+    sid = next(s["id"] for s in api.get(f"revisions/{rid}/sheets").json() if s["sheet_no"] == 3)
+    url = f"sheets/{sid}/items"
+    tables = api.get(url).json()["tables"]
+    spec = next(t for t in tables if t["kind"] == "spec_rebar")
+    vrs = next(t for t in tables if t["kind"] == "vrs")
+    details = next(t for t in tables if t["kind"] == "details")
+    added = api.post(f"tables/{spec['id']}/items", json={"pos": "Тест", "name": "Удаляемая позиция",
+                                                        "qty": "2", "mass_unit_kg": "3", "mass_total_kg": "5"})
+    assert added.status_code == 201
+    item = added.json()["id"]
+    assert any(i["code"] == "E102" and i["pos"] == "Тест"
+               for i in api.get("issues", params={"revision_id": rid}).json())
+    child = api.post(f"tables/{spec['id']}/items", json={"pos": "Деталь", "name": "Деталь",
+                                                       "parent_pos": "Тест"})
+    assert child.status_code == 201
+    assert api.delete(f"items/{item}").status_code == 409
+    assert api.delete(f"items/{child.json()['id']}").status_code == 204
+    assert api.post(f"sheets/{sid}/accept").status_code == 200
+    app.dependency_overrides[current_user] = lambda: SimpleNamespace(id=43, effective_role="foreman")
+    assert api.delete(f"items/{item}").status_code == 403
+    app.dependency_overrides[current_user] = lambda: SimpleNamespace(id=42, effective_role="engineer")
+    assert api.delete(f"items/{item}").status_code == 204
+    assert api.delete(f"items/{item}").status_code == 404
+    assert not next(s["accepted"] for s in api.get(f"revisions/{rid}/sheets").json() if s["id"] == sid)
+    assert not any(i["pos"] == "Тест" for i in api.get("issues", params={"revision_id": rid}).json())
+
+    total = next(r for r in vrs["vrs"] if r["subtotal_label"] == "Всего")
+    assert api.delete(f"tables/{details['id']}/vrs/{total['id']}").status_code == 422
+    assert api.delete(f"tables/{vrs['id']}/vrs/{total['id']}").status_code == 204
+    detail = details["details"][0]
+    assert api.delete(f"tables/{details['id']}/details/{detail['id']}").status_code == 204
+    with connection(write=True) as db:
+        history = {r["action"]: json.loads(r["before_json"]) for r in db.execute(
+            "SELECT action,before_json FROM rd_audit WHERE revision_id=? AND action LIKE 'delete_%' ORDER BY id", (rid,))}
+        assert history["delete_item"]["name"] == "Удаляемая позиция"
+        assert history["delete_vrs"]["subtotal_label"] == "Всего"
+        assert history["delete_detail"]["pos"] == detail["pos"]
+        assert not db.execute("SELECT 1 FROM rd_detail_image WHERE detail_id=?", (detail["id"],)).fetchone()
+        db.execute("UPDATE rd_revision SET status='committed' WHERE id=?", (rid,))
+    updated = {t["id"]: t for t in api.get(url).json()["tables"]}
+    assert len(updated[spec["id"]]["rows"]) == len(spec["rows"])
+    assert len(updated[details["id"]]["details"]) == len(details["details"]) - 1
+    remaining = updated[vrs["id"]]["vrs"]
+    assert any(r["element_mark"] == total["element_mark"] for r in remaining)
+    assert all(r["declared_total"] is None for r in remaining if r["element_mark"] == total["element_mark"])
+    assert api.delete(f"items/{spec['rows'][0]['id']}").status_code == 409

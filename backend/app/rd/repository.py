@@ -248,6 +248,13 @@ def audit(db, revision_id, actor_id, action, entity_id, before=None, after=None)
                   VALUES(?,?,?,?,?,?)""", (revision_id, actor_id, action, entity_id, dumps(before), dumps(after)))
 
 
+def tables_with_deleted_items(db, revision_id):
+    return {row[0] for row in db.execute("""
+        SELECT DISTINCT json_extract(before_json, '$.table_id') FROM rd_audit
+        WHERE revision_id=? AND action='delete_item'
+    """, (revision_id,))}
+
+
 def revalidate(db, revision_id):
     """Recheck arithmetic after edits. Keep acknowledgement only for the identical finding."""
     r = revision(db, revision_id)

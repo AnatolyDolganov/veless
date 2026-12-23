@@ -384,6 +384,18 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
       setEditing(null); await refresh();
     });
   }
+  function deleteRow(row, kind = null) {
+    const name = row.pos ?? row.element_mark;
+    if (!window.confirm(`Удалить строку «${name}»? После удаления лист потребуется принять заново.`)) return;
+    const url = kind ? `${BASE}/tables/${table.id}/${kind}/${row.id}` : `${BASE}/items/${row.id}`;
+    task(async () => {
+      await del(url);
+      setEditing(null); setFocus(null); setHovered(null);
+      await refresh();
+      setNotice('Строка удалена. Примите лист заново.');
+    });
+  }
+
   const errors = meta?.issue_counts.error || 0;
   const unaccepted = sheets.filter((s) => !s.accepted);
   const ocrPending = (data?.tables || []).flatMap((t) => t.rows)
@@ -584,7 +596,8 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
                   ? `${r.volume_m3} м³` : label(r.volume_m3 ?? r.mass_total_kg)}</td>
                 <td>{r.verified ? <span title="Проверено">✓</span> : reviewing && <button disabled={busy} onClick={() =>
                   task(async () => { await post(`${BASE}/items/${r.id}/verify`); await refresh(); })}>Принять</button>}
-                  {reviewing && <button disabled={busy} onClick={() => setEditing({ row: r })}>Правка</button>}</td>
+                  {reviewing && <button disabled={busy} onClick={() => setEditing({ row: r })}>Правка</button>}
+                  {reviewing && <button disabled={busy} onClick={(event) => { event.stopPropagation(); deleteRow(r); }}>Удалить</button>}</td>
               </tr>
             ))}</tbody>
           </table></div>}
@@ -601,7 +614,8 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
               onClick={() => setFocus(scheduleFocus(r))}>
               <td><button className="rd-link" onClick={() => setFocus(scheduleFocus(r))}>{r.element_mark}</button></td>
               <td>{r.subtotal_label === 'Всего' ? '—' : r.steel_class}</td><td>{r.diameter_mm ?? r.subtotal_label}</td><td>{r.mass_kg}</td>
-              {reviewing && <td><button disabled={busy} onClick={() => setEditing({ row: r })}>Правка</button></td>}
+              {reviewing && <td><button disabled={busy} onClick={() => setEditing({ row: r })}>Правка</button>
+                <button disabled={busy} onClick={(event) => { event.stopPropagation(); deleteRow(r, 'vrs'); }}>Удалить</button></td>}
             </tr>)}</tbody>
               </table></div>;
           })}
@@ -613,7 +627,8 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
               onClick={() => setFocus(scheduleFocus(r))}>
               <td><button className="rd-link" onClick={() => setFocus(scheduleFocus(r))}>{r.pos}</button></td>
               <td>{r.variant_idx + 1}</td><td>{Object.entries(r.params).map(([k, v]) => `${k}=${v}`).join(' · ')}{r.variable && ' · Неопределённо'}</td>
-              {reviewing && <td><button disabled={busy} onClick={() => setEditing({ row: r })}>Правка</button></td>}
+              {reviewing && <td><button disabled={busy} onClick={() => setEditing({ row: r })}>Правка</button>
+                <button disabled={busy} onClick={(event) => { event.stopPropagation(); deleteRow(r, 'details'); }}>Удалить</button></td>}
             </tr>)}</tbody>
           </table>
             {selectedSketch && <RdSketchImage id={selectedSketch.id} pos={selectedSketch.pos} />}
