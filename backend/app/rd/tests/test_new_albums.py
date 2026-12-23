@@ -165,3 +165,46 @@ def test_column_amendment_keeps_valid_rows_around_ambiguous_cells_and_sections()
         (D("70.2"), "м", True), (D("77.4"), "м", True), (8, "шт", False),
     ]
     assert {i.sheet_no for i in doc.issues if i.code == "E114"} == {1, 2}
+
+
+def test_slab_revision_recovers_rebar_panels_and_frame_without_guessing_marks():
+    path = ROOT / "2026.12.21 АГА02-03226-001-КЖ-34-РД-ИЗМ1.pdf"
+    doc = parse_document(path)
+    sheets = {sheet.sheet_no: sheet for sheet in doc.sheets}
+    assert len(doc.sheets) == 17
+
+    def rebar(sheet):
+        return [table for table in sheets[sheet].tables if table.kind == TableKind.spec_rebar]
+
+    base, = rebar(3)
+    stock, _ = base.rows
+    assert (stock.pos, stock.qty, stock.unit, stock.mass_total_kg) == ("П", D("16616.36"), "м", D("26220.62"))
+    extra, = rebar(4)
+    assert (len(extra.rows), extra.title_elevation) == (11, D("4.800"))
+    beams, = rebar(5)
+    assert len(beams.rows) == 22
+    assert beams.rows[0].element_mark == "Бм1.1"
+    assert sum(t.kind == TableKind.vrs for t in sheets[5].tables) == 1
+
+    slab, = rebar(9)
+    assert len(slab.rows) == 46
+    assert any(r.pos == "Д1.3в" and r.qty == 20 for r in slab.rows)
+    assert any(r.pos == "Кр1" and r.qty == 97 for r in slab.rows)
+    frame, = [t for t in sheets[9].tables if t.kind == TableKind.spec_assembly]
+    assert [(r.pos, r.parent_pos, r.qty) for r in frame.rows] == [("а", "Кр1", 3), ("б", "Кр1", 6), ("в", "Кр1", 3)]
+
+    first, continuation = rebar(13)
+    assert (len(first.rows), len(continuation.rows)) == (72, 24)
+    assert continuation.rows[0].element_mark == "Бм2.11"
+    assert (continuation.rows[0].pos, continuation.rows[0].qty) == ("11.1", D("1507.8"))
+    assert first.prov.bbox[2] < continuation.prov.bbox[0]
+    assert sum(t.kind == TableKind.vrs for t in sheets[13].tables) == 1
+    uncertain = {"Строка14", "Гс2.12,Гс2.13", "Гс4.10,Гс4.11", "П6.2"}
+    assert {r.pos for r in first.rows if r.uncertain} == uncertain
+    accepted = [(13, first.kind, dict(r.model_dump(), verified=True)) for r in first.rows]
+    assert not uncertain.intersection(row["pos"] for _, _, row in eligible_rows(accepted))
+
+    overview, = [t for t in sheets[1].tables if t.kind == TableKind.vrs]
+    assert [row.volume_m3 for row in overview.rows] == [D("522.14"), D("681.14")]
+    assert [r.mass_kg for r in overview.vrs if r.subtotal_label == "Всего"] == [D("180364.12"), D("168061.5")]
+    assert any(i.sheet_no == 1 and "закладных и проката" in i.message for i in doc.issues)
