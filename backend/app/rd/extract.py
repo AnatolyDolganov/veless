@@ -216,6 +216,24 @@ def trim_frame(grid, kind, words):
     return Grid(candidates[0], grid.ys, grid.overlaps) if len(candidates) == 1 else grid
 
 
+def joined_row_rules(horizontal, left, right, top, bottom):
+    """Find row boundaries made of adjoining segments at nearly the same height."""
+    fragments = [(y, a, b) for y, a, b in horizontal if top + EDGE_TOL < y < bottom - EDGE_TOL
+                 and left - EDGE_TOL <= a < b <= right + EDGE_TOL]
+    rules = []
+    for y, a, b in fragments:
+        if abs(a - left) > EDGE_TOL or b >= right - EDGE_TOL:
+            continue
+        cursor = b
+        for start, stop in sorted((start, stop) for yy, start, stop in fragments if abs(yy - y) <= EDGE_TOL):
+            if start > cursor + EDGE_TOL:
+                break
+            cursor = max(cursor, stop)
+        if cursor >= right - EDGE_TOL:
+            rules.append(y)
+    return rules
+
+
 def find_grid(title, horizontal, vertical, kind, words):
     if kind == TableKind.vrs:
         # Some schedules print their title inside the grid, beside a merged volume column.
@@ -303,10 +321,12 @@ def find_grid(title, horizontal, vertical, kind, words):
         ys = sorted({yy for yy, l, r in horizontal if y <= yy <= bottom + 4
                      and (span_match(l, r) or (kind == TableKind.spec_anchor
                           and left < l < left + 55 and r > right - 120 and r - l > 200))})
+        vrs = kind in (TableKind.vrs, TableKind.vrs_opening)
+        if vrs and len(ys) >= 3:
+            ys = sorted(set(ys + joined_row_rules(horizontal, left, right, ys[1], ys[-1])))
         ys = [yy for idx, yy in enumerate(ys) if idx == 0 or yy - ys[idx - 1] > EDGE_TOL]
         if len(ys) < 2:
             continue
-        vrs = kind in (TableKind.vrs, TableKind.vrs_opening)
         band = (ys[-2], ys[-1]) if vrs else (y, ys[1])
         xs = sorted({x for x, t, b in vertical if left + EDGE_TOL < x < right - EDGE_TOL
                      and t <= band[0] + EDGE_TOL and b >= band[1] - 4})
@@ -909,6 +929,10 @@ def extract_spec(table, grid, words, lines, unread):
             if short_pos:
                 scope = short_pos
             continue
+        if (not short_pos and not designation and not any(raw_cells[3:])
+                and kind == TableKind.spec_rebar and STARTER_BAR_SPEC.match(clean(table.title_raw))
+                and re.match(r"выпуски\s+(?:из|для|в)\s+\S", name, re.I)):
+            continue  # Description of the layout, not a row with a quantity.
         if (not short_pos and not designation and not any(raw_cells[4:])
                 and group == Group.none and (
                     column and COLUMN_HEADING.fullmatch(name)
@@ -943,7 +967,8 @@ def extract_spec(table, grid, words, lines, unread):
             kg = KG_TOTAL.fullmatch(clean(note))
             if kg:
                 mass_total = num(kg[1])
-        if ((cells[qty_ix] and qty is None) or (cells[unit_ix] and mass_one is None)
+        unread_quantity = bool(cells[qty_ix] and qty is None)
+        if ((unread_quantity and kind != TableKind.spec_concrete) or (cells[unit_ix] and mass_one is None)
                 or (kind not in (TableKind.spec_concrete, TableKind.spec_embedded)
                     and (qty is None or (total_ix is not None and cells[total_ix] and mass_total is None
                                          and not UNCERTAIN.search(note))))):
@@ -954,7 +979,7 @@ def extract_spec(table, grid, words, lines, unread):
         steel = CLASS_RE.search(re.sub(r"(Ø\d+)(?=[АВAB])", r"\1 ", text)) if diameter else None
         length = re.search(r"\b[LЛ]\s*=\s*(\d[\d ]*)", text, re.I)
         linear = bool(printed_length or re.search(r"[LЛ]\s*общ", text, re.I)
-                      or (stair and re.search(r"\bL\s*=\s*м\.\s*п\.", text, re.I)))
+                      or re.search(r"\b[LЛ]\s*=\s*(?:м\.\s*п|п\.\s*м)\.", text, re.I))
         variable = bool(re.search(r"перемен|<вариан", text, re.I))
         concrete = CONCRETE.search(text)
         if concrete is None and kind == TableKind.spec_concrete:
@@ -962,11 +987,20 @@ def extract_spec(table, grid, words, lines, unread):
         dims = re.search(r"(\d{3,})\s*[хx×]\s*(\d{2,})", text, re.I) if concrete else None
         thickness = re.search(r"\bt\s*=\s*(\d+)", text, re.I) if concrete or preparation else None
         m3 = VOLUME_M3.search(note)
-        if kind == TableKind.spec_concrete and not (concrete or m3):
+        ambiguous_volume = kind == TableKind.spec_concrete and len(re.findall(r"\bм[³3]", note)) > 1
+        if ambiguous_volume:
+            # Overlaid revisions can leave two volume labels in the text layer.
+            # Preserve the raw cell without selecting a value by its text order.
+            m3 = None
+        if kind == TableKind.spec_concrete and not (concrete or m3 or ambiguous_volume):
             return False
         missing_volume = kind == TableKind.spec_concrete and not m3
         missing_class = kind == TableKind.spec_concrete and not concrete
-        if missing_volume:
+        if unread_quantity and kind == TableKind.spec_concrete:
+            unread.append(f"{short_pos}: количество не читается")
+        if ambiguous_volume:
+            unread.append(f"{short_pos}: в примечании несколько записей объёма; сверьте значение")
+        elif missing_volume:
             unread.append(f"{short_pos}: объём бетона в м³ не указан или не читается")
             mass_one = None
         if missing_class:
@@ -990,7 +1024,7 @@ def extract_spec(table, grid, words, lines, unread):
             length_mm=int(length[1].replace(" ", "")) if length and not printed_length else None,
             length_is_total=linear, length_variable=variable, qty=qty, unit=unit,
             mass_unit_kg=mass_one, mass_total_kg=mass_total, note=row_note, parent_pos=parent,
-            element_mark=scope, uncertain=missing_volume or missing_class or bool(UNCERTAIN.search(raw))
+            element_mark=scope, uncertain=missing_volume or missing_class or unread_quantity or bool(UNCERTAIN.search(raw))
             or bool(stair and (not pos or len(counts) > 1)),
             concrete_class=canon_class(concrete[1]) if concrete else None, concrete_grade=concrete[2] if concrete else None,
             volume_m3=num(m3[1]) if m3 else None, section_mm=(int(dims[1]), int(dims[2])) if dims else None,
@@ -1063,7 +1097,22 @@ def extract_vrs(table, grid, words, vertical, overlay_layers, unread):
 
     cols = {}
     volume_col = None
+    plate_columns = set()
+    captions = [clean(value(cell).replace("\n", " ")).casefold() for cell in header]
+    # Some schedules print a separate rolled-steel part to the right of the rebar
+    # total. Its dimensions and masses are not rebar diameters or rebar totals.
+    plate_starts = [n for n, caption in enumerate(captions) if "прокат" in caption.split()]
+    if len(plate_starts) == 1:
+        start = plate_starts[0]
+        volume_at_end = captions[-1] in ("объем бетона", "объём бетона")
+        end = len(header) - volume_at_end
+        plate_text = " ".join(captions[start:end])
+        if (start > 1 and captions[start - 1].rstrip(":") == "всего"
+                and "закладные" in plate_text.split() and start + 1 < end):
+            plate_columns = set(range(start, end))
     for n, cell in enumerate(header[1:], 1):
+        if n in plate_columns:
+            continue
         if n == len(header) - 1 and clean(value(cell).replace("\n", " ")).casefold() in ("объем бетона", "объём бетона"):
             volume_col = n
             continue
@@ -1073,7 +1122,8 @@ def extract_vrs(table, grid, words, vertical, overlay_layers, unread):
                 cols[n] = (int(m[1]), steel_for(p), None)
             elif s.casefold().rstrip(":") in ("итог", "итого", "всего"):
                 cols[n] = (None, steel_for(p), "Всего" if s.casefold().rstrip(":") == "всего" else "Итого")
-    if len(cols) != len(header) - 1 - (volume_col is not None) or not any(d for d, _, _ in cols.values()):
+    if (len(cols) != len(header) - 1 - len(plate_columns) - (volume_col is not None)
+            or not any(d for d, _, _ in cols.values())):
         return False
 
     rows, volumes = [], []
@@ -1117,6 +1167,8 @@ def extract_vrs(table, grid, words, vertical, overlay_layers, unread):
                 ))
     table.vrs = rows
     table.rows = volumes
+    if rows and plate_columns:
+        unread.append("прочитаны арматура и объёмы бетона; раздел закладных и проката требует проверки по чертежу")
     return bool(rows)
 
 
