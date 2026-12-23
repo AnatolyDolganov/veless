@@ -134,3 +134,34 @@ def test_foundation_change_recovers_tables_even_with_mixed_vrs_classes():
     banks, = [t for t in sheets["11"].tables if t.kind == TableKind.spec_rebar]
     assert {r.element_mark for r in banks.rows} == {"Бм1.1", "Бм1.2"}
     assert {i.sheet_no for i in doc.issues if i.code == "E114"} == {2}
+
+
+def test_column_amendment_keeps_valid_rows_around_ambiguous_cells_and_sections():
+    path = ROOT / "2026.12.17 АГА02-03226-001-КЖ-30-РД ИЗМ1.pdf"
+    doc = parse_document(path)
+    sheets = {s.sheet_no: s for s in doc.sheets}
+    assert len(sheets) == 18
+    overview, = [t for t in sheets[1].tables if t.kind == TableKind.vrs]
+    assert [r.volume_m3 for r in overview.rows] == [D("103.15"), D("214.67")]
+    assert {r.element_mark: r.mass_kg for r in overview.vrs if r.subtotal_label == "Всего"} == {
+        "Колонны<варианты>": D("26147.08"), "Стены<варианты>": D("70588.61"),
+    }
+    assert len([r for r in overview.vrs if not r.is_subtotal]) == 16
+    assert any(i.sheet_no == 1 and "закладных и проката" in i.message for i in doc.issues)
+
+    concrete, = [t for t in sheets[2].tables if t.kind == TableKind.spec_concrete]
+    rows = {r.pos: r for r in concrete.rows}
+    assert len(rows) == 13
+    assert (rows["Км3.3"].volume_m3, rows["Км3.3"].uncertain) == (None, True)
+    assert {"5,75", "29.03"} <= set(rows["Км3.3"].prov.raw.split())
+    assert (rows["Ст1"].qty, rows["Ст1"].volume_m3, rows["Ст1"].uncertain) == (None, D("110.68"), True)
+    assert (rows["Ст4"].volume_m3, rows["Ст4"].uncertain) == (D("18.36"), False)
+    verified = [(2, concrete.kind, dict(row.model_dump(), verified=True)) for row in rows.values()]
+    assert {row["pos"] for _, _, row in eligible_rows(verified)} == set(rows) - {"Км3.3", "Ст1"}
+
+    starters, = [t for t in sheets[16].tables if t.kind == TableKind.spec_rebar]
+    assert [r.pos for r in starters.rows] == [f"Гс{i}" for i in range(1, 9)]
+    assert [(r.qty, r.unit, r.length_is_total) for r in starters.rows[:3]] == [
+        (D("70.2"), "м", True), (D("77.4"), "м", True), (8, "шт", False),
+    ]
+    assert {i.sheet_no for i in doc.issues if i.code == "E114"} == {1, 2}
