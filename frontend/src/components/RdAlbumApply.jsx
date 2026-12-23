@@ -15,27 +15,35 @@ function AuxiliaryWorkForm({ sources, works, rules, onChange, onCreate, rowText,
   const [workId, setWorkId] = useState('');
   const [factor, setFactor] = useState('1');
   const [name, setName] = useState('');
+  const [manual, setManual] = useState({ quantity: '', reason: '' });
   const material = sources.find((row) => row.id === Number(sourceId));
-  const candidates = works.filter((work) => material?.work_ids.includes(work.id));
+  const candidates = works.filter((work) => work.auxiliary_available);
   const selected = candidates.find((work) => work.id === Number(workId));
+  const needsManual = !!(material && selected && selected.auxiliary_unit !== material.unit);
   const validFactor = /^\d+(?:[.,]\d{1,6})?$/.test(factor) &&
     Number(factor.replace(',', '.')) > 0 && Number(factor.replace(',', '.')) <= 1_000_000;
   const value = { source_id: Number(sourceId), factor: factor.replace(',', '.') };
+  const quantity = manual.quantity.trim().replace(',', '.');
+  const validManual = /^\d+(?:\.\d{1,3})?$/.test(quantity) && +quantity > 0 && +quantity <= 1_000_000_000
+    && !!manual.reason.trim();
   const estimate = (row, coefficient) => Number(row.qty) * Number(String(coefficient).replace(',', '.'));
 
   return <details className="rd-work-sources">
     <summary>Работы по вспомогательным материалам{Object.keys(rules).length > 0 && ` · расчётов: ${Object.keys(rules).length}`}</summary>
-    <p>Выберите материал и работу с той же единицей. Объём работы = количество материала × коэффициент.
-      Например, при расходе на два слоя укажите 0,5 для расчёта площади поверхности.</p>
+    <p>Выберите строку и вид работ из справочника. При совпадении единиц объём равен количеству материала, умноженному
+      на коэффициент. Например, для двух слоёв укажите 0,5. Если единицы разные, укажите объём работы и основание.</p>
     {!!Object.keys(rules).length && <ul>{Object.entries(rules).map(([id, rule]) => {
       const row = sources.find((item) => item.id === rule.source_id);
       const work = works.find((item) => item.id === Number(id));
       return <li key={id}>
         <strong>{work?.name || `Вид работ №${id}`}</strong>
-        {row ? ` · лист ${row.sheet}, поз. ${row.pos} · ${rowText(row.qty, row.unit)} × ${rule.factor} = ${rowText(estimate(row, rule.factor), work?.unit || row.unit)}`
+        {row ? ` · лист ${row.sheet}, поз. ${row.pos} · ${rule.manual
+          ? `${rowText(rule.manual.quantity, work?.unit)} · ручной ввод`
+          : `${rowText(row.qty, row.unit)} × ${rule.factor} = ${rowText(estimate(row, rule.factor), work?.unit || row.unit)}`}`
           : ' · источник недоступен'}
         {' '}<button type="button" disabled={busy || !row} onClick={() => {
-          setSourceId(String(row.id)); setWorkId(id); setFactor(String(rule.factor)); setName('');
+          setSourceId(String(row.id)); setWorkId(id); setFactor(String(rule.factor ?? 1)); setName('');
+          setManual(rule.manual || { quantity: '', reason: '' });
         }}>Изменить</button>
         {' '}<button type="button" disabled={busy} onClick={() => {
           const copy = { ...rules };
@@ -48,6 +56,7 @@ function AuxiliaryWorkForm({ sources, works, rules, onChange, onCreate, rowText,
       <label>Материал для расчёта
         <select value={sourceId} disabled={busy} onChange={(e) => {
           setSourceId(e.target.value); setWorkId(''); setFactor('1'); setName('');
+          setManual({ quantity: '', reason: '' });
         }}>
           <option value="">Выберите строку ведомости</option>
           {sources.map((row) => <option key={row.id} value={row.id}>
@@ -56,28 +65,48 @@ function AuxiliaryWorkForm({ sources, works, rules, onChange, onCreate, rowText,
         </select>
       </label>
       {material?.note && <small>Примечание в ведомости: {material.note}</small>}
-      <label>Коэффициент пересчёта
-        <input value={factor} inputMode="decimal" disabled={busy || !material} onChange={(e) => setFactor(e.target.value)} />
-      </label>
-      {material && validFactor && <output>Расчёт: {rowText(material.qty, material.unit)} × {factor} = {rowText(estimate(material, factor), material.unit)}</output>}
       <label>Вид работ по материалу
-        <select value={workId} disabled={busy || !material} onChange={(e) => setWorkId(e.target.value)}>
+        <select value={workId} disabled={busy || !material} onChange={(e) => {
+          const id = Number(e.target.value);
+          setWorkId(e.target.value);
+          setManual({ quantity: '', reason: '' });
+          if (candidates.some((work) => work.id === id && work.auxiliary_unit === material?.unit)
+              && validFactor && (!rules[id] || rules[id].source_id !== material.id)) {
+            onChange({ ...rules, [id]: value });
+          }
+        }}>
           <option value="">Выберите вид работ</option>
-          {candidates.map((work) => <option key={work.id} value={work.id}>{work.name} · {work.unit}</option>)}
+          {candidates.map((work) => <option key={work.id} value={work.id}>{work.name} · {work.unit}{work.is_shop ? ' · цех' : ''}</option>)}
         </select>
       </label>
-      <button type="button" disabled={busy || !selected || !validFactor}
-        onClick={() => onChange({ ...rules, [selected.id]: value })}>
+      {needsManual ? <>
+        <label>Объём работы, {selected?.unit}
+          <input value={manual.quantity} inputMode="decimal" disabled={busy}
+            onChange={(e) => setManual({ ...manual, quantity: e.target.value })} />
+        </label>
+        <label>Основание ручного ввода
+          <input value={manual.reason} maxLength={300} disabled={busy}
+            onChange={(e) => setManual({ ...manual, reason: e.target.value })} />
+        </label>
+      </> : <>
+        <label>Коэффициент пересчёта
+          <input value={factor} inputMode="decimal" disabled={busy || !material} onChange={(e) => setFactor(e.target.value)} />
+        </label>
+        {material && validFactor && <output>Расчёт: {rowText(material.qty, material.unit)} × {factor} = {rowText(estimate(material, factor), material.unit)}</output>}
+      </>}
+      <button type="button" disabled={busy || !selected || !(needsManual ? validManual : validFactor)}
+        onClick={() => onChange({ ...rules, [selected.id]: needsManual
+          ? { source_id: material.id, manual: { quantity, reason: manual.reason.trim() } } : value })}>
         {rules[workId] ? 'Обновить расчёт' : 'Добавить расчёт'}
       </button>
-      <label>Название нового вида работ по материалу
+      {!needsManual && <><label>Название нового вида работ по материалу
         <input value={name} maxLength={255} disabled={busy || !material} onChange={(e) => setName(e.target.value)} />
       </label>
       <button type="button" disabled={busy || !material || !name.trim() || !validFactor}
         onClick={async () => {
           const work = await onCreate(material, name.trim(), value);
           if (work) { setWorkId(String(work.id)); setName(''); }
-        }}>Создать вид работ и добавить расчёт</button>
+        }}>Создать вид работ и добавить расчёт</button></> }
     </div>
   </details>;
 }
@@ -169,8 +198,6 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
       });
       setData((current) => ({
         ...current, works: [...current.works.filter((w) => w.id !== work.id), work],
-        auxiliary_sources: current.auxiliary_sources.map((row) => row.unit === material.unit
-          ? { ...row, work_ids: [...new Set([...row.work_ids, work.id])] } : row),
       }));
       change('auxiliary_work_rules', { ...options.auxiliary_work_rules, [work.id]: rule });
       return work;

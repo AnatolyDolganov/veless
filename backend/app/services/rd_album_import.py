@@ -10,7 +10,7 @@ from math import isfinite
 import re
 
 from fastapi import HTTPException
-from pydantic import BaseModel, Field, PositiveInt, field_validator
+from pydantic import BaseModel, Field, PositiveInt, field_validator, model_validator
 from sqlalchemy import select
 
 from ..models import (
@@ -60,7 +60,14 @@ class ManualQuantity(BaseModel):
 
 class AuxiliaryWorkRule(BaseModel):
     source_id: PositiveInt
-    factor: Decimal = Field(gt=0, le=1_000_000, max_digits=13, decimal_places=6, allow_inf_nan=False)
+    factor: Decimal | None = Field(default=None, gt=0, le=1_000_000, max_digits=13, decimal_places=6, allow_inf_nan=False)
+    manual: ManualQuantity | None = None
+
+    @model_validator(mode="after")
+    def one_measure(self):
+        if (self.factor is None) == (self.manual is None):
+            raise ValueError("Укажите коэффициент или ручной объём с основанием.")
+        return self
 
 
 class ImportOptions(BaseModel):
@@ -439,7 +446,7 @@ def backfill_published_shop_positions(db):
         db.flush()
 
 
-def source_rows(source):
+def source_rows(source, *, catalog_only=False):
     construction = {}
     rows = {}
     excluded = Counter()
@@ -447,7 +454,10 @@ def source_rows(source):
     excluded["uncertain"] = len(source) - len(accepted)
 
     def add(family, scope, name, value, unit, row, note=None, steel=None):
-        if value is None:
+        if catalog_only:
+            # The catalog describes the material, not the planned amount.
+            value = Decimal(1)
+        elif value is None:
             excluded["missing_amount"] += 1
             return
         amount = normalized_quantity(value)
@@ -508,6 +518,53 @@ def source_rows(source):
             else:
                 excluded["missing_amount"] += 1
     return construction, list(rows.values()), {k: v for k, v in excluded.items() if v}
+
+
+def add_accepted_sheet_materials(db, tables, sheet_no):
+    """Register new confirmed material references without publishing any quantities."""
+    source = [(sheet_no, table["kind"], {**row, "table_id": table["id"]})
+              for table in tables for row in table["rows"]]
+    _, proposals, _ = source_rows(source, catalog_only=True)
+    if not proposals:
+        return []
+    material_names = defaultdict(list)
+    for ref in db.scalars(select(Material)):
+        material_names[material_identity(ref.name)].append(ref)
+    steel_types = defaultdict(list)
+    for mt in db.scalars(select(MaterialType).where(MaterialType.is_rebar.is_(True))):
+        steel_types[canon_class(mt.grade or ""), mt.diameter].append(mt)
+    existing_types = {ref.material_type_id for refs in material_names.values() for ref in refs}
+    units = list(db.scalars(select(Unit).order_by(Unit.id)))
+    expected_units = defaultdict(set)
+    for proposal in proposals:
+        expected_units[material_identity(proposal["name"])].add(auxiliary_unit(proposal["unit"]))
+    created = []
+    for proposal in proposals:
+        name, label, steel = proposal["name"], proposal["unit"], proposal["steel"]
+        key = material_identity(name)
+        if (len(name) > 255 or len(expected_units[key]) != 1 or material_names[key]
+                or proposal["amount"] <= 0):
+            continue
+        types = steel_types[steel] if steel else []
+        if len(types) > 1 or (types and types[0].id in existing_types):
+            continue
+        exact_units = [unit for unit in units if auxiliary_unit(unit.name) == auxiliary_unit(label)]
+        unit = next((unit for unit in exact_units if unit.is_active), None)
+        if unit is None:
+            if exact_units:
+                continue  # Keep the existing catalog entry and surface the conflict at transfer.
+            unit = Unit(name=label)
+            db.add(unit)
+            db.flush()
+            units.append(unit)
+        ref = new_reference(db, MATERIALS, name, unit.id)
+        if steel:
+            mt = types[0] if types else ensure_rebar_material(db, steel[1], steel[0])
+            ref.material_type_id = mt.id
+            existing_types.add(mt.id)
+        material_names[key].append(ref)
+        created.append(ref.id)
+    return created
 
 
 def work_sources(record, source, proposals, construction):
@@ -680,9 +737,20 @@ def auxiliary_sources(record, source):
     }
 
 
+def auxiliary_work_available(ref):
+    return bool(ref and ref.is_active and ref.unit and ref.unit.is_active)
+
+
 def auxiliary_work_matches(ref, unit):
-    return (ref and ref.is_active and not (ref.is_shop or ref.is_concrete or ref.is_rebar)
-            and ref.unit and ref.unit.is_active and auxiliary_unit(ref.unit.name) == unit)
+    return auxiliary_work_available(ref) and auxiliary_unit(ref.unit.name) == unit
+
+
+def work_choice(ref):
+    available = auxiliary_work_available(ref)
+    return {"id": ref.id, "name": ref.name, "unit": ref.unit.name,
+            "is_concrete": ref.is_concrete, "is_rebar": ref.is_rebar, "is_shop": ref.is_shop,
+            "auxiliary_available": available,
+            "auxiliary_unit": auxiliary_unit(ref.unit.name) if available else None}
 
 
 def work_options(db, album, record, source):
@@ -693,7 +761,7 @@ def work_options(db, album, record, source):
     auxiliary = list(auxiliary_sources(record, source).values())
     units = {row["unit"] for row in auxiliary}
     aux_by_unit = {unit: [ref.id for ref in refs if auxiliary_work_matches(ref, unit)] for unit in units}
-    aux_ids = {i for ids in aux_by_unit.values() for i in ids}
+    aux_ids = {ref.id for ref in refs if auxiliary and auxiliary_work_available(ref)}
     return {
         "auxiliary_sources": [row | {"work_ids": aux_by_unit[row["unit"]]} for row in auxiliary],
         "sources": [{k: v for k, v in entry.items() if k not in ("family", "adapter", "parts")} | {
@@ -701,8 +769,7 @@ def work_options(db, album, record, source):
             "manual_allowed": not entry["parts"],
             "work_ids": [ref.id for ref in refs if work_factor(ref, entry["family"])],
         } for entry in entries.values()],
-        "works": [{"id": ref.id, "name": ref.name, "unit": ref.unit.name,
-                   "is_concrete": ref.is_concrete, "is_rebar": ref.is_rebar}
+        "works": [work_choice(ref)
                   for ref in refs if ref.unit and (ref.id in aux_ids or any(work_factor(ref, family)
                       for family in {entry["family"] for entry in entries.values()}))],
         "options": publication.options if publication else {},
@@ -786,7 +853,7 @@ def normalized_auxiliary_rules(options, publication, record):
 
 
 def auxiliary_rules_json(rules):
-    return {str(k): value.model_dump(mode="json") for k, value in sorted(rules.items())}
+    return {str(k): value.model_dump(mode="json", exclude_none=True) for k, value in sorted(rules.items())}
 
 
 def removed_work_scopes(publication):
@@ -954,7 +1021,14 @@ def prepare(db, album, record, source, options):
             continue
         factor = match_unit(unit) if unit else 1
         if ref and (not ref.is_active or not unit or not unit.is_active or not factor):
-            issues.append(f"Материал «{ref.name}» неактивен или имеет другую единицу.")
+            if not ref.is_active:
+                reason = "неактивен в справочнике"
+            elif unit and not unit.is_active:
+                reason = f"использует неактивную единицу «{unit.name}»"
+            else:
+                actual = unit.name if unit else "не указано"
+                reason = f"имеет другую единицу: в справочнике — «{actual}», в РД — «{proposal['unit']}»"
+            issues.append(f"Материал «{ref.name}» {reason}.")
             continue
         if len(proposal["name"]) > 255:
             issues.append(f"Наименование материала «{proposal['name'][:80]}…» слишком длинное.")
@@ -1035,8 +1109,11 @@ def prepare(db, album, record, source, options):
     for work_id, rule in sorted(aux_rules.items()):
         row = aux_sources.get(rule.source_id)
         ref = db.get(WorkType, work_id)
-        if not row or not auxiliary_work_matches(ref, row["unit"]):
-            issues.append("Для расчёта выберите подтверждённый материал и действующий вид работ с той же единицей.")
+        if not row or not auxiliary_work_available(ref):
+            issues.append("Для расчёта выберите подтверждённый материал и действующий вид работ.")
+            continue
+        if rule.manual is None and not auxiliary_work_matches(ref, row["unit"]):
+            issues.append(f"Для работы «{ref.name}» выберите материал с той же единицей или укажите объём вручную.")
             continue
         if (work_id, "") in work_totals or (work_id, "") in protected_work:
             issues.append(f"Для работы «{ref.name}» уже назначен объём по альбому. Выберите один источник.")
@@ -1045,12 +1122,14 @@ def prepare(db, album, record, source, options):
             issues.append(f"Нельзя рассчитать «{ref.name}»: объём материала «{row['name']}» не принят к переносу.")
             continue
         qty = Decimal(row["qty"])
-        amount = normalized_quantity(qty * rule.factor)
-        if row["unit"] == "шт" and amount != amount.to_integral_value():
+        amount = normalized_quantity(rule.manual.quantity if rule.manual else qty * rule.factor)
+        if auxiliary_unit(ref.unit.name) == "шт" and amount != amount.to_integral_value():
             issues.append(f"Для работы «{ref.name}» расчёт должен давать целое количество штук.")
             continue
-        note = (f"По материалу РД: лист {row['sheet']}, поз. {row['pos']}. "
-                f"{qty} {row['unit']} × {rule.factor} = {amount.normalize():f} {ref.unit.name}.")
+        location = f"По материалу РД: лист {row['sheet']}, поз. {row['pos']}."
+        note = (f"{location} Ручной ввод: {amount.normalize():f} {ref.unit.name}. Основание: {rule.manual.reason}"
+                if rule.manual else
+                f"{location} {qty} {row['unit']} × {rule.factor} = {amount.normalize():f} {ref.unit.name}.")
         work_totals[work_id, ""] = {"scope": "", "name": ref.name, "unit": ref.unit.name, "steel": None,
                                    "notes": {note}, "source_ids": [row["id"]], "amount": amount,
                                    "factor": Decimal(1), "ref": ref, "auxiliary_work": True}

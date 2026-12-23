@@ -720,8 +720,7 @@ def album_rd_create_work(aid: int, revision_id: int, body: RdWorkIn, request: Re
     work, created = rd_album_import.create_work(db, album, record, source, body.table_id, body.name,
                                                 counts_in_summary=body.counts_in_summary, manual_quantity=body.manual_quantity,
                                                 auxiliary_source_id=body.auxiliary_source_id)
-    result = {"id": work.id, "name": work.name, "unit": work.unit.name, "created": created,
-              "is_concrete": work.is_concrete, "is_rebar": work.is_rebar}
+    result = {**rd_album_import.work_choice(work), "created": created}
     if created:
         write_audit(db, action="album_rd_work_type_create", user=user, request=request, entity="album",
                     entity_id=aid, detail={"revision_id": revision_id, "table_id": body.table_id, **result},
