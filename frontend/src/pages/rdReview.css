@@ -1,5 +1,5 @@
 .rd-review { --rd-border: var(--line, #dce3ed); --rd-panel: var(--surface, #fff); --rd-soft: var(--bg, #eef2f7); display: grid; gap: 15px; }
-.rd-heading h1 { margin: 3px 0 5px; font-size: clamp(1.65rem, 3vw, 2.35rem); }
+.rd-heading h1 { margin: 3px 0 5px; font-size: clamp(1.2rem, 4vw, 1.75rem); } /* компактно на мобильных, не «выстреливает» на широких */
 .rd-heading p, .rd-empty { margin: 0; color: var(--muted, #526076); }
 .rd-eyebrow { font-size: .72rem; font-weight: 800; letter-spacing: .14em; color: var(--muted, #526076); }
 .rd-panel { background: var(--rd-panel); border: 1px solid var(--rd-border); border-radius: 12px; min-width: 0; overflow: hidden; }

@@ -48,6 +48,13 @@ export function AppProvider({ children }) {
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     document.body.classList.toggle('ui-simple', uiMode === 'simple');
+    /* Плотность интерфейса: пользователь может переопределить CSS-шкалу
+       --fs-scale (0.85…1.15) без правки стилей, например из консоли:
+       localStorage.setItem('vs.density', '0.9') и перезагрузить страницу. */
+    const density = parseFloat(localStorage.getItem('vs.density'));
+    if (Number.isFinite(density) && density >= 0.8 && density <= 1.2) {
+      document.documentElement.style.setProperty('--fs-scale', String(density));
+    }
     localStorage.setItem(LS.theme, theme);
     localStorage.setItem(LS.ui, uiMode);
     localStorage.setItem(LS.lang, lang);
