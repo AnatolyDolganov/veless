@@ -26,6 +26,7 @@ def report(db, revision_id, doc):
     before, after = {}, {}
     candidates = []
     ocr_sheets = []
+    deleted_tables = rd.tables_with_deleted_items(db, revision_id)
 
     def collect(target, sheet_no, kind, rows, vrs, details):
         for key, values in table_entries(sheet_no, kind, rows, vrs, details):
@@ -46,7 +47,8 @@ def report(db, revision_id, doc):
                        and t["title_raw"] == table.title_raw and t["bbox"] == list(table.prov.bbox or ())]
             parsed_matches = [t for t in sheet.tables if t.kind == table.kind and t.title_raw == table.title_raw
                               and t.prov.bbox == table.prov.bbox]
-            if len(matches) == len(parsed_matches) == 1 and not matches[0]["rows"] and table.rows:
+            if (len(matches) == len(parsed_matches) == 1 and not matches[0]["rows"] and table.rows
+                    and matches[0]["id"] not in deleted_tables):
                 candidates.append({
                     "table_id": matches[0]["id"], "sheet_id": saved["id"],
                     "sheet_no": sheet.sheet_no, "title": table.title_raw,
