@@ -10,9 +10,13 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 from PIL import Image
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
 import pymupdf
 import pytest
 
+from app.database import Base, get_db
 from app.rd.repository import connection, pdf_path
 from app.rd.router import router
 from app.rd.stamp_ocr import read_general_data_stamp, tesseract_command
@@ -29,7 +33,17 @@ def client(tmp_path, monkeypatch):
     app = FastAPI()
     app.include_router(router, prefix="/api")
     app.dependency_overrides[current_user] = lambda: SimpleNamespace(id=42, effective_role="engineer")
-    return TestClient(app, base_url="http://testserver/api/rd"), app
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+
+    def local_catalog():
+        with Session(engine, autoflush=False) as db:
+            yield db
+
+    app.dependency_overrides[get_db] = local_catalog
+    with TestClient(app, base_url="http://testserver/api/rd") as api:
+        yield api, app
+    engine.dispose()
 
 
 def run_worker():

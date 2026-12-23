@@ -569,7 +569,9 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
           <header className="rd-panel-header"><div><strong>{KIND[table?.kind] || 'Данные листа'}</strong>
             <small>{table?.title_raw || sheet.title}</small></div>
             {reviewing && <button disabled={busy || !!sheet.accepted || !data || ocrPending > 0} onClick={() => task(async () => {
-              await post(`${BASE}/sheets/${sheet.id}/accept`); await refresh();
+              const result = await post(`${BASE}/sheets/${sheet.id}/accept`);
+              await refresh();
+              if (result.materials_added) setNotice(`Новых записей в справочнике материалов: ${result.materials_added}.`);
             })}>{sheet.accepted ? 'Лист принят ✓' : 'Принять лист'}</button>}
           </header>
           {reviewing && ocrPending > 0 && <p className="rd-empty">

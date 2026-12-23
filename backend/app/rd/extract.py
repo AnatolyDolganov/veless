@@ -615,7 +615,10 @@ def extract_aux(table, grid, words):
         qty = number(cells[3])
         if not MARK.fullmatch(pos) or not name or not unit or qty is None:
             return False
-        rows.append(SpecRow(pos=pos, name=clean(name.replace("\n", " ")), qty=qty, unit=clean(unit),
+        name = clean(name.replace("\n", " "))
+        concrete = re.fullmatch(r"бетонная подготовка\s+([BВ]\s*\d+(?:[.,]\d+)?)", name, re.I)
+        rows.append(SpecRow(pos=pos, name=name, qty=qty, unit=clean(unit),
+                            concrete_class=canon_class(concrete[1]) if concrete else None,
                             note=clean(note) or None, prov=Provenance(
                                 page=table.prov.page, bbox=(grid.xs[0], top, grid.xs[-1], bottom),
                                 raw=" | ".join(map(value, cells)))))

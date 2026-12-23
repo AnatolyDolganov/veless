@@ -6,11 +6,16 @@ import sqlite3
 from typing import Annotated, Literal
 from urllib.parse import quote
 
-from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy.orm import Session
 
+from ..audit import write_audit
+from ..database import get_db
 from ..security import require_roles
+from ..services.rd_album_import import add_accepted_sheet_materials
+from ..services.site_catalog import lock_catalog
 from . import repository as rd
 from .export import workbook
 from .normalize import canon_class, canon_mark
@@ -556,7 +561,7 @@ def verify_item(item_id: int, path: DBPath, actor: Reviewer):
 
 
 @router.post("/sheets/{sheet_id}/accept")
-def accept_sheet(sheet_id: int, path: DBPath, actor: Reviewer):
+def accept_sheet(sheet_id: int, request: Request, path: DBPath, actor: Reviewer, catalog: Annotated[Session, Depends(get_db)]):
     with rd.connection(path, write=True) as db:
         s = sheet_context(db, sheet_id)
         review(s)
@@ -568,9 +573,17 @@ def accept_sheet(sheet_id: int, path: DBPath, actor: Reviewer):
             item = SpecRow.model_validate_json(row["payload_json"])
             item.verified = True
             rd.save_item(db, row["table_id"], row["row_no"], item, row["id"])
+        lock_catalog(catalog)
+        created = add_accepted_sheet_materials(catalog, rd.sheet_tables(db, sheet_id), s["sheet_no"])
         db.execute("UPDATE rd_sheet SET accepted=1 WHERE id=?", (sheet_id,))
         rd.audit(db, s["revision_id"], actor.id, "accept_sheet", sheet_id, bool(s["accepted"]), True)
-        return {"accepted": True}
+        if created:
+            rd.audit(db, s["revision_id"], actor.id, "add_sheet_materials", sheet_id, after=created)
+            write_audit(catalog, action="rd_sheet_materials_create", user=actor, request=request,
+                        entity="rd_sheet", entity_id=sheet_id,
+                        detail={"revision_id": s["revision_id"], "material_ids": created}, commit=False)
+        catalog.commit()
+        return {"accepted": True, "materials_added": len(created)}
 
 
 @router.get("/issues")

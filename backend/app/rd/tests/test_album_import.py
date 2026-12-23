@@ -1544,3 +1544,93 @@ def test_published_amendment_mislabelled_zero_can_assign_and_apply_works(env, pa
     assert api.get(route(base_id, "work-options")).status_code == 409
     with staging.connection() as store:
         assert store.execute("SELECT revision FROM rd_revision WHERE id=?", (amended_id,)).fetchone()[0] == "00"
+
+
+def test_kzh06_accept_creates_materials_then_assigns_existing_work(env, monkeypatch):
+    api, engine, _ = env
+    path = RD_SAMPLE_ROOT / "2026.12.16 АГА02-03226-001-КЖ-06-РД-ИЗМ1.pdf"
+    doc = parse_document(path)
+    doc.sheets = [s for s in doc.sheets if s.sheet_no == 13]
+    sheet, = doc.sheets
+    table, = sheet.tables
+    preparation = table.rows[0]
+    assert (preparation.concrete_class, preparation.qty, preparation.unit) == ("В10", Decimal("221.8"), "м3")
+    profile = next(r for r in table.rows if r.pos == "10")
+    assert (profile.qty, profile.unit) == (80, "шт.")
+    no_quantity = preparation.model_copy(deep=True, update={
+        "pos": "99", "name": "Материал без количества", "qty": None, "concrete_class": None,
+    })
+    table.rows.append(no_quantity)
+    revision = save_revision(doc, "review")
+    with Session(engine) as db:
+        db.get(DrawingAlbum, 1).code = "КЖ-06"
+        db.add(WorkType(id=2, name="Устройство бетонной подготовки", unit_id=1, is_concrete=True, is_hidden=True))
+        db.add(WorkType(id=3, name="Монтаж подготовки по массе", unit_id=2))
+        db.add(WorkType(id=4, name="Цеховая операция", unit_id=2, is_shop=True))
+        db.add(Material(name=profile.name, unit_id=2))
+        db.commit()
+        assert not db.scalar(select(Material).where(Material.name == preparation.name))
+
+    sid = api.get(f"/api/rd/revisions/{revision}/sheets").raise_for_status().json()[0]["id"]
+    accept = f"/api/rd/sheets/{sid}/accept"
+    def fail_catalog_commit(_session):
+        raise RuntimeError("catalog unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Session, "commit", fail_catalog_commit)
+        with pytest.raises(RuntimeError, match="catalog unavailable"):
+            api.post(accept)
+    assert not api.get(f"/api/rd/revisions/{revision}/sheets").json()[0]["accepted"]
+    with Session(engine) as db:
+        assert not db.scalar(select(Material).where(Material.name == preparation.name))
+    assert api.post(accept).raise_for_status().json()["materials_added"] == 12
+    assert api.post(accept).raise_for_status().json()["materials_added"] == 0
+    with Session(engine) as db:
+        assert db.scalar(select(Material).where(Material.name == preparation.name)).unit.name == "м3"
+        assert db.scalar(select(Material).where(Material.name == no_quantity.name)).unit.name == "м3"
+        assert db.scalar(select(Material).where(Material.name == profile.name)).unit.name == "кг"
+        logs = list(db.scalars(select(AuditLog).where(AuditLog.action == "rd_sheet_materials_create")))
+        assert len(logs) == 1 and logs[0].detail["revision_id"] == revision
+        assert len(logs[0].detail["material_ids"]) == 12
+        assert not db.scalar(select(AlbumMaterialItem.id))
+        assert not db.scalar(select(AlbumWorkItem.id))
+
+    api.post(f"/api/rd/revisions/{revision}/commit").raise_for_status()
+    conflict = api.post(route(revision, "preview"), json={}).raise_for_status().json()
+    assert not conflict["can_apply"]
+    assert any(profile.name in issue and "«кг»" in issue and "«шт»" in issue for issue in conflict["issues"])
+    with Session(engine) as db:
+        db.scalar(select(Material).where(Material.name == profile.name)).unit_id = 3
+        db.commit()
+    options = api.get(route(revision, "work-options")).raise_for_status().json()
+    source = next(r for r in options["auxiliary_sources"] if r["pos"] == "1")
+    assert 2 in source["work_ids"] and 3 not in source["work_ids"]
+    units = {w["id"]: w["auxiliary_unit"] for w in options["works"] if w["auxiliary_available"]}
+    assert (units[2], units[3], units[4]) == ("м3", "кг", "кг")
+    assert next(w for w in options["works"] if w["id"] == 4)["is_shop"]
+    work = api.post(route(revision, "work-types"), json={
+        "table_id": source["table_id"], "auxiliary_source_id": source["id"], "name": "Устройство бетонной подготовки",
+    }).raise_for_status().json()
+    assert work["id"] == 2 and not work["created"] and work["is_concrete"]
+
+    rule = {"source_id": source["id"], "factor": "1"}
+    incompatible = api.post(route(revision, "preview"), json={"auxiliary_work_rules": {3: rule}}).raise_for_status().json()
+    assert not incompatible["can_apply"] and any("укажите объём вручную" in item for item in incompatible["issues"])
+    payload = {"auxiliary_work_rules": {2: rule, 3: {"source_id": source["id"],
+               "manual": {"quantity": "530", "reason": "Объём по ведомости работ"}}, 4: {
+               "source_id": source["id"], "manual": {"quantity": "20", "reason": "Ведомость цеха"}}}}
+    preview = api.post(route(revision, "preview"), json=payload).raise_for_status().json()
+    assert preview["can_apply"], preview["issues"]
+    work_rows = {r["ref_id"]: r for r in preview["rows"] if r["kind"] == "works"}
+    assert Decimal(work_rows[2]["quantity"]) == Decimal("221.8")
+    assert Decimal(work_rows[3]["quantity"]) == Decimal(530)
+    assert Decimal(work_rows[4]["quantity"]) == Decimal(20)
+    assert "лист 13, поз. 1" in work_rows[2]["note"]
+    assert "Объём по ведомости работ" in work_rows[3]["note"]
+    api.post(route(revision, "apply"), json={**payload, "token": preview["token"]}).raise_for_status()
+    with Session(engine) as db:
+        assert db.get(WorkType, 2).is_concrete
+        assert db.scalar(select(AlbumWorkItem).where(AlbumWorkItem.work_type_id == 2)).planned_volume == 221.8
+        assert db.scalar(select(AlbumWorkItem).where(AlbumWorkItem.work_type_id == 3)).planned_volume == 530
+        assert db.get(WorkType, 4).is_shop
+        assert db.scalar(select(AlbumWorkItem).where(AlbumWorkItem.work_type_id == 4)).planned_volume == 20
