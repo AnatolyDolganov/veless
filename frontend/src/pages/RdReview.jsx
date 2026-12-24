@@ -4,6 +4,7 @@ import { del, download, get, patch, post, request, upload } from '../api';
 import RdAlbumApply from '../components/RdAlbumApply';
 import { RdSketchImage } from '../components/RdSketches';
 import { findingLocation, findingParagraphs, findingText } from './rdFindings';
+import { concreteVolumeProduct, FIELDS, rowFields } from './rdRowFields';
 import './rdReview.css';
 
 const BASE = '/api/rd';
@@ -18,15 +19,6 @@ const KIND = {
   spec_metal: 'Металлопрокат', spec_network: 'Спецификация материалов', work_quantities: 'Объёмы работ',
   vrs: 'ВРС', vrs_opening: 'ВРС · обрамление', details: 'Ведомость деталей',
 };
-const FIELDS = [
-  ['pos', 'Марка'], ['name', 'Наименование'], ['group', 'Группа'],
-  ['designation', 'Обозначение'], ['element_mark', 'Марка элемента'], ['parent_pos', 'Родительская позиция'],
-  ['steel_class', 'Класс стали'], ['concrete_class', 'Класс бетона'], ['concrete_grade', 'Марка бетона'],
-  ['assembly_count', 'Количество изделий по ВРС'], ['diameter_mm', 'Диаметр, мм'], ['length_mm', 'Длина, мм'], ['qty', 'Количество'], ['unit', 'Ед.'],
-  ['mass_unit_kg', 'Масса ед., кг'], ['mass_total_kg', 'Масса всего, кг'],
-  ['volume_m3', 'Объём работ по РД (м³)'], ['plate_thickness_mm', 'Толщина плиты, мм'], ['note', 'Примечание'],
-  ['uncertain', 'Неопределённо'], ['length_variable', 'Переменная длина'], ['length_is_total', 'Погонная длина'],
-];
 const MiB = 1024 * 1024;
 const hasOcrStamp = (s) => s.stamp?.prov?.source === 'ocr';
 const hasOcrNumber = (s) => hasOcrStamp(s) && (s.sheet_no > 0 || !!s.stamp.sheet_label);
@@ -171,8 +163,10 @@ function PagePreview({ sheet, marks, focus, hovered, onFocus, onHover }) {
   </section>;
 }
 
-function EditRow({ row, onSave, onCancel, busy }) {
+export function EditRow({ kind, row, onSave, onCancel, busy }) {
   const [form, setForm] = useState(row || {});
+  const [volumeChecked, setVolumeChecked] = useState(false);
+  const { primary, additional, concreteSummary } = rowFields(kind, row);
   function submit(event) {
     event.preventDefault();
     const changes = {};
@@ -182,22 +176,44 @@ function EditRow({ row, onSave, onCancel, busy }) {
           ['qty', 'mass_unit_kg', 'mass_total_kg', 'volume_m3'].includes(key) ? form[key].replace(',', '.') : form[key];
       }
     }
+    if (volumeChecked) changes.uncertain = false;
     if (Object.keys(changes).length) onSave(changes);
     else onCancel();
   }
+  const renderField = ([key, title]) => {
+    const change = (v) => setForm((current) => ({ ...current, [key]: v }));
+    return <label key={key}>{kind === 'spec_concrete' && key === 'volume_m3' ? 'Исходный объём, м³' : title}
+      {['uncertain', 'length_is_total', 'length_variable'].includes(key)
+        ? <input type="checkbox" checked={!!form[key]} onChange={(e) => change(e.target.checked)} />
+        : key === 'group' ? <select value={form[key] || ''} onChange={(e) => change(e.target.value)}>
+          {['', 'Детали', 'Сборочные единицы', 'Изделия арматурные', 'Монолитные конструкции', 'Материалы'].map((g) =>
+            <option key={g} value={g}>{g || 'Без группы'}</option>)}</select>
+          : <input value={form[key] ?? ''} required={key === 'pos' || key === 'name'} onChange={(e) => change(e.target.value)} />}
+    </label>;
+  };
   return <form className="rd-editor" onSubmit={submit}>
-    <strong>{row ? `Правка позиции ${row.pos}` : 'Добавить позицию вручную'}</strong>
-    <div className="rd-fields">{FIELDS.map(([key, title]) => {
-      const change = (v) => setForm((current) => ({ ...current, [key]: v }));
-      return <label key={key}>{title}
-        {['uncertain', 'length_is_total', 'length_variable'].includes(key)
-          ? <input type="checkbox" checked={!!form[key]} onChange={(e) => change(e.target.checked)} />
-          : key === 'group' ? <select value={form[key] || ''} onChange={(e) => change(e.target.value)}>
-            {['', 'Детали', 'Сборочные единицы', 'Изделия арматурные', 'Монолитные конструкции', 'Материалы'].map((g) =>
-              <option key={g} value={g}>{g || 'Без группы'}</option>)}</select>
-            : <input value={form[key] ?? ''} required={key === 'pos' || key === 'name'} onChange={(e) => change(e.target.value)} />}
-      </label>;
-    })}</div>
+    <strong>{row ? `Правка позиции ${row.pos}` : 'Добавить позицию вручную'} · {concreteSummary ? 'Бетон · свод материалов' : KIND[kind] || 'Спецификация'}</strong>
+    <div className="rd-fields">{primary.map(renderField)}</div>
+    {kind === 'spec_concrete' && <fieldset><legend>Подтверждение объёма</legend>
+      <label>Исходный объём указан
+        <select value={form.volume_basis || ''} onChange={(e) => setForm((current) => ({ ...current, volume_basis: e.target.value }))}>
+          <option value="">Не определено</option><option value="per_unit">На одно изделие</option>
+          <option value="total">На всю позицию</option>
+        </select>
+      </label>
+      {form.volume_basis && <>
+        <label>Источник подтверждения<input required maxLength={300} value={form.volume_basis_reason || ''}
+          onChange={(e) => setForm((current) => ({ ...current, volume_basis_reason: e.target.value }))} /></label>
+        <p>{form.volume_basis === 'per_unit' ? `${form.qty || '—'} шт. × ${form.volume_m3 || '—'} м³` : `${form.volume_m3 || '—'} м³ за позицию`}
+          {' '}= {form.volume_basis === 'per_unit' ? concreteVolumeProduct(form.qty, form.volume_m3) ?? '—' : form.volume_m3 || '—'} м³</p>
+        <label><input type="checkbox" checked={volumeChecked} required={!!form.uncertain}
+          onChange={(e) => setVolumeChecked(e.target.checked)} /> Подтверждаю количество, объём и остальные замечания по позиции</label>
+      </>}
+      <small>При подтверждении позиция считается проверенной. Материал без класса бетона потребуется уточнить отдельно.</small>
+    </fieldset>}
+    {!!additional.length && <details><summary>Другие сохранённые параметры</summary>
+      <div className="rd-fields">{additional.map(renderField)}</div>
+    </details>}
     <div className="rd-actions"><button type="submit" className="rd-primary" disabled={busy}>Сохранить</button>
       <button type="button" onClick={onCancel}>Отмена</button></div>
   </form>;
@@ -254,6 +270,7 @@ function EditSchedule({ kind, row, busy, onSave, onCancel, onError }) {
 
 export default function RdReview({ album, workTypes = [], onApplied }) {
   const [list, setList] = useState([]);
+  const [volumeInventory, setVolumeInventory] = useState(null);
   const [showArchive, setShowArchive] = useState(false);
   const [revisionId, setRevisionId] = useState('');
   const [meta, setMeta] = useState(null);
@@ -303,6 +320,9 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
     } else setList(await get(`${BASE}/documents`, { archived: showArchive }));
   }, [albumId, showArchive]);
   useEffect(() => { loadList().catch((e) => setError(e.message)); }, [loadList]);
+  useEffect(() => {
+    if (!albumId) get(`${BASE}/concrete-volume-candidates`).then(setVolumeInventory).catch((e) => setError(e.message));
+  }, [albumId]);
 
   useEffect(() => {
     let active = true;
@@ -365,6 +385,15 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
   }
 
   const canOpenDraft = ready && !meta.archived && !(reviewing && meta.reparse_of != null);
+  function openVolumeDraft() {
+    return task(async () => {
+      const { revision_id: draftId } = await post(`${revision}/volume-draft`);
+      selectRevision(String(draftId));
+      setNotice('Создан черновик с сохранёнными правками. Проверьте позиции и повторно примите листы.');
+      await loadList();
+      if (!albumId) setVolumeInventory(await get(`${BASE}/concrete-volume-candidates`));
+    });
+  }
   function openReparseDraft() {
     return task(async () => {
       const { revision_id: draftId } = await post(`${revision}/reparse-draft`);
@@ -379,6 +408,7 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
       get(revision), loadReview(), sheetId ? get(`${BASE}/sheets/${sheetId}/items`) : null,
     ]);
     setMeta(info); setSheets(pages); setIssues(findings); setData(items);
+    if (!albumId) setVolumeInventory(await get(`${BASE}/concrete-volume-candidates`));
   }
 
   const schedule = table?.kind === 'details' ? 'details'
@@ -422,7 +452,9 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
   const hasReferenceVolume = table?.rows.some((r) => r.group === 'Материалы' && r.volume_m3 != null);
   const hasNoteColumn = ['spec_aux', 'spec_metal', 'spec_network', 'work_quantities'].includes(table?.kind);
   const totals = table?.rows.length ? table.rows.reduce((total, r) =>
-    total + Number(table.kind === 'spec_concrete' ? r.volume_m3 : r.mass_total_kg), 0) : null;
+    total + Number(table.kind === 'spec_concrete'
+      ? (r.verified && !r.uncertain && (!r.volume_needs_basis || r.volume_basis) ? (r.volume_total_m3 ?? r.volume_m3) : 0)
+      : r.mass_total_kg), 0) : null;
 
   return <div className="rd-review">
     {!album && <div className="rd-heading">
@@ -461,6 +493,13 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
         }} /> Показать архив</label>}
       </div>
     </div>
+    {!album && volumeInventory && <details className="rd-panel">
+      <summary>Ревизии для проверки объёмов бетона: {volumeInventory.length}</summary>
+      {!volumeInventory.length && <p>Позиций для проверки не найдено.</p>}
+      {volumeInventory.map((r) => <p key={r.id}><button type="button" onClick={() => {
+        setShowArchive(!!r.archived); selectRevision(String(r.id));
+      }}>{r.cipher_norm} · ревизия {r.revision} · {r.archived ? 'архив' : STATUS[r.status]} · №{r.id} · позиций: {r.positions.length}</button></p>)}
+    </details>}
     {error && <div className="rd-alert" role="alert">{error}</div>}
     {notice && <div className="rd-panel" role="status">{notice}</div>}
     {meta && <div className="rd-panel rd-status" aria-live="polite">
@@ -520,6 +559,23 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
           title={errors ? 'Закройте ошибки в комментариях альбома' : undefined}>XLSX для заказа</button>}
       </div>}
     </div>}
+    {ready && !!meta.volume_candidates?.length && <section className="rd-panel rd-publish-check" aria-label="Проверка объёмов бетона">
+      <strong>Проверьте основание объёмов: {meta.volume_candidates.length} поз.</strong>
+      <p>Уточните, указан объём на одно изделие или на всю позицию. Данные ревизии сохраняются до подтверждения переноса.</p>
+      {!reviewing && !meta.archived && <button type="button" disabled={busy} onClick={openVolumeDraft}>Создать черновик для пересчёта</button>}
+      <ul>{meta.volume_candidates.map((r) => <li key={r.id}>Лист {r.sheet_no} · {r.pos} · {r.qty} шт. · {r.volume} м³
+        {reviewing && <> · <button type="button" disabled={busy} onClick={() => {
+          selectSheet(r.sheet_id); setTableId(r.table_id);
+          requestAnimationFrame(() => document.querySelector('.rd-workspace')?.scrollIntoView({ block: 'start' }));
+        }}>Открыть лист</button></>}</li>)}</ul>
+    </section>}
+    {ready && !!meta.volume_reconciliation?.length && <section className="rd-panel rd-publish-check" aria-label="Сверка объёмов бетона">
+      <strong>Сверка с ведомостью</strong><p>Проверьте, что состав позиций совпадает с ведомостью.</p>
+      {meta.volume_reconciliation.map((r) => <p key={r.label}>{r.label}: рассчитано {r.calculated} м³
+        {r.reference != null && ` · ведомость, лист ${r.reference_sheet}: ${r.reference} м³`}
+        {r.incomplete ? ` · не подтверждено позиций: ${r.incomplete}` : r.difference != null && ` · разница: ${r.difference} м³`}
+        {r.multiple_tables && ' · несколько таблиц, требуется сверка состава'}</p>)}
+    </section>}
     {reviewing && meta.sheets_unaccepted > 0 && <section className="rd-panel rd-publish-check" aria-label="Готовность к публикации">
       <strong>Осталось принять листов: {meta.sheets_unaccepted}</strong>
       <p>Откройте и примите каждый оставшийся лист, включая титульные страницы и листы без таблиц.
@@ -606,8 +662,11 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
                   {r.uncertain && <span className="rd-pill rd-warning">Неопределённо</span>}</td>
                 <td>{label(r.diameter_mm)}</td><td>{r.qty != null ? `${r.qty} ${r.unit || ''}` : '—'}
                   {r.assembly_count > 1 && <small>На одно изделие · в ВРС ×{r.assembly_count}</small>}</td>
-                <td>{hasNoteColumn ? label(r.note) : r.group === 'Материалы' && r.volume_m3 != null
-                  ? `${r.volume_m3} м³` : label(r.volume_m3 ?? r.mass_total_kg)}</td>
+                <td>{hasNoteColumn ? label(r.note) : table.kind === 'spec_concrete' && r.volume_basis
+                  ? <>{label(r.volume_total_m3)}<small>{r.volume_basis === 'per_unit'
+                    ? `${r.qty} шт. × ${r.volume_unit_m3} м³` : 'Объём на всю позицию'}</small></>
+                  : r.group === 'Материалы' && r.volume_m3 != null
+                    ? `${r.volume_m3} м³` : label(r.volume_m3 ?? r.mass_total_kg)}</td>
                 <td>{r.verified ? <span title="Проверено">✓</span> : reviewing && <button disabled={busy} onClick={() =>
                   task(async () => { await post(`${BASE}/items/${r.id}/verify`); await refresh(); })}>Принять</button>}
                   {reviewing && <button disabled={busy} onClick={() => setEditing({ row: r })}>Правка</button>}
@@ -658,13 +717,13 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
           </div>}
           {table && <div className="rd-table-footer">
             {totals !== null && <span>{table.rows.length} поз. · {table.kind === 'spec_concrete'
-              ? `${totals.toLocaleString('ru-RU')} м³` : 'по данным чертежа'}</span>}
+              ? `подтверждено ${totals.toLocaleString('ru-RU')} м³` : 'по данным чертежа'}</span>}
             {reviewing && <button disabled={busy} onClick={() => setEditing({ row: null })}>{schedule ? 'Добавить строку' : 'Добавить позицию'}</button>}
           </div>}
           {editing && (schedule
             ? <EditSchedule key={editing.row?.id || 'new'} kind={schedule} row={editing.row} busy={busy}
                 onCancel={() => setEditing(null)} onSave={saveChanges} onError={setError} />
-            : <EditRow key={editing.row?.id || 'new'} row={editing.row} busy={busy}
+            : <EditRow key={editing.row?.id || 'new'} kind={table.kind} row={editing.row} busy={busy}
                 onCancel={() => setEditing(null)} onSave={saveChanges} />)}
         </section>
       </div>}

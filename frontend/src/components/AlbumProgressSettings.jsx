@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
 import { errText, put } from '../api';
 import { Btn, Field, Input, Modal, Notice, Select } from './ui';
+import { saveSummaryColumns, summaryColumns } from '../albumProgressView';
 
 export default function AlbumProgressSettings({ albumId, progress, onSave, onClose }) {
-  const [columns, setColumns] = useState(progress.columns);
+  const [columns, setColumns] = useState(() => summaryColumns(progress.columns));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const available = progress.sources.filter((s) => !columns.some((c) => c.source === s.source));
+  const available = summaryColumns(progress.sources).filter((s) => !columns.some((c) => c.source === s.source));
   const change = (source, title) => setColumns((prev) => prev.map((c) => c.source === source ? { ...c, title } : c));
   const move = (index, step) => setColumns((prev) => {
     const next = [...prev];
@@ -18,7 +19,9 @@ export default function AlbumProgressSettings({ albumId, progress, onSave, onClo
       setBusy(true);
       setError('');
       try {
-        const saved = await put(`/api/work-places/albums/${albumId}/progress`, { columns });
+        const saved = await put(`/api/work-places/albums/${albumId}/progress`, {
+          columns: saveSummaryColumns(columns, progress.columns),
+        });
         onSave(saved.columns);
       } catch (e) {
         setError(errText(e));
@@ -27,7 +30,7 @@ export default function AlbumProgressSettings({ albumId, progress, onSave, onClo
       }
     }}>Сохранить столбцы</Btn>}>
     {error && <Notice kind="err">{error}</Notice>}
-    <p className="muted">Выберите данные, подписи и порядок столбцов. Настройка общая для этого альбома.</p>
+    <p className="muted">Выберите итоговые показатели, подписи и порядок столбцов. Источники факта доступны при раскрытии строки. Настройка общая для этого альбома.</p>
     {columns.map(({ source, title }, index) => {
       const label = progress.sources.find((s) => s.source === source)?.title;
       return <div key={source} className="spread" style={{ gap: 8, alignItems: 'center' }}>
@@ -47,6 +50,6 @@ export default function AlbumProgressSettings({ albumId, progress, onSave, onClo
         if (match) setColumns((prev) => [...prev, match]);
       }}>{available.map((s) => <option key={s.source} value={s.source}>{s.title}</option>)}</Select>
     </Field>}
-    <Btn sm disabled={busy} onClick={() => setColumns(progress.sources)}>Вернуть исходные столбцы</Btn>
+    <Btn sm disabled={busy} onClick={() => setColumns(summaryColumns(progress.sources))}>Вернуть исходные столбцы</Btn>
   </Modal>;
 }

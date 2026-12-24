@@ -141,6 +141,66 @@ def route(revision, action, album=1):
     return f"/api/work-places/albums/{album}/rd-import/{revision}/{action}"
 
 
+def test_confirmed_classless_concrete_creates_work_without_material(env, parsed):
+    from app.rd.router import edited
+
+    api, engine, _ = env
+    doc = parsed.model_copy(deep=True)
+    sheet = next(s for s in doc.sheets if any(t.kind == "spec_concrete" for t in s.tables))
+    table = next(t for t in sheet.tables if t.kind == "spec_concrete")
+    original = table.rows[0].model_dump(mode="json")
+    row = edited(original, {"pos": "Км3.2", "name": "Колонна", "qty": "5", "unit": "шт",
+                            "volume_m3": "5.81", "concrete_class": None, "concrete_grade": None,
+                            "volume_basis": "per_unit", "volume_basis_reason": "Лист 2", "uncertain": False}, original["prov"])
+    table.rows = [row]
+    sheet.tables = [table]
+    doc.sheets = [sheet]
+    rid = save_revision(doc, "committed")
+    opts = {"concrete_work_id": 1}
+    preview = api.post(route(rid, "preview"), json=opts).raise_for_status().json()
+    assert preview["can_apply"], preview
+    assert preview["classless_concrete"] == 1
+    works = [r for r in preview["rows"] if r["kind"] == "works"]
+    assert len(works) == 1 and Decimal(works[0]["quantity"]) == Decimal("29.05")
+    assert not [r for r in preview["rows"] if r["kind"] == "materials"]
+    api.post(route(rid, "apply"), json={**opts, "token": preview["token"]}).raise_for_status()
+    with Session(engine) as db:
+        work, = db.scalars(select(AlbumWorkItem)).all()
+        assert work.planned_volume == pytest.approx(29.05)
+        assert db.scalar(select(func.count(AlbumMaterialItem.id))) == 0
+
+
+def test_unconfirmed_recalculation_cannot_remove_a_published_plan(env, parsed):
+    api, engine, _ = env
+    doc = parsed.model_copy(deep=True)
+    sheet = next(s for s in doc.sheets if any(t.kind == 'spec_concrete' for t in s.tables))
+    table = next(t for t in sheet.tables if t.kind == 'spec_concrete')
+    table.rows = table.rows[:1]
+    sheet.tables = [table]
+    doc.sheets = [sheet]
+    row = table.rows[0]
+    row.verified, row.uncertain, row.volume_needs_basis = True, False, False
+    row.qty, row.unit = Decimal('5'), 'шт'
+    first = save_revision(doc, 'committed')
+    opts = {'concrete_work_id': 1}
+    preview = api.post(route(first, 'preview'), json=opts).raise_for_status().json()
+    assert preview['can_apply'], preview
+    api.post(route(first, 'apply'), json={**opts, 'token': preview['token']}).raise_for_status()
+    with Session(engine) as db:
+        before = [(item.id, item.planned_volume, item.is_active) for item in db.scalars(select(AlbumWorkItem))]
+    assert before
+
+    doc.revision = sheet.stamp.revision = '01'
+    row.volume_needs_basis, row.uncertain = True, True
+    second = save_revision(doc, 'committed', sha='a' * 64)
+    preview = api.post(route(second, 'preview'), json=opts).raise_for_status().json()
+    assert not preview['can_apply']
+    assert any('Подтвердите основание объёма' in issue for issue in preview['issues'])
+    assert api.post(route(second, 'apply'), json={**opts, 'token': preview['token']}).status_code == 409
+    with Session(engine) as db:
+        assert [(item.id, item.planned_volume, item.is_active) for item in db.scalars(select(AlbumWorkItem))] == before
+
+
 def test_untitled_frame_schedule_transfers_frame_counts_and_shop_parts(env, tmp_path):
     api, engine, _ = env
     with Session(engine) as db:

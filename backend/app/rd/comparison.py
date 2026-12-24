@@ -19,6 +19,9 @@ def table_entries(sheet_no, kind, rows, vrs, details):
                       if key not in {"id", "prov", "verified", "steel_class_raw", "sketch_bbox", "has_image"}}
             if values.get("assembly_count") is None:
                 values.pop("assembly_count", None)
+            for field in ("volume_basis", "volume_unit_m3", "volume_total_m3", "volume_basis_reason", "volume_needs_basis"):
+                if values.get(field) in (None, False):
+                    values.pop(field, None)
             yield (sheet_no, kind, mark, *identity), values
 
 

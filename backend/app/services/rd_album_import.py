@@ -20,6 +20,7 @@ from ..models import (
 from ..rd import repository as rd
 from ..rd.normalize import PROJECT_CODE, SHORT_ALBUM_CODE, amendment_revision, canon_cipher, canon_class
 from ..rd.schemas import Group, TableKind
+from ..rd.concrete_volume import reconciliation as concrete_reconciliation
 from .album_pdf_plan import intersects, row_ids, scope_key
 from .album_specialty_plan import plan_rows, unit_factor
 from .catalog_identity import material_identity
@@ -313,9 +314,11 @@ def eligible_rows(source):
         return sheet, kind, row.get("element_mark") if kind == TableKind.spec_network else None, row[field]
 
     blocked_marks = {key(sheet, kind, row, "pos") for sheet, kind, row in source
-                     if row.get("group") != Group.materials and (row["uncertain"] or row["length_variable"])}
+                     if row.get("group") != Group.materials and (row["uncertain"] or row["length_variable"]
+                         or (row.get("volume_needs_basis") and not row.get("volume_basis")))}
     for sheet, kind, row in source:
         if (row["verified"] and row.get("group") != Group.materials
+                and not (row.get("volume_needs_basis") and not row.get("volume_basis"))
                 and key(sheet, kind, row, "pos") not in blocked_marks
                 and key(sheet, kind, row, "parent_pos") not in blocked_marks):
             yield sheet, kind, row
@@ -479,7 +482,8 @@ def source_rows(source, *, catalog_only=False):
             name = re.split(r"\s*Бетон", row["name"], 1, flags=re.I)[0].strip() or pos
             construction.setdefault(key, {"designation": pos, "name": name})
             if row["concrete_class"]:
-                add("concrete", key, f"Бетон {row['concrete_class']}", row["volume_m3"], "м3",
+                volume = row.get("volume_total_m3") if row.get("volume_basis") else row["volume_m3"]
+                add("concrete", key, f"Бетон {row['concrete_class']}", volume, "м3",
                     row, row["concrete_grade"])
             else:
                 excluded["missing_material"] += 1
@@ -587,6 +591,11 @@ def work_sources(record, source, proposals, construction):
                 add(spec, proposal["scope"], row_id, amount)
 
     accepted = list(eligible_rows(source))
+    for _, kind, row in accepted:
+        if kind == "spec_concrete" and not row["concrete_class"] and row.get("volume_basis") and row.get("volume_total_m3") is not None:
+            entry = entries.get(row["table_id"])
+            if entry:
+                add(entry, scope_key(row["pos"]), row["id"], normalized_quantity(row["volume_total_m3"]))
     assemblies = assembly_parents(accepted)
     references = defaultdict(set)
     for sheet, kind, row in accepted:
@@ -921,6 +930,11 @@ def prepare(db, album, record, source, options):
     specialty_plans = {kind: [(p, ref) for _, p, ref, _ in plan_rows(db, kind, pdf_only=False, album_ids=[album.id])]
                        for kind in ("concrete", "rebar")}
     rows, issues, touched = [], [], set()
+    if publication and any(kind == TableKind.spec_concrete and row.get("group") != Group.materials
+                           and row.get("volume_needs_basis") and not row.get("volume_basis")
+                           for _, kind, row in source):
+        issues.append("Подтвердите основание объёма для неоднозначных бетонных позиций перед обновлением плана: "
+                      "иначе существующие объёмы могут быть исключены.")
 
     for key, info in construction.items():
         matches = nodes[key]
@@ -987,6 +1001,11 @@ def prepare(db, album, record, source, options):
                                excel_material_id=row.catalog.material_id if row.catalog else None)]
 
     allowed_material_rows = set()
+    # Confirmed concrete quantities can feed work plans without inventing a material class.
+    classless_concrete = {row["id"] for _, kind, row in eligible_rows(source)
+                          if kind == "spec_concrete" and not row["concrete_class"]
+                          and row.get("volume_basis") and row.get("volume_total_m3") is not None}
+    allowed_material_rows.update(classless_concrete)
     material_skip_reasons = {}
     proposal_units = defaultdict(set)
     for proposal in proposals:
@@ -1178,6 +1197,8 @@ def prepare(db, album, record, source, options):
     return {
         "already_applied": False, "rows": rows, "excluded": excluded, "issues": issues,
         "counts": counts, "work_warnings": work_warnings, "can_apply": bool(rows or fabrication) and not issues,
+        "volume_reconciliation": concrete_reconciliation(source),
+        "classless_concrete": len(classless_concrete),
         "shop_positions": fabrication,
         "token": digest([album.id, album.site_id, album.section_id, album.code, album.former_codes,
                          record["id"], record["file_sha256"], options.model_dump(mode="json") | {

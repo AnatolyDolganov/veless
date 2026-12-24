@@ -4,8 +4,8 @@
  * Паспорт площадки и показатели структуры — компактно сверху.
  */
 import { Translate } from '../i18n';
-import React, { useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import React, { useEffect, useId, useState } from 'react';
+import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { del, get, nf, patch, post, put, errText, dmy } from '../api';
 import { useApp, useLoad, useToast } from '../store';
 import { ActionSteps, RecordPages, useMobileWorkflow } from '../components/mobileWorkflow';
@@ -22,7 +22,9 @@ import RdAlbumSketches from '../components/RdSketches';
 import RdAlbumComments from '../components/RdAlbumComments';
 import AlbumProgressSettings from '../components/AlbumProgressSettings';
 import { albumTotals } from '../albumTotals';
+import { sourceValues, summaryColumns } from '../albumProgressView';
 import { ConstructionForm, ConstructionList, ConstructionSelect } from '../components/AlbumConstructions';
+import NotFound from './NotFound';
 
 const MATERIAL_TOTALS = { ref: 'material_id', name: 'name', plan: 'planned_quantity', actual: 'used_quantity' };
 
@@ -42,6 +44,8 @@ const albumHistoryBalance = (stats, id, unit) => stats[id + '_unallocated_overla
   ? 'Веб-факт без альбома' : historyBalance(stats[id + '_balance'], unit);
 
 function MaterialHistory({ stats, compact = false, progress, onSettings, onAddRdWorks, onEditWork, onRemoveWork, onOpenHistory }) {
+  const [expanded, setExpanded] = useState(null);
+  const detailPrefix = useId();
   if (!stats && compact) return null;
   const history = stats || {};
   const materials = HISTORY_MATERIALS.filter(({ id, plan }) =>
@@ -51,59 +55,79 @@ function MaterialHistory({ stats, compact = false, progress, onSettings, onAddRd
       {plan && <> · объём по РД {historyPlan(history, plan, unit)} · остаток: {albumHistoryBalance(history, id, unit)}</>}
     </React.Fragment>)}</span>;
   const pdf = progress?.pdf_revision != null;
+  const toggleRow = (row) => setExpanded((current) => current === row.id ? null : row.id);
+  const detailId = (row) => `${detailPrefix}-${encodeURIComponent(row.id)}`;
+  const rowName = (row) => <button type="button" className="album-progress-toggle"
+    aria-expanded={expanded === row.id} aria-controls={detailId(row)}
+    onClick={(event) => { event.stopPropagation(); toggleRow(row); }}>
+    <span aria-hidden="true">{expanded === row.id ? '▾' : '▸'}</span> {row.name}
+  </button>;
+  const details = (row) => {
+    if (expanded !== row.id) return null;
+    const values = sourceValues(row, history, pdf && !row.history_reference);
+    return <div className="album-progress-details" id={detailId(row)} onClick={(event) => event.stopPropagation()}>
+      <b>Источники выполнения</b>
+      {!pdf && row.web_only && <p className="tiny muted">
+        {row.has_excel_plan ? 'Объём из Excel' : row.plan == null ? 'Только веб-факт' : 'Ведомость работ · веб-факт'}
+        {row.has_excel_plan && row.editable_item_ids?.length > 0 && ' + ведомость работ'}
+      </p>}
+      <div className="album-progress-sources">
+        <div><span>История Excel{pdf && !row.history_reference ? ' без пересечений' : ''}</span><b>{historyAmount(values.excel, row.unit)}</b></div>
+        <div><span>Пересечение с вебом</span><b>{historyAmount(values.overlap, row.unit)}</b></div>
+        <div><span>Веб-учёт</span><b>{historyAmount(values.web, row.unit)}</b></div>
+        <div><span>Из Excel без проекта</span><b>{historyAmount(values.unplanned, row.unit)}</b></div>
+      </div>
+      <p className="tiny muted">Пересечения учитываются при расчёте итога и не добавляются повторно.</p>
+      {onOpenHistory && <Btn sm onClick={onOpenHistory}>Строки Excel по альбому</Btn>}
+    </div>;
+  };
   const render = {
-    name: (r) => <>{r.name}{!pdf && r.web_only && <div className="tiny muted">
-      {r.has_excel_plan ? 'Объём из Excel' : r.plan == null ? 'Только веб-факт' : 'Ведомость работ · веб-факт'}
-      {r.has_excel_plan && r.editable_item_ids?.length > 0 && ' + ведомость работ'}
-    </div>}</>,
+    name: rowName,
     plan: (r) => r.web_only ? historyAmount(r.plan, r.unit) : historyPlan(history, r.plan, r.unit),
     balance: (r) => r.web_only ? historyBalance(r.balance, r.unit) : albumHistoryBalance(history, r.id, r.unit),
   };
   const historyKeys = { excel: '', overlap: '_overlap', web: '_web', total: '_total', unplanned: '_without_plan' };
   const overlaps = progress?.excel_overlaps || [];
-  const columns = (progress?.columns || []).map(({ source, title }) => ({
+  const columns = summaryColumns(progress?.columns || []).map(({ source, title }) => ({
     key: source, title, render: render[source] || ((r) =>
-      historyAmount(pdf || r.web_only ? r[source] : history[r.id + historyKeys[source]], r.unit)),
+      historyAmount((pdf && !r.history_reference) || r.web_only ? r[source] : history[r.id + historyKeys[source]], r.unit)),
   }));
   if (pdf) columns.splice(columns.findIndex((column) => column.key === 'name') + 1, 0, {
     key: 'scope', title: 'Конструкция', render: (r) => r.scope || '—',
   });
   const actions = onEditWork ? [{
     key: 'actions', title: 'Действия', render: (r) => r.editable_item_ids?.length
-      ? <span className="btn-row">
+      ? <span className="btn-row" onClick={(event) => event.stopPropagation()}>
         <Btn sm aria-label={`Изменить объём: ${r.name}`} onClick={() => onEditWork(r)}><Translate id="common.edit" /></Btn>
         <Btn sm kind="ghost" aria-label={`Удалить позиции ведомости: ${r.name}`} onClick={() => onRemoveWork(r)}>Удалить позиции</Btn>
       </span>
       : null,
   }] : [];
   return <Card title="Прогресс по альбому"
-    right={(onSettings || onAddRdWorks || onOpenHistory) && <div className="btn-row">
+    right={(onSettings || onAddRdWorks) && <div className="btn-row">
       {onAddRdWorks && <Btn sm onClick={onAddRdWorks}>Добавить работы из РД</Btn>}
       {onSettings && <Btn sm onClick={onSettings}>Настроить столбцы</Btn>}
-      {onOpenHistory && <Btn sm onClick={onOpenHistory}>Строки Excel</Btn>}
     </div>}
     subtitle={pdf ? `Объём работ по РД из опубликованной ревизии PDF ${progress.pdf_revision}.`
       : 'PDF ещё не перенесён. Показаны имеющиеся данные альбома.'}>
     {progress?.pdf_plan_needs_refresh && onAddRdWorks && <Notice kind="warn">
       Повторно перенесите опубликованный PDF, чтобы проверить позиции, пропущенные при прежних импортах.
     </Notice>}
-    <Table compact rows={pdf ? progress.work_rows : [...materials, ...(progress?.work_rows || [])]}
+    <Table compact rows={pdf ? [...progress.work_rows, ...(history.rebar_shop_total != null ? [{
+      id: 'rebar_shop', name: 'Арматура изготовлена (справочно)', unit: 'кг', history_reference: true,
+    }] : [])] : [...materials, ...(progress?.work_rows || [])]}
+      onRow={toggleRow} rowTriggerInCells renderExpanded={details}
       empty={pdf ? 'Работы ещё не назначены спецификациям РД' : 'Объёмы работ и факт по альбому ещё не внесены'}
       columns={[...columns, ...actions]} />
-    {pdf && history.rebar_shop_total != null && <p className="muted">
-      Свод изготовления арматуры (справочно): {historyAmount(history.rebar_shop_total, 'кг')}
-      {' '} (веб-учёт: {historyAmount(history.rebar_shop_web, 'кг')}; история Excel: {historyAmount(history.rebar_shop, 'кг')})
-    </p>}
     {pdf && !!progress.unlinked_rows.length && <details className="album-extra">
       <summary>Выполнение без привязки к позициям РД ({progress.unlinked_rows.length})</summary>
       <p className="muted">Эти объёмы не уменьшают остатки по работам. Проверьте вид работ и конструкцию в исходной записи.</p>
-      <Table compact rows={progress.unlinked_rows} columns={[
-        { key: 'name', title: 'Работа' }, { key: 'scope', title: 'Конструкция' },
-        { key: 'web', title: 'Веб-учёт', render: (r) => historyAmount(r.web, r.unit) },
-        { key: 'excel', title: 'История Excel', render: (r) => historyAmount(r.excel, r.unit) },
+      <Table compact rows={progress.unlinked_rows} onRow={toggleRow} rowTriggerInCells renderExpanded={details} columns={[
+        { key: 'name', title: 'Работа', render: rowName }, { key: 'scope', title: 'Конструкция' },
+        { key: 'total', title: 'Выполнено всего', render: (r) => historyAmount(r.total, r.unit) },
       ]} />
     </details>}
-    {!!overlaps.length && <details className="album-extra" open>
+    {!!overlaps.length && <details className="album-extra">
       <summary><Badge kind="warn">Сверка PDF и Excel: {overlaps.length}</Badge></summary>
       <p className="muted">Проверьте пересекающиеся позиции. Объём из Excel не заменяет объём работ по РД.</p>
       <Table compact rows={overlaps.map((row) => ({ ...row, __cls: 'album-plan-overlap' }))} columns={[
@@ -358,13 +382,28 @@ export default function Structure() {
  * Панель альбома: краткая информация + ведомость объёмов работ (ВОР)
  * ------------------------------------------------------------------ */
 export function AlbumPage() {
-  const { albumId } = useParams();
-  return <AlbumContent key={albumId} albumId={albumId} />;
+  const { albumId, section } = useParams();
+  const location = useLocation();
+  const legacy = { '#album-works': 'works', '#album-materials': 'materials', '#album-rd': 'rd',
+    '#album-sketches': 'sketches', '#album-comments': 'comments' };
+  if (!section && legacy[location.hash]) {
+    return <Navigate replace to={{ pathname: `/structure/albums/${albumId}/${legacy[location.hash]}`, search: location.search }} />;
+  }
+  if (section && !['works', 'materials', 'rd', 'sketches', 'comments'].includes(section)) return <NotFound />;
+  return <AlbumContent key={albumId} albumId={albumId} section={section} />;
 }
 
-function AlbumContent({ albumId }) {
+function AlbumSteps({ overview, children }) {
+  return overview ? <ActionSteps>{children}</ActionSteps> : children;
+}
+
+function AlbumContent({ albumId, section }) {
   const app = useApp();
   const mobile = useMobileWorkflow();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const overview = !section;
+  const albumPath = `/structure/albums/${albumId}`;
   const { toast } = useToast();
   const [d, setD] = useState(null);
   const [loadError, setLoadError] = useState('');
@@ -378,15 +417,17 @@ function AlbumContent({ albumId }) {
   const [materialForm, setMaterialForm] = useState(null);
   const [importOpen, setImportOpen] = useState(false);
   const [openRdWorks, setOpenRdWorks] = useState(false);
-  const [openRd, setOpenRd] = useState(false);
-  const [openSketches, setOpenSketches] = useState(false);
-  const [openComments, setOpenComments] = useState(false);
   const [constructionForm, setConstructionForm] = useState(null);   // null | {item?}
   const load = () => get(`/api/work-places/albums/${albumId}`).then((value) => {
     setLoadError('');
     setD(value);
   }).catch((e) => { setLoadError(errText(e)); toast(errText(e), 'err'); });
   useEffect(() => { load(); }, [albumId]);           // eslint-disable-line
+  useEffect(() => {
+    if (d && overview && !mobile && ['#album-progress', '#album-constructions'].includes(location.hash)) {
+      requestAnimationFrame(() => document.getElementById(location.hash.slice(1))?.scrollIntoView({ block: 'start' }));
+    }
+  }, [d, overview, mobile, location.hash]);
   const workTypes = useLoad(() => get('/api/refs/work-types', { active: true, limit: 300 }), [canEdit], { skip: !canEdit });
 
   const mutate = async (fn, okText) => {
@@ -398,10 +439,7 @@ function AlbumContent({ albumId }) {
     <Notice kind="err" title="Не удалось открыть альбом">{loadError}</Notice></div>;
   if (!d) return <div className="stack"><Link to="/structure">← Древо объекта</Link><Loading /></div>;
 
-  const openImport = () => {
-    setOpenRd(true);
-    requestAnimationFrame(() => document.getElementById('album-rd')?.scrollIntoView({ block: 'start' }));
-  };
+  const openImport = () => navigate(`${albumPath}/rd`);
 
   const removeProgressWork = (r) => {
     const ids = r.editable_item_ids;
@@ -443,19 +481,21 @@ function AlbumContent({ albumId }) {
   ];
   return (
     <div className="album-page stack">
-      <Link className="album-back" to="/structure">← Древо объекта</Link>
+      <Link className="album-back" to={overview ? '/structure' : albumPath}>
+        {overview ? '← Древо объекта' : `← Альбом ${d.code}`}
+      </Link>
       <PageHeader title={`Альбом ${d.code}`} subtitle={d.name || undefined} />
-      {!mobile && <nav className="album-page-nav" aria-label="Разделы альбома">
-        <a href="#album-progress">Прогресс</a>
-        <a href="#album-works">Работы</a>
-        <a href="#album-materials">Материалы</a>
-        <a href="#album-constructions">Конструкции</a>
-        {canEdit && d.is_active && <a href="#album-rd" onClick={openImport}>Импорт РД</a>}
-        {canEdit && <a href="#album-sketches" onClick={() => setOpenSketches(true)}>Эскизы</a>}
-        {canEdit && <a href="#album-comments" onClick={() => setOpenComments(true)}>Комментарии</a>}
-      </nav>}
-      <ActionSteps>
-      <div className="pill-list" style={{ marginBottom: 8 }}>
+      <nav className="album-page-nav" aria-label="Разделы альбома">
+        <Link to={albumPath} aria-current={overview && location.hash !== '#album-constructions' ? 'page' : undefined}>Прогресс</Link>
+        <Link to={`${albumPath}/works`} aria-current={section === 'works' ? 'page' : undefined}>Работы</Link>
+        <Link to={`${albumPath}/materials`} aria-current={section === 'materials' ? 'page' : undefined}>Материалы</Link>
+        {!mobile && <Link to={`${albumPath}#album-constructions`} aria-current={overview && location.hash === '#album-constructions' ? 'location' : undefined}>Конструкции</Link>}
+        {canEdit && d.is_active && <Link to={`${albumPath}/rd`} aria-current={section === 'rd' ? 'page' : undefined}>Импорт РД</Link>}
+        {canEdit && <Link to={`${albumPath}/sketches`} aria-current={section === 'sketches' ? 'page' : undefined}>Эскизы</Link>}
+        {canEdit && <Link to={`${albumPath}/comments`} aria-current={section === 'comments' ? 'page' : undefined}>Комментарии</Link>}
+      </nav>
+      <AlbumSteps overview={overview}>
+      {overview && <div className="pill-list" style={{ marginBottom: 8 }}>
         {d.kind && <span className="chip">Раздел: {d.kind}</span>}
         {d.section && <span className="chip">Секция: {d.section}</span>}
         {d.issued_at && <span className="chip">Выдан: {dmy(d.issued_at)}</span>}
@@ -463,9 +503,9 @@ function AlbumContent({ albumId }) {
         <span className="chip">Арматура: {d.rebar_positions} поз. · {nf(d.rebar_planned, 1)} кг</span>
         {(d.former_codes || []).length > 0
           && <span className="chip">Прежние шифры: {d.former_codes.join(', ')}</span>}
-      </div>
+      </div>}
 
-      {!d.rebar_positions && canEdit && d.is_active && <Notice kind="info">
+      {overview && !d.rebar_positions && canEdit && d.is_active && <Notice kind="info">
         {d.rd_rebar_status === 'ready'
           ? 'Арматура распознана в утверждённом PDF. Подтвердите перенос, чтобы она появилась в альбоме.'
           : d.rd_rebar_status === 'check_transfer'
@@ -473,19 +513,22 @@ function AlbumContent({ albumId }) {
             : 'В альбоме нет данных об арматуре. Проверьте спецификации РД.'}{' '}
         <Btn sm onClick={openImport}>Открыть импорт РД</Btn>
       </Notice>}
-      <section id="album-progress" aria-label="Прогресс по альбому">
+      {overview && <section id="album-progress" aria-label="Прогресс по альбому">
         <MaterialHistory stats={d.excel_history} progress={d.progress}
           onEditWork={canEdit && d.is_active ? editProgressWork : undefined}
-          onOpenHistory={canEdit && d.is_active ? () => setHistoryOpen(true) : undefined}
+          onOpenHistory={canEdit && d.is_active ? () => {
+            setHistoryOpen(true);
+            requestAnimationFrame(() => document.getElementById('album-excel-history')?.scrollIntoView({ block: 'start' }));
+          } : undefined}
           onRemoveWork={canEdit && d.is_active ? removeProgressWork : undefined}
           onSettings={canEdit && d.is_active && d.progress ? () => setProgressOpen(true) : undefined}
           onAddRdWorks={canEdit && d.is_active ? () => setOpenRdWorks(true) : undefined} />
-      </section>
-      {historyOpen && canEdit && <section className="card" aria-label="Строки Excel">
+      </section>}
+      {overview && historyOpen && canEdit && <section id="album-excel-history" className="card" aria-label="Строки Excel">
         <div className="spread"><h2>Строки Excel по альбому</h2><Btn sm onClick={() => setHistoryOpen(false)}>Свернуть</Btn></div>
         <AlbumExcelHistory albumId={albumId} siteId={d.site_id} onChange={load} />
       </section>}
-      {openRdWorks && canEdit && d.is_active &&
+      {overview && openRdWorks && canEdit && d.is_active &&
         <RdProgressWorks key={albumId} album={d} workTypes={workTypes.data?.items || []}
           onClose={() => setOpenRdWorks(false)} onReview={() => { setOpenRdWorks(false); openImport(); }}
           onApplied={({ counts, already_applied }) => {
@@ -495,7 +538,7 @@ function AlbumContent({ albumId }) {
             load();
             workTypes.reload();
           }} />}
-      <section id="album-works" className="card album-section" aria-labelledby="album-works-title">
+      {section === 'works' && <section id="album-works" className="card album-section" aria-labelledby="album-works-title">
         <header className="spread album-section-header">
           <div><h2 id="album-works-title">Работы</h2><p>Ведомость объёмов работ по альбому</p></div>
           {canEdit && d.is_active && <div className="btn-row">
@@ -527,9 +570,9 @@ function AlbumContent({ albumId }) {
         {showWorkDetails ? ' Факт показан по альбому, виду работ и конструкции.' : ' Суммы по видам работ и единицам для позиций ведомости.'}
       </div>
 
-      </section>
+      </section>}
 
-      <section id="album-materials" className="card album-section" aria-labelledby="album-materials-title">
+      {section === 'materials' && <section id="album-materials" className="card album-section" aria-labelledby="album-materials-title">
         <header className="spread album-section-header">
           <div><h2 id="album-materials-title">Материалы</h2><p>Потребность по РД и расход</p></div>
           {canEdit && d.is_active && <div className="btn-row">
@@ -552,9 +595,9 @@ function AlbumContent({ albumId }) {
             && mutate(() => del(`${base}/materials/${r.material_id}${r.construction_id ? `?construction_id=${r.construction_id}` : ""}`), 'Позиция удалена')}><Translate id="common.delete" /></Btn>
         </span> },
       ].filter(Boolean)} />
-      </section>
+      </section>}
 
-      <section id="album-constructions" className="card album-section" aria-labelledby="album-constructions-title">
+      {overview && <section id="album-constructions" className="card album-section" aria-labelledby="album-constructions-title">
         <header className="spread album-section-header">
           <div><h2 id="album-constructions-title">Конструкции</h2><p>Материалы по конструкциям</p></div>
           {canEdit && d.is_active && <div className="btn-row">
@@ -567,30 +610,29 @@ function AlbumContent({ albumId }) {
         <ConstructionList rows={constructions} materialsFor={(r) => albumTotals(byConstruction.get(r.id) || [], MATERIAL_TOTALS)}
           canEdit={canEdit && d.is_active} onEdit={setConstructionForm} onDelete={(r) =>
             mutate(() => del(`${base}/constructions/${r.id}`), 'Конструкция удалена')} />
-      </section>
+      </section>}
 
-      {canEdit && d.is_active && <details id="album-rd" className="card album-extra"
-        open={openRd} onToggle={(e) => setOpenRd(e.currentTarget.open)}>
-        <summary>Импорт РД (PDF)</summary>
-        {openRd && <RdReview album={d} workTypes={workTypes.data?.items || []}
+      {section === 'rd' && canEdit && d.is_active && <section id="album-rd" className="card album-section">
+        <header className="album-section-header"><h2>Импорт РД (PDF)</h2></header>
+        <RdReview album={d} workTypes={workTypes.data?.items || []}
           onApplied={({ counts, already_applied }) => {
             toast(already_applied ? 'Ревизия уже сохранена в альбоме'
               : `Сохранено. Добавлено: ${counts.create || 0} · Обновлено: ${counts.update || 0}`, 'ok');
             load();
             workTypes.reload();
-          }} />}
-      </details>}
-      {canEdit && <details id="album-sketches" className="card album-extra"
-        open={openSketches} onToggle={(e) => setOpenSketches(e.currentTarget.open)}>
-        <summary>Эскизы деталей</summary>
-        {openSketches && <RdAlbumSketches key={albumId} albumId={albumId} />}
-      </details>}
-      {canEdit && <details id="album-comments" className="card album-extra"
-        open={openComments} onToggle={(e) => setOpenComments(e.currentTarget.open)}>
-        <summary>Комментарии</summary>
-        {openComments && <RdAlbumComments key={albumId} albumId={albumId} />}
-      </details>}
-      </ActionSteps>
+          }} />
+      </section>}
+      {section === 'sketches' && canEdit && <section id="album-sketches" className="card album-section">
+        <header className="album-section-header"><h2>Эскизы деталей</h2></header>
+        <RdAlbumSketches key={albumId} albumId={albumId} />
+      </section>}
+      {section === 'comments' && canEdit && <section id="album-comments" className="card album-section">
+        <header className="album-section-header"><h2>Комментарии</h2></header>
+        <RdAlbumComments key={albumId} albumId={albumId} />
+      </section>}
+      {((section === 'rd' && (!canEdit || !d.is_active)) || (['sketches', 'comments'].includes(section) && !canEdit)) &&
+        <Notice kind="err" title="Раздел недоступен">Проверьте права доступа и состояние альбома.</Notice>}
+      </AlbumSteps>
       {progressOpen && <AlbumProgressSettings albumId={albumId} progress={d.progress}
         onClose={() => setProgressOpen(false)} onSave={(columns) => {
           setD((prev) => ({ ...prev, progress: { ...prev.progress, columns } }));

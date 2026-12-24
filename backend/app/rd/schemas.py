@@ -95,6 +95,12 @@ class SpecRow(BaseModel):
     concrete_class: str | None = None
     concrete_grade: str | None = None
     volume_m3: Decimal | None = None
+    # volume_m3 remains the value printed in the source, not an inferred total.
+    volume_basis: Literal["per_unit", "total"] | None = None
+    volume_unit_m3: Decimal | None = None
+    volume_total_m3: Decimal | None = None
+    volume_basis_reason: str | None = Field(default=None, max_length=300)
+    volume_needs_basis: bool = False
     section_mm: tuple[int, int] | None = None
     plate_thickness_mm: int | None = None
     note: str | None = None

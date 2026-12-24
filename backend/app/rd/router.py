@@ -17,6 +17,7 @@ from ..security import require_roles
 from ..services.rd_album_import import add_accepted_sheet_materials
 from ..services.site_catalog import lock_catalog
 from . import repository as rd
+from .concrete_volume import candidates as volume_candidates, reconciliation, revision_source
 from .export import workbook
 from .normalize import canon_class, canon_mark
 from .schemas import DetailSketch, Provenance, Severity, Source, SpecRow, VrsRow
@@ -107,6 +108,19 @@ def documents(path: DBPath, archived: bool = False):
             WHERE (a.revision_id IS NOT NULL)=? ORDER BY r.id DESC LIMIT 100""", (archived,))]
 
 
+@router.get("/concrete-volume-candidates")
+def concrete_volume_candidates(path: DBPath):
+    with rd.connection(path) as db:
+        revisions = db.execute("""SELECT r.id,r.filename,r.revision,r.status,d.cipher_norm,
+                                         a.revision_id IS NOT NULL AS archived
+                                  FROM rd_revision r JOIN rd_document d ON d.id=r.document_id
+                                  LEFT JOIN rd_archived_revision a ON a.revision_id=r.id
+                                  WHERE r.status IN ('review','committed')
+                                  ORDER BY r.id DESC""").fetchall()
+        return [{**rd.revision_info(row), "positions": positions} for row in revisions
+                if (positions := volume_candidates(revision_source(db, row["id"])))]
+
+
 @router.get("/revisions/{revision_id}")
 def get_revision(revision_id: int, path: DBPath):
     with rd.connection(path) as db:
@@ -124,7 +138,9 @@ def get_revision(revision_id: int, path: DBPath):
                 report["restore_candidates"] = [c for c in report.get("restore_candidates", [])
                                                 if c["table_id"] not in deleted_tables]
                 comparison = dict(comparison, report_json=rd.dumps(report))
+        volume_rows = revision_source(db, revision_id) if r["status"] in ("review", "committed") else []
         return {**dict(r), "issue_counts": counts(db, revision_id), "sheets_unaccepted": remaining, "related": other,
+                "volume_candidates": volume_candidates(volume_rows), "volume_reconciliation": reconciliation(volume_rows),
                 "comparison": {"status": comparison["status"], "failure": comparison["failure"],
                                "report": json.loads(comparison["report_json"] or "null")} if comparison else None}
 
@@ -229,6 +245,62 @@ def reparse_draft(revision_id: int, path: DBPath, actor: Reviewer):
         return {"revision_id": draft_id}
 
 
+@router.post("/revisions/{revision_id}/volume-draft", status_code=201)
+def volume_draft(revision_id: int, path: DBPath, actor: Reviewer):
+    """Create a review copy with saved edits; the published revision stays intact."""
+    with rd.connection(path, write=True) as db:
+        source = found(rd.revision(db, revision_id), "Ревизия")
+        if source["archived"] or source["status"] != "committed":
+            raise HTTPException(409, "Выберите опубликованную ревизию вне архива.")
+        existing = db.execute("SELECT id FROM rd_revision WHERE reparse_of=? AND status<>'committed'", (revision_id,)).fetchone()
+        if existing:
+            raise HTTPException(409, "Для этой ревизии уже открыт черновик. Завершите его проверку.")
+        candidates = {row["id"] for row in volume_candidates(revision_source(db, revision_id))}
+        draft = rd.next_review_id(db, "rd_revision")
+        db.execute("""INSERT INTO rd_revision(id,document_id,revision,issued_date,filename,file_sha256,reparse_of,
+                     pages,pages_done,status,parsed_at) VALUES(?,?,?,?,?,?,?,?,?,'review',CURRENT_TIMESTAMP)""",
+                   (draft, source["document_id"], source["revision"], source["issued_date"], source["filename"],
+                    source["file_sha256"], revision_id, source["pages"], source["pages_done"]))
+        for sheet in rd.sheets(db, revision_id):
+            sid = rd.next_review_id(db, "rd_sheet")
+            db.execute("""INSERT INTO rd_sheet(id,revision_id,sheet_no,page_index,width_pt,height_pt,title,format_label,stamp_json,notes_json)
+                          VALUES(?,?,?,?,?,?,?,?,?,?)""", (sid, draft, sheet["sheet_no"], sheet["page_index"],
+                       sheet["width_pt"], sheet["height_pt"], sheet["title"], sheet["format_label"], sheet["stamp_json"], sheet["notes_json"]))
+            images = {}
+            for image in db.execute("SELECT * FROM rd_sketch_image WHERE sheet_id=?", (sheet["id"],)).fetchall():
+                new_id = db.execute("INSERT INTO rd_sketch_image(sheet_id,bbox,webp) VALUES(?,?,?)",
+                                    (sid, image["bbox"], image["webp"])).lastrowid
+                images[image["id"]] = new_id
+            for table in rd.sheet_tables(db, sheet["id"]):
+                tid = db.execute("INSERT INTO rd_table(id,sheet_id,kind,title_raw,title_elevation,bbox,ord) VALUES(?,?,?,?,?,?,?)",
+                                 (rd.next_review_id(db, "rd_table"), sid, table["kind"], table["title_raw"],
+                                  table["title_elevation"], rd.dumps(table["bbox"]), table["ord"])).lastrowid
+                for index, row in enumerate(table["rows"], 1):
+                    item = SpecRow.model_validate(row)
+                    if row["id"] in candidates:
+                        item.volume_needs_basis = True
+                        item.uncertain = True
+                    rd.save_item(db, tid, index, item)
+                for row in db.execute("SELECT * FROM rd_vrs WHERE table_id=?", (table["id"],)).fetchall():
+                    db.execute("INSERT INTO rd_vrs(id,sheet_id,table_id,scope,element_mark,diameter_mm,payload_json) VALUES(?,?,?,?,?,?,?)",
+                               (rd.next_review_id(db, "rd_vrs"), sid, tid, row["scope"], row["element_mark"], row["diameter_mm"], row["payload_json"]))
+                for row in db.execute("SELECT * FROM rd_detail WHERE table_id=?", (table["id"],)).fetchall():
+                    did = db.execute("INSERT INTO rd_detail(id,sheet_id,table_id,pos,variant_idx,payload_json) VALUES(?,?,?,?,?,?)",
+                                     (rd.next_review_id(db, "rd_detail"), sid, tid, row["pos"], row["variant_idx"], row["payload_json"])).lastrowid
+                    link = db.execute("SELECT image_id FROM rd_detail_image WHERE detail_id=?", (row["id"],)).fetchone()
+                    if link:
+                        db.execute("INSERT INTO rd_detail_image(detail_id,image_id) VALUES(?,?)", (did, images[link["image_id"]]))
+            for row in db.execute("SELECT pos,payload_json FROM rd_placement WHERE sheet_id=?", (sheet["id"],)).fetchall():
+                db.execute("INSERT INTO rd_placement(sheet_id,pos,payload_json) VALUES(?,?,?)", (sid, row["pos"], row["payload_json"]))
+        for row in db.execute("SELECT * FROM rd_issue WHERE revision_id=?", (revision_id,)).fetchall():
+            db.execute("""INSERT INTO rd_issue(id,revision_id,sheet_no,pos,code,severity,message,payload_json,resolved,generated,resolution_note)
+                          VALUES(?,?,?,?,?,?,?,?,?,?,?)""", (rd.next_review_id(db, "rd_issue"), draft, row["sheet_no"], row["pos"],
+                       row["code"], row["severity"], row["message"], row["payload_json"], row["resolved"], row["generated"], row["resolution_note"]))
+        db.execute("INSERT INTO rd_link(revision_id,target_cipher_norm,kind) SELECT ?,target_cipher_norm,kind FROM rd_link WHERE revision_id=?", (draft, revision_id))
+        rd.audit(db, draft, actor.id, "create_volume_draft", draft, after={"source_revision_id": revision_id})
+        return {"revision_id": draft}
+
+
 @router.post("/revisions/{revision_id}/reparse", status_code=202)
 def reparse_revision(revision_id: int, path: DBPath, actor: Reviewer):
     with rd.connection(path, write=True) as db:
@@ -304,7 +376,7 @@ def detail_image(detail_id: int, path: DBPath):
     return Response(row["webp"], media_type="image/webp", headers={"Cache-Control": "private, no-store"})
 
 
-EDITABLE = set(SpecRow.model_fields) - {"prov", "verified", "steel_class_raw"}
+EDITABLE = set(SpecRow.model_fields) - {"prov", "verified", "steel_class_raw", "volume_unit_m3", "volume_total_m3", "volume_needs_basis"}
 
 
 def edited(data, changes, prov):
@@ -317,7 +389,30 @@ def edited(data, changes, prov):
             merged["steel_class_raw"] = steel
             if isinstance(steel, str):
                 merged["steel_class"] = canon_class(steel)
-        return SpecRow.model_validate(dict(merged, prov=prov, verified=True))
+        item = SpecRow.model_validate(dict(merged, prov=prov, verified=True))
+        if item.volume_basis:
+            if not item.volume_basis_reason or not item.volume_basis_reason.strip():
+                raise HTTPException(422, "Укажите основание расчёта объёма.")
+            if item.volume_m3 is None or not item.volume_m3.is_finite() or not 0 < item.volume_m3 <= 1_000_000_000:
+                raise HTTPException(422, "Укажите положительный исходный объём.")
+            if item.volume_basis == "per_unit":
+                if item.qty is None or not item.qty.is_finite() or not 0 < item.qty <= 1_000_000_000 or item.qty != item.qty.to_integral_value() or (item.unit or '').strip().rstrip('.').lower() != 'шт':
+                    raise HTTPException(422, "Для объёма на изделие укажите целое количество в штуках.")
+                item.volume_unit_m3 = item.volume_m3
+                item.volume_total_m3 = item.qty * item.volume_m3
+            else:
+                item.volume_unit_m3 = None
+                item.volume_total_m3 = item.volume_m3
+            if item.volume_total_m3 > 1_000_000_000:
+                raise HTTPException(422, "Общий объём превышает допустимое значение.")
+            item.volume_basis_reason = item.volume_basis_reason.strip()
+        else:
+            item.volume_unit_m3 = item.volume_total_m3 = None
+            item.volume_basis_reason = None
+            if data.get("volume_basis") and "volume_basis" in changes:
+                item.volume_needs_basis = True
+                item.uncertain = True
+        return item
     except ValidationError as exc:
         raise HTTPException(422, exc.errors(include_context=False, include_input=False)) from exc
 
@@ -330,6 +425,13 @@ def update_item(item_id: int, changes: Annotated[dict, Body()], path: DBPath, ac
         data = rd.unpack_item(row, row["kind"])
         prov = dict(data["prov"], source=Source.manual)
         item = edited(data, changes, prov)
+        if item.volume_basis and row["kind"] != "spec_concrete":
+            raise HTTPException(422, "Расчёт объёма доступен только для спецификации бетона.")
+        if (row["kind"] == "spec_concrete" and not item.volume_basis
+                and {"qty", "volume_m3"} & changes.keys()
+                and item.volume_m3 is not None and item.qty is not None and item.qty > 1):
+            item.volume_needs_basis = True
+            item.uncertain = True
         rd.save_item(db, row["table_id"], row["row_no"], item, item_id)
         db.execute("UPDATE rd_sheet SET accepted=0 WHERE id=?", (row["sheet_id"],))
         rd.audit(db, row["revision_id"], actor.id, "edit_item", item_id, data, item.model_dump(mode="json"))
@@ -416,6 +518,11 @@ def add_item(table_id: int, changes: Annotated[dict, Body()], path: DBPath, acto
         review(sheet)
         pos = Provenance(page=sheet["page_index"], bbox=json.loads(table["bbox"]), source=Source.manual)
         item = edited({}, changes, pos)
+        if item.volume_basis and table["kind"] != "spec_concrete":
+            raise HTTPException(422, "Расчёт объёма доступен только для спецификации бетона.")
+        if table["kind"] == "spec_concrete" and not item.volume_basis and item.volume_m3 is not None and item.qty is not None and item.qty > 1:
+            item.volume_needs_basis = True
+            item.uncertain = True
         index = db.execute("SELECT COALESCE(MAX(row_no),0)+1 FROM rd_item WHERE table_id=?", (table_id,)).fetchone()[0]
         item_id = rd.save_item(db, table_id, index, item)
         db.execute("UPDATE rd_sheet SET accepted=0 WHERE id=?", (sheet["id"],))
