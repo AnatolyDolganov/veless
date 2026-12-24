@@ -457,12 +457,14 @@ body.ui-simple .detailed { display: none !important; }
    large accessibility text, the on-screen keyboard and unusually long notes. */
 @media (max-width: 640px) {
   .workflow-shell .content { padding: 8px 10px calc(58px + env(safe-area-inset-bottom)); }
+  .workflow-shell-expanded .content { padding-bottom: calc(80px + env(safe-area-inset-bottom)); }
   .workflow-shell .topbar { min-height: 48px; gap: 4px; padding-inline: 8px; }
   .workflow-shell .topbar .obj { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .workflow-shell .bottomnav a { min-width: 0; line-height: 1.15; overflow-wrap: anywhere; }
   /* Компактная нижняя навигация: плитки не растягиваются на всю ширину экрана */
   .workflow-shell .bottomnav { justify-content: space-evenly; padding-inline: 8px; }
   .workflow-shell .bottomnav a { flex: 0 1 96px; padding: 4px 4px; font-size: 10px; }
+  .workflow-shell-expanded .bottomnav a { padding-inline: 1px; font-size: 9.5px; }
   .workflow-shell .bottomnav a .ico { font-size: 16px; margin-bottom: 1px; }
   .workflow-shell .card { min-width: 0; padding: 10px; margin-bottom: 8px; }
   .workflow-shell .card > header { flex-wrap: wrap; gap: 6px; }
