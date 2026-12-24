@@ -15,6 +15,7 @@ from app.rd.stamp_ocr import tesseract_command
 from app.services.rd_album_import import eligible_rows, shop_positions, source_rows
 
 ROOT = Path(__file__).resolve().parents[4]
+VERTICAL_AMENDMENT = ROOT / "2026.12.17 АГА02-03226-001-КЖ-31-РД ИЗМ1.pdf"
 STAIRS = ROOT / "2026.12.21 АГА02-03226-001-КЖ-11-РД-РЕВ02.pdf"
 PREPARATION = ROOT / "АГА02-03226-034-КЖ-02-РД.pdf"
 NETWORK = ROOT / "АГА02-03226-000-НВК-04-РД.pdf"
@@ -197,6 +198,42 @@ def test_foundation_amendment_reads_new_layouts_and_flags_conflicting_values(tmp
         revision = repository.revision(db, revision_id)
         assert load_workbook(BytesIO(workbook(db, revision, order_only=False)))["Муфты"].max_row == 9
         assert load_workbook(BytesIO(workbook(db, revision, order_only=True)))["Муфты"].max_row == 6
+
+
+def test_vertical_amendment_preserves_printed_volumes_and_unambiguous_cells():
+    doc = parse_document(VERTICAL_AMENDMENT)
+    assert (doc.revision, len(doc.sheets)) == ("01", 20)
+    sheets = {s.sheet_no: s for s in doc.sheets}
+    material, steel, couplers = sheets[1].tables
+    assert [t.kind for t in (material, steel, couplers)] == [TableKind.spec_aux, TableKind.vrs, TableKind.spec_coupler]
+    strip, = material.rows
+    assert ("40x5" in strip.name or "40х5" in strip.name)
+    assert (strip.mass_total_kg, strip.group) == (D("24.8"), Group.materials)
+    assert [(r.pos, r.qty, r.uncertain) for r in couplers.rows] == [
+        ("Мф1", 250, False), ("Мф2", None, True), ("Мф3", 215, False),
+    ]
+
+    concrete, = sheets[2].tables
+    assert len(concrete.rows) == 14
+    by_mark = {r.pos: r for r in concrete.rows}
+    column = by_mark["Км3.2"]
+    assert (column.qty, column.volume_m3, column.mass_unit_kg, column.concrete_class, column.uncertain) == (
+        5, D("5.81"), None, None, True,
+    )
+    assert (by_mark["Ст2"].qty, by_mark["Ст2"].volume_m3, by_mark["Ст2"].concrete_class) == (
+        None, D("71.29"), "В30",
+    )
+    rows = [(2, concrete.kind, dict(r.model_dump(), verified=True)) for r in concrete.rows]
+    assert [r["pos"] for _, _, r in eligible_rows(rows)] == ["Ст1", "Ст2", "Ст3", "Ст4", "Ст5"]
+
+    for number, weight in ((4, "1506.4"), (11, "1197.6")):
+        vrs, = [t for t in sheets[number].tables if t.kind == TableKind.vrs]
+        row, = vrs.vrs
+        assert (row.diameter_mm, row.mass_kg) == (25, D(weight))
+        assert any(i.sheet_no == number and "Ø12" in i.message and "неоднозначно" in i.message
+                   for i in doc.issues)
+    assert [len(t.rows) for t in sheets[14].tables if t.kind == TableKind.spec_rebar] == [25, 25]
+    assert not any(i.code == "E114" and "Не удалось разобрать таблицу" in i.message for i in doc.issues)
 
 
 def test_damaged_quantity_does_not_drop_other_rebar_positions(tmp_path):
