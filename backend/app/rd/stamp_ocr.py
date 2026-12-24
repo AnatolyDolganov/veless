@@ -53,7 +53,7 @@ def recognize(exe, page, box, *, psm="11", digits=False, scale=SCALE, alphabet=N
 
 
 def read_general_data_stamp(exe, page, stamp, expected_revision):
-    """Require the printed album code, title, and the two printed number cells."""
+    """Require the printed album code, title, and first-sheet number."""
     w, h = page.rect.width, page.rect.height
     if w < 525 or h < 203:
         return None
@@ -87,13 +87,15 @@ def read_general_data_stamp(exe, page, stamp, expected_revision):
         return None
     # This fallback serves the first general-data sheet only. Other numbers
     # and dotted labels remain the responsibility of the vector parser.
-    if sheet != "1" or not re.fullmatch(r"[1-9][0-9]{0,2}", total):
+    if sheet != "1" or (total and not re.fullmatch(r"[1-9][0-9]{0,2}", total)):
         return None
-    raw = f"Общие данные | Лист {sheet} | Листов {total}"
+    raw = f"Общие данные | Лист {sheet}"
+    if total:
+        raw += f" | Листов {total}"
     if match:
         raw += f" | Ревизия {revision}"
     return stamp.model_copy(update={
-        "sheet_no": 1, "sheets_total": int(total), "title": "Общие данные", "revision": revision,
+        "sheet_no": 1, "sheets_total": int(total) if total else None, "title": "Общие данные", "revision": revision,
         "prov": Provenance(page=stamp.prov.page, bbox=sheet_box, source=Source.ocr,
                            confidence=stamp.prov.confidence, raw=raw),
     })

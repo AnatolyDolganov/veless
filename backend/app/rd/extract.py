@@ -41,6 +41,10 @@ SPEC_COLUMNS = {
 }
 COLUMN_MARK = r"[кk]м?\s*\d+(?:\.\d+)?[а-я]?"
 COLUMN_SPEC = re.compile(rf"спецификация на колонну\s+({COLUMN_MARK})(?!\w)", re.I)
+GENERIC_COLUMN_SPEC = re.compile(
+    r"спецификация к схеме армирования монолитной (?:жб|ж/б|железобетонной) конструкции деталями", re.I,
+)
+COLUMN_CAPTION = re.compile(rf"колонна монолитная\s+({COLUMN_MARK})", re.I)
 COLUMN_HEADING = re.compile(rf"колонна\s+{COLUMN_MARK}", re.I)
 KG_TOTAL = re.compile(r"(\d+(?:[.,]\d+)?)\s*кг", re.I)
 WALL_SPEC = re.compile(r"спецификация на стены\b", re.I)
@@ -355,11 +359,24 @@ def find_grid(title, horizontal, vertical, kind, words):
                 for col in xs
             ):
                 grid = Grid(xs, ys)
-                previous = value(grid.cells(words, ys[-2], top)[0])
+                previous, prior_standard, prior_name, *_ = grid.cells(words, ys[-2], top)
                 pos, standard, name, qty, mass, total = grid.cells(words, top, bottom)
-                current = value(pos)
-                if (re.fullmatch(r"[0-9]{1,6}", previous) and re.fullmatch(r"[0-9]{1,6}", current)
-                        and int(current) == int(previous) + 1
+                prior_mark, mark = canon_mark(value(previous)), canon_mark(value(pos))
+                consecutive = (re.fullmatch(r"[0-9]{1,6}", prior_mark)
+                               and re.fullmatch(r"[0-9]{1,6}", mark)
+                               and int(mark) == int(prior_mark) + 1)
+                # The bottom row can share its closing line with the drawing
+                # frame: the rule extends past the table on both sides.
+                shared_rule = any(abs(yy - bottom) <= EDGE_TOL
+                                  and a < left - EDGE_TOL and b > right + EDGE_TOL
+                                  for yy, a, b in horizontal)
+                matching_rows = (
+                    shared_rule and prior_mark != mark
+                    and all(MARK.fullmatch(p) or REBAR_POSITION.fullmatch(p) for p in (prior_mark, mark))
+                    and value(prior_standard) == value(standard)
+                    and CLASS_RE.search(canon_diameter(value(prior_name)))
+                )
+                if ((consecutive or matching_rows)
                         and re.fullmatch(r"ГОСТ\s+\d+[-–]\d{4}", value(standard))
                         and CLASS_RE.search(canon_diameter(value(name)))
                         and all(number(cell) is not None for cell in (qty, mass, total))):
@@ -1643,6 +1660,19 @@ def read_tables(page, words, lines, index, stamp=None):
             tables.append(table)
             if unread:
                 failed.append((table, "; ".join(unread)))
+    # The specification caption can omit the mark. Require agreement between
+    # a drawing caption and the only element in the sheet's main steel schedule.
+    candidates = [t for t in tables if t.kind == TableKind.spec_rebar and t.rows]
+    if len(candidates) == 1 and GENERIC_COLUMN_SPEC.fullmatch(clean(candidates[0].title_raw)):
+        named = {canon_mark(m[1]).casefold(): canon_mark(m[1]) for line in lines
+                 if (m := COLUMN_CAPTION.fullmatch(clean(line.text)))}
+        scheduled = {canon_mark(r.element_mark).casefold() for t in tables if t.kind == TableKind.vrs
+                     for r in t.vrs if not r.is_subtotal}
+        if len(named) == 1 and named.keys() == scheduled:
+            mark = next(iter(named.values()))
+            for row in candidates[0].rows:
+                if not row.element_mark:
+                    row.element_mark = mark
     mesh_parents = defaultdict(list)
     for table in tables:
         if STAIR_SPEC.fullmatch(clean(table.title_raw)):
