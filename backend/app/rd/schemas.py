@@ -89,6 +89,7 @@ class SpecRow(BaseModel):
     length_variable: bool = False
     qty: Decimal | None = None
     assembly_count: int | None = Field(default=None, gt=0, le=9999)
+    assembly_count_required: bool = False
     unit: str | None = None
     mass_unit_kg: Decimal | None = None
     mass_total_kg: Decimal | None = None

@@ -162,7 +162,9 @@ export function EditRow({ kind, row, onSave, onCancel, busy }) {
   }
   const renderField = ([key, title]) => {
     const change = (v) => setForm((current) => ({ ...current, [key]: v }));
-    return <label key={key}>{kind === 'spec_concrete' && key === 'volume_m3' ? 'Исходный объём, м³' : title}
+    const fieldTitle = kind === 'spec_concrete' && key === 'volume_m3' ? 'Исходный объём, м³'
+      : key === 'assembly_count' && row?.assembly_count_required ? 'Количество одинаковых изделий по проекту' : title;
+    return <label key={key}>{fieldTitle}
       {['uncertain', 'length_is_total', 'length_variable'].includes(key)
         ? <input type="checkbox" checked={!!form[key]} onChange={(e) => change(e.target.checked)} />
         : key === 'group' ? <select value={form[key] || ''} onChange={(e) => change(e.target.value)}>
@@ -191,7 +193,7 @@ export function EditRow({ kind, row, onSave, onCancel, busy }) {
       </>}
       <small>При подтверждении позиция считается проверенной. Материал без класса бетона потребуется уточнить отдельно.</small>
     </fieldset>}
-    {!!additional.length && <details><summary>Другие сохранённые параметры</summary>
+    {!!additional.length && <details open={row?.assembly_count_required || undefined}><summary>Другие сохранённые параметры</summary>
       <div className="rd-fields">{additional.map(renderField)}</div>
     </details>}
     <div className="rd-actions"><button type="submit" className="rd-primary" disabled={busy}>Сохранить</button>
@@ -641,7 +643,8 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
                   {!hasNoteColumn && r.note && r.uncertain && <small>{r.note}</small>}{r.group === 'Материалы' && <small>Справочно, без переноса в объёмы</small>}
                   {r.uncertain && <span className="rd-pill rd-warning">Неопределённо</span>}</td>
                 <td>{label(r.diameter_mm)}</td><td>{r.qty != null ? `${r.qty} ${r.unit || ''}` : '—'}
-                  {r.assembly_count > 1 && <small>На одно изделие · в ВРС ×{r.assembly_count}</small>}</td>
+                  {r.assembly_count_required && !r.assembly_count && <small>На одно изделие · укажите количество изделий</small>}
+                  {r.assembly_count > 1 && <small>На одно изделие · количество изделий: {r.assembly_count}</small>}</td>
                 <td>{hasNoteColumn ? label(r.note) : table.kind === 'spec_concrete' && r.volume_basis
                   ? <>{label(r.volume_total_m3)}<small>{r.volume_basis === 'per_unit'
                     ? `${r.qty} шт. × ${r.volume_unit_m3} м³` : 'Объём на всю позицию'}</small></>

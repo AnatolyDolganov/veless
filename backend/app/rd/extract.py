@@ -51,6 +51,10 @@ KG_TOTAL = re.compile(r"(\d+(?:[.,]\d+)?)\s*кг", re.I)
 WALL_SPEC = re.compile(r"спецификация на стены\b", re.I)
 BEAM_SPEC = re.compile(r"спецификация к (?:схеме )?армировани[яю] балок\b|спецификация на армирование банкеток\b", re.I)
 BEAM_HEADING = re.compile(r"балка\s+монолитная\s+(Бм\s*\d+(?:\.\d+)?[а-я]?)", re.I)
+GENERIC_MONOLITH_SPEC = re.compile(
+    r"спецификация к схеме армирования монолитной (?:жб|ж/б|железобетонной) конструкции", re.I,
+)
+ONE_ELEMENT_NOTE = re.compile(r"спецификация элементов приведена на 1\s*шт\.?", re.I)
 REBAR_LAYOUT = re.compile(r"спецификация к схеме расположения .+\bармирования\b", re.I)
 REBAR_POSITION = re.compile(r"[а-яa-z]{0,5}\d+(?:\.\d+)?[а-яa-z]\*?", re.I)
 BEAM_MARK = re.compile(r"Бм\d+(?:\.\d+)?[а-я]?", re.I)
@@ -811,6 +815,13 @@ def extract_spec(table, grid, words, lines, unread, *, headerless=False, overlay
     column = COLUMN_SPEC.match(clean(table.title_raw))
     wall = WALL_SPEC.match(clean(table.title_raw))
     beam = kind == TableKind.spec_rebar and BEAM_SPEC.match(clean(table.title_raw))
+    generic_beam = kind == TableKind.spec_rebar and GENERIC_MONOLITH_SPEC.fullmatch(clean(table.title_raw))
+    per_element = bool(generic_beam and any(
+        ONE_ELEMENT_NOTE.fullmatch(clean(line.text)) and 0 <= line.y - grid.ys[-1] <= 35
+        and abs(line.box[0] - grid.xs[0]) <= 20 for line in lines
+    ))
+    if per_element:
+        unread.append("спецификация приведена на одно изделие; укажите количество изделий для каждой позиции")
     support = SUPPORT_SPEC.match(clean(table.title_raw))
     counts = {int(m[2]) for line in lines if (m := STAIR_COUNT.fullmatch(clean(line.text)))
               and stair and m[1].casefold() == stair[1].casefold()}
@@ -950,9 +961,13 @@ def extract_spec(table, grid, words, lines, unread, *, headerless=False, overlay
             standards = re.findall(r"ГОСТ\s+\d+-\d{4}", designation)
             if len(standards) == 2 and standards[0] == standards[1]:
                 designation = standards[0]
-        if beam:
-            if BEAM_MARK.fullmatch(short_pos) and not any(raw_cells[1:]):
+        if beam or generic_beam:
+            if (BEAM_MARK.fullmatch(short_pos) and not designation and not any(raw_cells[3:])
+                    and (not name or name.casefold() == Group.details.casefold())):
                 scope = short_pos
+                beam = True
+                if name:
+                    group = Group.details
                 continue
             if not any(raw_cells[3:]) and (heading := BEAM_HEADING.fullmatch(clean(" ".join(raw_cells[:3])))):
                 scope = canon_mark(heading[1])
@@ -984,7 +999,8 @@ def extract_spec(table, grid, words, lines, unread, *, headerless=False, overlay
                                     raw=" | ".join(raw_cells)),
                 ))
                 continue
-        if group_name in {g.value for g in Group if g and g != Group.materials} or "\u0332" in ("".join(raw_cells)):
+        if group_name in {g.value for g in Group if g and g != Group.materials} or (
+                "\u0332" in raw_cells[2] and not designation and not any(raw_cells[3:])):
             found = next((g for g in Group if g and g != Group.materials and g.value.casefold() == group_name.casefold()), None)
             if found is None:
                 return False
@@ -1140,6 +1156,7 @@ def extract_spec(table, grid, words, lines, unread, *, headerless=False, overlay
             pos=short_pos, name=name, designation=clean(designation) or None,
             group=Group.assembly if mesh_parent else group,
             assembly_count=count,
+            assembly_count_required=per_element,
             diameter_mm=int(diameter[1]) if diameter else None, steel_class=canon_class(steel[0]) if steel else None,
             steel_class_raw=steel[0] if steel else None,
             length_mm=int(length[1].replace(" ", "")) if length and not printed_length else None,
@@ -1148,7 +1165,7 @@ def extract_spec(table, grid, words, lines, unread, *, headerless=False, overlay
             element_mark=scope,
             uncertain=bool(missing_volume or missing_class or unclear_volume_basis or unread_quantity or bad_numbers or unlabelled_rebar
                            or shared_rebar_row or UNCERTAIN.search(raw))
-            or bool(stair and (not pos or len(counts) > 1)),
+            or bool(stair and (not pos or len(counts) > 1)) or per_element,
             concrete_class=canon_class(concrete[1]) if concrete else None, concrete_grade=concrete[2] if concrete else None,
             volume_m3=num(m3[1]) if m3 else None, volume_needs_basis=unclear_volume_basis,
             section_mm=(int(dims[1]), int(dims[2])) if dims else None,
