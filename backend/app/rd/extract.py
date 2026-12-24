@@ -1147,7 +1147,8 @@ def extract_spec(table, grid, words, lines, unread, *, headerless=False, overlay
                            or shared_rebar_row or UNCERTAIN.search(raw))
             or bool(stair and (not pos or len(counts) > 1)),
             concrete_class=canon_class(concrete[1]) if concrete else None, concrete_grade=concrete[2] if concrete else None,
-            volume_m3=num(m3[1]) if m3 else None, section_mm=(int(dims[1]), int(dims[2])) if dims else None,
+            volume_m3=num(m3[1]) if m3 else None, volume_needs_basis=unclear_volume_basis,
+            section_mm=(int(dims[1]), int(dims[2])) if dims else None,
             plate_thickness_mm=int(thickness[1]) if thickness else None,
             prov=Provenance(page=table.prov.page, bbox=(grid.xs[0], top, grid.xs[-1], bottom), raw=raw),
         ))

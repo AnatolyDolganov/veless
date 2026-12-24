@@ -17,15 +17,17 @@ SPEC_FIELDS = (
     "group", "element_mark", "parent_pos", "pos", "name", "designation", "concrete_class", "concrete_grade",
     "section_mm", "plate_thickness_mm", "volume_m3", "steel_class", "diameter_mm", "length_mm", "length_variable",
     "qty", "unit", "mass_unit_kg", "mass_total_kg", "note", "uncertain", "verified", "assembly_count",
+    "volume_source_m3", "volume_unit_m3", "volume_basis", "volume_basis_reason",
 )
 NUMBER_FIELDS = {
-    "volume_m3", "qty", "assembly_count", "mass_unit_kg", "mass_total_kg", "diameter_mm", "length_mm", "plate_thickness_mm",
+    "volume_m3", "volume_source_m3", "volume_unit_m3", "qty", "assembly_count", "mass_unit_kg", "mass_total_kg", "diameter_mm", "length_mm", "plate_thickness_mm",
 }
 SPEC_HEADERS = (
     "Группа", "Марка элемента", "Родительская позиция", "Позиция", "Наименование", "Обозначение",
     "Класс бетона", "Марка бетона", "Сечение, мм", "Толщина плиты, мм", "Объём работ по РД (м³)", "Класс стали",
     "Диаметр, мм", "Длина, мм", "Переменная длина", "Количество", "Ед.", "Масса ед., кг",
     "Масса всего, кг", "Примечание", "Неопределённо", "Проверено", "Количество изделий по ВРС",
+    "Исходный объём, м³", "Объём на изделие, м³", "Основание объёма", "Источник подтверждения",
 )
 
 
@@ -65,15 +67,22 @@ def workbook(db, r, order_only):
             if stamp[key] is not None:
                 append(passport, (key, stamp[key], label))
         tables = sheet_tables(db, row["id"])
-        uncertain_parents = {r["pos"] for t in tables for r in t["rows"] if r["uncertain"] or r["length_variable"]}
+        uncertain_parents = {r["pos"] for t in tables for r in t["rows"] if r["uncertain"] or r["length_variable"]
+                             or (r.get("volume_needs_basis") and not r.get("volume_basis"))}
         variable_details = {d["pos"] for t in tables for d in t["details"] if d["variable"]}
         for t in tables:
             for item in t["rows"]:
                 if order_only and (item["uncertain"] or item["length_variable"] or not item["verified"]
+                                   or (item.get("volume_needs_basis") and not item.get("volume_basis"))
                                    or item["parent_pos"] in uncertain_parents or item["pos"] in variable_details
                                    or item["group"] == Group.materials or t["kind"] in ("spec_assembly", "work_quantities")):
                     continue
                 values = [item.get(field) for field in SPEC_FIELDS]
+                values[SPEC_FIELDS.index("volume_source_m3")] = item.get("volume_m3")
+                if item.get("volume_basis"):
+                    values[SPEC_FIELDS.index("volume_m3")] = item.get("volume_total_m3")
+                elif item.get("volume_needs_basis"):
+                    values[SPEC_FIELDS.index("volume_m3")] = None
                 for n, field in enumerate(SPEC_FIELDS):
                     if values[n] is not None and field in NUMBER_FIELDS:
                         values[n] = float(values[n])

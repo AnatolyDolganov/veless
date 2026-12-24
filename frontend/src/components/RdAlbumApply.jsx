@@ -373,7 +373,15 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
       {error && <p className="rd-alert" role="alert">{error}</p>}
       {preview?.already_applied && <p role="status">Эта ревизия уже сохранена в альбоме с такими настройками.</p>}
       {preview && !preview.already_applied && <>
+        {!!preview.volume_reconciliation?.length && <section aria-label="Сверка объёмов бетона">
+          <strong>Сверка с ведомостью</strong><p>Проверьте совпадение состава позиций.</p>
+          {preview.volume_reconciliation.map((r) => <p key={r.label}>{r.label}: рассчитано {r.calculated} м³
+            {r.reference != null && ` · ведомость, лист ${r.reference_sheet}: ${r.reference} м³`}
+            {r.incomplete ? ` · не подтверждено позиций: ${r.incomplete}` : r.difference != null && ` · разница: ${r.difference} м³`}
+            {r.multiple_tables && ' · несколько таблиц, требуется сверка состава'}</p>)}
+        </section>}
         {!!preview.shop_positions?.length && <p>Штучных деталей из РД для отчёта прораба и журнала цеха: {preview.shop_positions.length}.</p>}
+        {!!preview.classless_concrete && <p>Класс бетона не определён для {preview.classless_concrete} поз.: подтверждённый объём доступен в работах, материал потребуется уточнить.</p>}
         {!!rebar.length && <p role="status">Арматура: к добавлению или обновлению — {rebarWrites},
           без изменений — {rebar.length - rebarWrites}. Причины указаны во вкладке «Материалы» предпросмотра.</p>}
         <div className="rd-actions rd-album-actions">
@@ -386,7 +394,7 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
         {tab === 'works' && !rows.length && <p>Нет строк работ для переноса. Проверьте назначения и объёмы спецификаций.</p>}
         <p>Добавить: {preview.counts.create || 0} · Обновить: {preview.counts.update || 0} · Оставить: {preview.counts.skip || 0}
           {preview.counts.remove > 0 && ` · Удалить прежние позиции: ${preview.counts.remove}`}</p>
-        {!!Object.keys(preview.excluded).length && <p className="muted">В альбом не перенесутся: {Object.entries(preview.excluded)
+        {!!Object.keys(preview.excluded).length && <p className="muted">Замечания к переносу: {Object.entries(preview.excluded)
           .map(([key, n]) => `${EXCLUDED[key] || key} — ${n}`).join('; ')}.</p>}
         {!!preview.issues.length && <ul className="rd-alert">{preview.issues.map((issue, i) => <li key={i}>{issue}</li>)}</ul>}
         <div className="rd-actions">

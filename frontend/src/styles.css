@@ -427,12 +427,13 @@ body.ui-simple .detailed { display: none !important; }
   @page { size: A4 portrait; margin: 12mm; }
 }
 
-/* Отдельная страница альбома: основные разделы видны вместе. */
+/* Карточка альбома и вложенные разделы. */
 .album-page { min-width: 0; }
 .album-back { display: inline-block; color: var(--info); font-weight: 650; }
 .album-page-nav { display: flex; flex-wrap: wrap; gap: 8px 18px; padding: 12px 14px;
   background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-sm); }
 .album-page-nav a { color: var(--info); font-weight: 600; }
+.album-page-nav a[aria-current] { color: var(--text); text-decoration: underline; text-underline-offset: 4px; }
 .album-section, .album-extra, #album-progress,
 .album-page .rd-panel[aria-label="Добавление работ из РД"] { scroll-margin-top: 76px; min-width: 0; }
 .album-section-header { margin-bottom: 12px; }
@@ -441,6 +442,12 @@ body.ui-simple .detailed { display: none !important; }
 .album-section > .btn { margin-bottom: 10px; }
 .album-extra summary { cursor: pointer; font-weight: 700; font-size: 1.05rem; }
 .album-extra[open] summary { margin-bottom: 14px; }
+.album-progress-toggle { border: 0; padding: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.album-progress-toggle:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.album-progress-details { padding: 8px 4px; }
+.album-progress-sources { display: flex; flex-wrap: wrap; gap: 12px 28px; margin-top: 10px; }
+.album-progress-sources > div { display: flex; flex-direction: column; gap: 3px; }
+.album-progress-sources span { color: var(--muted, #61738a); }
 .album-page .table-wrap { max-height: none; }
 
 /* Positions that need an engineer to compare PDF and Excel. */

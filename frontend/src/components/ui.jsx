@@ -117,7 +117,7 @@ export function Notice({ kind, title, children }) {
 }
 
 /* --- таблица ------------------------------------------------------------- */
-export function Table({ columns, rows, rowKey = 'id', onRow, foot, compact, empty, className, total, mobileList = false }) {
+export function Table({ columns, rows, rowKey = 'id', onRow, foot, compact, empty, className, total, mobileList = false, renderExpanded, rowTriggerInCells = false }) {
   const { t } = useI18n();
   const cols = (columns || []).filter((c) => !c.hidden);
   const items = rows || [];
@@ -133,11 +133,12 @@ export function Table({ columns, rows, rowKey = 'id', onRow, foot, compact, empt
         </div>
       ));
       return <>
-        {onRow && <Btn onClick={() => onRow(r)}>{t('common.open')}</Btn>}
+        {onRow && !rowTriggerInCells && <Btn onClick={() => onRow(r)}>{t('common.open')}</Btn>}
         {!mobileList && cells.length > 8 ? <ActionSteps>
           <div key="first" className="workflow-cells">{cells.slice(0, 7)}</div>
           <div key="rest" className="workflow-cells">{cells.slice(7)}</div>
-        </ActionSteps> : <div className="workflow-cells">{cells}</div>}
+        </ActionSteps> : <div className="workflow-cells" onClick={rowTriggerInCells && onRow ? () => onRow(r) : undefined}>{cells}</div>}
+        {renderExpanded?.(r, i)}
       </>;
     };
     return (
@@ -165,8 +166,11 @@ export function Table({ columns, rows, rowKey = 'id', onRow, foot, compact, empt
           </tr>
         </thead>
         <tbody>
-          {items.map((r, i) => (
-            <tr key={typeof rowKey === 'function' ? rowKey(r) : (r[rowKey] ?? i)}
+          {items.map((r, i) => {
+            const expanded = renderExpanded?.(r, i);
+            return (
+            <React.Fragment key={typeof rowKey === 'function' ? rowKey(r) : (r[rowKey] ?? i)}>
+            <tr
               className={cx(onRow && 'clickable', r.__cls)}
               onClick={onRow ? () => onRow(r) : undefined}>
               {cols.map((c) => (
@@ -175,7 +179,9 @@ export function Table({ columns, rows, rowKey = 'id', onRow, foot, compact, empt
                 </td>
               ))}
             </tr>
-          ))}
+            {expanded && <tr><td colSpan={cols.length}>{expanded}</td></tr>}
+            </React.Fragment>
+          ); })}
           {!items.length && (
             <tr><td colSpan={cols.length}><Empty>{empty}</Empty></td></tr>
           )}

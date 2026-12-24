@@ -220,6 +220,11 @@ def test_vertical_amendment_preserves_printed_volumes_and_unambiguous_cells():
     assert (column.qty, column.volume_m3, column.mass_unit_kg, column.concrete_class, column.uncertain) == (
         5, D("5.81"), None, None, True,
     )
+    from app.rd.router import edited
+    confirmed = edited(column.model_dump(mode="json"), {
+        "volume_basis": "per_unit", "volume_basis_reason": "Подтверждено по листу 2", "uncertain": False,
+    }, column.prov.model_dump())
+    assert confirmed.volume_unit_m3 == D("5.81") and confirmed.volume_total_m3 == D("29.05")
     assert (by_mark["Ст2"].qty, by_mark["Ст2"].volume_m3, by_mark["Ст2"].concrete_class) == (
         None, D("71.29"), "В30",
     )

@@ -167,6 +167,7 @@ export default function Layout() {
   const [notifOpen, setNotifOpen] = useState(false);
   const [unread, setUnread] = useState(0);
   const loc = useLocation();
+  const assistantAfterContent = loc.pathname === '/daily-headcount' || /^\/structure\/albums\/[^/]+(?:\/[^/]+)?\/?$/.test(loc.pathname);
 
   useEffect(() => onOfflineChange(setOffline), []);
   useEffect(() => {
@@ -258,9 +259,9 @@ export default function Layout() {
         )}
 
         <main className="content">
-          {!mobileScreen && app.hasActionRole && loc.pathname !== '/daily-headcount' && !/^\/structure\/albums\/[^/]+\/?$/.test(loc.pathname) && <AssistantCard />}
+          {!mobileScreen && app.hasActionRole && !assistantAfterContent && <AssistantCard />}
           <Outlet />
-          {!mobileScreen && app.hasActionRole && (loc.pathname === '/daily-headcount' || /^\/structure\/albums\/[^/]+\/?$/.test(loc.pathname)) && <AssistantCard />}
+          {!mobileScreen && app.hasActionRole && assistantAfterContent && <AssistantCard />}
         </main>
       </div>
 

@@ -140,7 +140,7 @@ function Shell() {
           <Route path="/daily-headcount" element={<Require><DailyHeadcount /></Require>} />
           <Route path="/timesheet" element={<Require><WorkersTimesheet /></Require>} />
           <Route path="/structure" element={<Require><Structure /></Require>} />
-          <Route path="/structure/albums/:albumId" element={<Require><AlbumPage /></Require>} />
+          <Route path="/structure/albums/:albumId/:section?" element={<Require><AlbumPage /></Require>} />
           <Route path="/work-places" element={<Navigate to="/structure" replace />} />
           <Route path="/concrete" element={<Require><Concrete /></Require>} />
           <Route path="/rebar" element={<Require><Rebar /></Require>} />
