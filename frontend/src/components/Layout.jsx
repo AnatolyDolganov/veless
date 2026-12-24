@@ -6,6 +6,7 @@ import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { get, post, isOffline, onOfflineChange, dt } from '../api';
 import { useApp } from '../store';
 import { canOpenPage } from '../pageAccess';
+import { mobileNavigation } from '../mobileNavigation';
 import { useI18n } from '../i18n';
 import { Btn, Modal, Badge, cx } from './ui';
 import { flushQueue, listQueue, removeItem, retryItem, clearQueue } from '../offline/queue';
@@ -198,7 +199,7 @@ export default function Layout() {
   }
   const dynamic = app.access?.pages || [];
   const more = { to: '/pages', t: 'nav.pages', ico: ICON.refs };
-  const mobile = (groups[0]?.items || []).slice(0, dynamic.length ? 3 : 4);
+  const mobile = mobileNavigation(groups, { foreman: app.can.foreman, hasCustomPages: dynamic.length > 0 });
   if (dynamic.length) {
     groups.push({ title: 'nav.customPages', items: dynamic.map(({ slug, title }) =>
       ({ to: `/pages/${slug}`, label: title, ico: ICON.refs })) });
@@ -206,7 +207,7 @@ export default function Layout() {
   }
 
   return (
-    <div className={cx("app", workflow && "workflow-shell")}>
+    <div className={cx("app", workflow && "workflow-shell", workflow && mobile.length >= 5 && "workflow-shell-expanded")}>
       <aside className="sidebar">
         <div className="brand">
           <img className="brand-logo" src="/logo.svg" alt={t('app.name')} />
