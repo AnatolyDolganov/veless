@@ -8,7 +8,7 @@ import React, { useEffect, useId, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { del, download, get, nf, patch, post, put, errText, dmy } from '../api';
 import { useApp, useLoad, useToast } from '../store';
-import { ActionSteps, RecordPages, useMobileWorkflow } from '../components/mobileWorkflow';
+import { ActionSteps, RecordPages, useMobileScreen, useMobileWorkflow } from '../components/mobileWorkflow';
 import {
   Area, Badge, Btn, Card, Check, DateInput, Field, Input, Kpi, Loading, Modal, Notice, Num,
   PageHeader, Select, Table,
@@ -153,6 +153,7 @@ function collect(nodes, acc) {
 export default function Structure() {
   const app = useApp();
   const mobile = useMobileWorkflow();
+  const mobileScreen = useMobileScreen();
   const { toast } = useToast();
   const [expanded, setExpanded] = useState({});
   const [zoneForm, setZoneForm] = useState(null);     // null | {zone?, parent_id?}
@@ -160,6 +161,8 @@ export default function Structure() {
   const [albumForm, setAlbumForm] = useState(null);    // null | {album?, section_id?}
   const [siteForm, setSiteForm] = useState(false);
   const pdfOnly = app.role === 'foreman';
+  const compactTree = pdfOnly && mobileScreen;
+  const TreeSteps = compactTree ? React.Fragment : ActionSteps;
 
   const sites = useLoad(() => get('/api/sites'), [pdfOnly], { skip: pdfOnly });
   const tree = useLoad(() => get('/api/object-tree', { include_rd_pdf: true, with_stats: !pdfOnly }), [pdfOnly]);
@@ -186,14 +189,29 @@ export default function Structure() {
     try { await fn(); toast(okText, 'ok'); tree.reload(); }
     catch (e) { toast(errText(e), e && e.status === 409 ? 'warn' : 'err', 9000); tree.reload(); }
   };
-  const toggle = (n) => setExpanded((p) => ({ ...p, [nodeKey(n)]: p[nodeKey(n)] === false }));
-  const isOpen = (n) => expanded[nodeKey(n)] !== false;
+  const toggle = (n) => setExpanded((p) => ({ ...p, [nodeKey(n)]: !(p[nodeKey(n)] ?? !compactTree) }));
+  const isOpen = (n) => expanded[nodeKey(n)] ?? !compactTree;
 
   /* --- рендер узла дерева ------------------------------------------------ */
   const renderNode = (n, nested = true) => {
     const kids = n.children || [];
     const hasKids = kids.length > 0;
     const open = isOpen(n);
+    if (compactTree && n.type !== 'album') {
+      const content = <>
+        <span className="object-tree-branch-arrow" aria-hidden="true">{hasKids ? (open ? '▾' : '▸') : '·'}</span>
+        <b>{n.name}</b>
+        {n.code && <Badge>{n.code}</Badge>}
+        {n.type === 'section' && <span className="tiny muted">альбомов: {kids.length}</span>}
+      </>;
+      return <li key={nodeKey(n)}>
+        {hasKids
+          ? <button type="button" className={`object-tree-node object-tree-branch ${n.type}`}
+            aria-expanded={open} onClick={() => toggle(n)}>{content}</button>
+          : <div className={`object-tree-node object-tree-branch ${n.type}`}>{content}</div>}
+        {hasKids && open && <ul>{kids.map((child) => renderNode(child))}</ul>}
+      </li>;
+    }
     const row = [];
     if (n.type === 'zone') {
       row.push(
@@ -247,7 +265,7 @@ export default function Structure() {
     } else { // album — конечный листик
       row.push(
         <div className="object-tree-node album" key={nodeKey(n)}>
-          <span className="object-tree-spacer" />
+          {!compactTree && <span className="object-tree-spacer" />}
           <span aria-hidden="true">📄</span>
           {pdfOnly ? <b>{n.code}</b> : <Link className="album-leaf" to={`/structure/albums/${n.id}`}>
             <b>{n.code}</b>
@@ -286,7 +304,7 @@ export default function Structure() {
     ...(isOpen(node) ? visibleNodes(node.children || [], [...parents, node.name || node.code]) : []),
   ]);
 
-  const mobileNodes = mobile ? [
+  const mobileNodes = mobile && !compactTree ? [
     ...visibleNodes(data.tree || []),
     ...visibleNodes(data.unattached || [], ['Без привязки к зоне']),
   ] : [];
@@ -301,7 +319,7 @@ export default function Structure() {
           </>
         )} />
 
-      <ActionSteps>
+      <TreeSteps>
       {site && (
         <Card title="Площадка" flat
           right={app.can.admin && (
@@ -316,15 +334,15 @@ export default function Structure() {
         </Card>
       )}
 
-      <div className="grid cols-2" style={{ marginBottom: 12 }}>
+      {!compactTree && <div className="grid cols-2" style={{ marginBottom: 12 }}>
         <Kpi label="Секций / подобъектов" value={counts.sections || 0} />
         <Kpi label="Альбомов РД" value={counts.albums || 0}
           sub="конечные листики древа" />
-      </div>
+      </div>}
 
       <Card title="Древо объекта"
-        subtitle={pdfOnly ? 'Выберите альбом и скачайте актуальный PDF.' : 'Объект → блоки/зоны → секции → альбомы РД. Альбом — конечный листик ветки: клик открывает ведомость объёмов работ.'}>
-        {mobile ? (mobileNodes.length ? <RecordPages label="Древо объекта"
+        subtitle={compactTree ? 'Откройте ветку и выберите альбом.' : pdfOnly ? 'Выберите альбом и скачайте актуальный PDF.' : 'Объект → блоки/зоны → секции → альбомы РД. Альбом — конечный листик ветки: клик открывает ведомость объёмов работ.'}>
+        {mobile && !compactTree ? (mobileNodes.length ? <RecordPages label="Древо объекта"
           items={mobileNodes}
           itemKey={({ node }) => nodeKey(node)} render={({ node, parents }) => (
             <>
@@ -333,8 +351,8 @@ export default function Structure() {
             </>
           )} /> : <Notice kind="warn">Древо пусто.</Notice>) : data.tree && data.tree.length
           ? <ul className="object-tree">{data.tree.map((node) => renderNode(node))}</ul>
-          : <Notice kind="warn">Древо пусто. Добавьте корневую зону.</Notice>}
-        {!mobile && data.unattached && data.unattached.length > 0 && (
+          : (!compactTree || !data.unattached?.length) && <Notice kind="warn">Древо пусто.{!compactTree && ' Добавьте корневую зону.'}</Notice>}
+        {(!mobile || compactTree) && data.unattached && data.unattached.length > 0 && (
           <div style={{ marginTop: 10 }}>
             <div className="tiny muted" style={{ marginBottom: 4 }}>Без привязки к зоне:</div>
             <ul className="object-tree">{data.unattached.map((node) => renderNode(node))}</ul>
@@ -342,7 +360,7 @@ export default function Structure() {
         )}
       </Card>
 
-      </ActionSteps>
+      </TreeSteps>
 
       {zoneForm && (
         <ZoneForm open zone={zoneForm.zone} parentId={zoneForm.parent_id} zones={zones}

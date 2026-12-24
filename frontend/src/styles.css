@@ -358,6 +358,10 @@ table.data.compact th, table.data.compact td { padding: 4px 7px; font-size: 12.5
 .object-tree-node.zone { background: var(--panel-2); }
 .object-tree-node.section { border-left: 3px solid var(--brand); }
 .object-tree-node.album { border-style: dashed; }
+.object-tree-branch { width: 100%; min-height: 44px; font: inherit; color: inherit; background: var(--panel); text-align: left; }
+button.object-tree-branch { cursor: pointer; }
+.object-tree-branch b { flex: 1 1 0; min-width: 0; }
+.object-tree-branch-arrow { flex: 0 0 18px; text-align: center; color: var(--brand); font-size: 18px; }
 .object-tree-toggle, .object-tree-spacer { flex: 0 0 26px; width: 26px; height: 26px; }
 .object-tree-toggle { border: 0; border-radius: 5px; background: transparent;
   color: var(--brand); cursor: pointer; font-size: 16px; }
@@ -365,7 +369,7 @@ table.data.compact th, table.data.compact td { padding: 4px 7px; font-size: 12.5
 .album-leaf { border: 0; padding: 0; background: transparent; color: var(--info);
   cursor: pointer; font: inherit; text-align: left; }
 .album-leaf:hover { text-decoration: underline; }
-.object-tree-toggle:focus-visible, .album-leaf:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
+.object-tree-toggle:focus-visible, .object-tree-branch:focus-visible, .album-leaf:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 @media (max-width: 600px) {
   .object-tree ul { margin-left: 8px; padding-left: 8px; }
   .object-tree-node .btn-row { width: 100%; }
