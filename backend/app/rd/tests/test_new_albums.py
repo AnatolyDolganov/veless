@@ -9,8 +9,9 @@ from openpyxl import load_workbook
 
 from app.rd import repository
 from app.rd.export import workbook
+from app.rd.extract import Grid, Text, extract_spec
 from app.rd.pipeline import parse_document
-from app.rd.schemas import Group, Source, TableKind
+from app.rd.schemas import Group, Provenance, Source, Table, TableKind
 from app.rd.stamp_ocr import tesseract_command
 from app.services.rd_album_import import eligible_rows, shop_positions, source_rows
 
@@ -198,6 +199,52 @@ def test_foundation_amendment_reads_new_layouts_and_flags_conflicting_values(tmp
         revision = repository.revision(db, revision_id)
         assert load_workbook(BytesIO(workbook(db, revision, order_only=False)))["Муфты"].max_row == 9
         assert load_workbook(BytesIO(workbook(db, revision, order_only=True)))["Муфты"].max_row == 6
+
+
+def test_generic_monolith_spec_reads_beam_sections_and_underlined_numbers():
+    # Reproduce the section headers and underlined source cells from the separately issued sheet 5.
+    values = [
+        ("Поз.", "Обозначение", "Наименование", "Кол.", "Масса ед., кг", "Примечание"),
+        ("Бм1.1", "", "Д̲е̲т̲а̲л̲и̲", "", "", ""),
+        ("1", "ГОСТ 34028-2016", "Ø 28 А500СЕ Lобщ(мп)", "206.46", "4.834", "998.03"),
+        ("Д1", "ГОСТ 34028-2016", "Ø 12 А500СЕ L = 2355", "224", "2.1", "470.4̲"),
+        ("Бм1.2̲", "", "Детали", "", "", ""),
+        ("1", "ГОСТ 34028-2016", "Ø 28 А500СЕ Lобщ(мп)", "483", "4.834", "2334.82"),
+        ("Ш6", "ГОСТ 34028-2016", "Ø 10 А240 L = 755", "234", "0.47", "109.98̲"),
+    ]
+    grid = Grid(list(range(0, 601, 100)), list(range(0, (len(values) + 1) * 10, 10)))
+    words = [Text((x + 3, y + 2, x + 20, y + 6), raw)
+             for y, row in zip(grid.ys, values) for x, raw in zip(grid.xs, row) if raw]
+    table = Table(kind=TableKind.spec_rebar,
+                  title_raw="Спецификация к схеме армирования монолитной жб конструкции",
+                  prov=Provenance(page=0, bbox=grid.box))
+    unread = []
+    assert extract_spec(table, grid, words, [], unread)
+    assert not unread
+    assert [(r.element_mark, r.pos, r.qty, r.mass_total_kg) for r in table.rows] == [
+        ("Бм1.1", "1", D("206.46"), D("998.03")), ("Бм1.1", "Д1", 224, D("470.4")),
+        ("Бм1.2", "1", 483, D("2334.82")), ("Бм1.2", "Ш6", 234, D("109.98")),
+    ]
+    assert all(r.group == Group.details and r.prov.bbox and not r.uncertain for r in table.rows)
+    assert "470.4̲" in table.rows[1].prov.raw
+
+    # A nearby source note says the entire table is per one beam. Verification
+    # alone must not turn those values into the quantities of all beams.
+    note = Text((0, grid.ys[-1] + 3, 95, grid.ys[-1] + 10), "Спецификация элементов приведена на 1шт.")
+    unread = []
+    assert extract_spec(table, grid, words, [note], unread)
+    assert any("одно изделие" in finding for finding in unread)
+    assert all(r.assembly_count_required and r.uncertain for r in table.rows)
+    first = dict(table.rows[0].model_dump(), verified=True, id=1, table_id=1)
+    assert not list(eligible_rows([(5, table.kind, first)]))
+    first["uncertain"] = False
+    assert not list(eligible_rows([(5, table.kind, first)]))
+    first["assembly_count"] = 5
+    assert len(list(eligible_rows([(5, table.kind, first)]))) == 1
+    other = dict(table.rows[2].model_dump(), verified=True, id=2, table_id=1)
+    assert [r["element_mark"] for _, _, r in eligible_rows([(5, table.kind, first), (5, table.kind, other)])] == ["Бм1.1"]
+    _, plan, _ = source_rows([(5, table.kind, first), (5, table.kind, other)])
+    assert [p["amount"] for p in plan] == [D("4990.15")]
 
 
 def test_floor35_recovers_independent_panels_and_rows_next_to_conflicts():

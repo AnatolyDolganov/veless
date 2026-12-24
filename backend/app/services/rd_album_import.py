@@ -310,14 +310,17 @@ def normalized_quantity(value):
 
 def eligible_rows(source):
     def key(sheet, kind, row, field):
-        # Equipment positions are numbered independently within each system.
-        return sheet, kind, row.get("element_mark") if kind == TableKind.spec_network else None, row[field]
+        # Equipment systems and per-element beam schedules number positions independently.
+        scoped = kind == TableKind.spec_network or kind == TableKind.spec_rebar and row.get("assembly_count_required")
+        return sheet, kind, row.get("element_mark") if scoped else None, row[field]
 
     blocked_marks = {key(sheet, kind, row, "pos") for sheet, kind, row in source
                      if row.get("group") != Group.materials and (row["uncertain"] or row["length_variable"]
+                         or (row.get("assembly_count_required") and not row.get("assembly_count"))
                          or (row.get("volume_needs_basis") and not row.get("volume_basis")))}
     for sheet, kind, row in source:
         if (row["verified"] and row.get("group") != Group.materials
+                and not (row.get("assembly_count_required") and not row.get("assembly_count"))
                 and not (row.get("volume_needs_basis") and not row.get("volume_basis"))
                 and key(sheet, kind, row, "pos") not in blocked_marks
                 and key(sheet, kind, row, "parent_pos") not in blocked_marks):

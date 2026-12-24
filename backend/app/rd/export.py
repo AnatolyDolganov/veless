@@ -73,6 +73,7 @@ def workbook(db, r, order_only):
         for t in tables:
             for item in t["rows"]:
                 if order_only and (item["uncertain"] or item["length_variable"] or not item["verified"]
+                                   or item.get("assembly_count_required") and not item.get("assembly_count")
                                    or (item.get("volume_needs_basis") and not item.get("volume_basis"))
                                    or item["parent_pos"] in uncertain_parents or item["pos"] in variable_details
                                    or item["group"] == Group.materials or t["kind"] in ("spec_assembly", "work_quantities")):
