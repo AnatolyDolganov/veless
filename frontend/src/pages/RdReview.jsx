@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { del, download, get, patch, post, request, upload } from '../api';
+import { del, download, get, patch, post, request } from '../api';
 import RdAlbumApply from '../components/RdAlbumApply';
 import { RdSketchImage } from '../components/RdSketches';
 import { findingLocation, findingParagraphs, findingText } from './rdFindings';
 import { concreteVolumeProduct, FIELDS, rowFields } from './rdRowFields';
+import { uploadPdf } from './rdUpload';
 import './rdReview.css';
 
 const BASE = '/api/rd';
@@ -19,32 +20,11 @@ const KIND = {
   spec_metal: 'Металлопрокат', spec_network: 'Спецификация материалов', work_quantities: 'Объёмы работ',
   vrs: 'ВРС', vrs_opening: 'ВРС · обрамление', details: 'Ведомость деталей',
 };
-const MiB = 1024 * 1024;
 const hasOcrStamp = (s) => s.stamp?.prov?.source === 'ocr';
 const hasOcrNumber = (s) => hasOcrStamp(s) && (s.sheet_no > 0 || !!s.stamp.sheet_label);
 const sheetLabel = (s) => s.stamp?.sheet_label ? `Лист ${s.stamp.sheet_label}`
   : s.sheet_no > 0 ? `Лист ${s.sheet_no}` : `PDF ${s.page_index + 1}`;
 const label = (value) => value === null || value === undefined || value === '' ? '—' : String(value);
-
-async function uploadPdf(file, onProgress) {
-  if (file.size <= 50 * MiB) return upload(`${BASE}/documents`, file, { compare: true });
-  const { upload_id } = await post(`${BASE}/uploads`, { filename: file.name, size: file.size });
-  const path = `${BASE}/uploads/${upload_id}`;
-  try {
-    let response = { received: 0 };
-    while (response.received < file.size) {
-      const offset = response.received;
-      const body = new FormData();
-      body.append('file', file.slice(offset, offset + 8 * MiB), file.name);
-      response = await request(path, { method: 'PUT', params: { offset, compare: true }, body });
-      onProgress(Math.round(100 * response.received / file.size));
-    }
-    return response;
-  } catch (error) {
-    await del(path).catch(() => {});
-    throw error;
-  }
-}
 
 function FindingsText({ findings, empty = 'Замечаний нет.' }) {
   if (!findings) return <p className="rd-empty" role="status">Загрузка замечаний…</p>;
