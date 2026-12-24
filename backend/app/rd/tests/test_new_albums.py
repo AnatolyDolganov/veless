@@ -9,7 +9,7 @@ from openpyxl import load_workbook
 
 from app.rd import repository
 from app.rd.export import workbook
-from app.rd.extract import Grid, Text, extract_spec
+from app.rd.extract import Grid, Text, extract_spec, mark_preceding_beam_panels
 from app.rd.pipeline import parse_document
 from app.rd.schemas import Group, Provenance, Source, Table, TableKind
 from app.rd.stamp_ocr import tesseract_command
@@ -245,6 +245,54 @@ def test_generic_monolith_spec_reads_beam_sections_and_underlined_numbers():
     assert [r["element_mark"] for _, _, r in eligible_rows([(5, table.kind, first), (5, table.kind, other)])] == ["Бм1.1"]
     _, plan, _ = source_rows([(5, table.kind, first), (5, table.kind, other)])
     assert [p["amount"] for p in plan] == [D("4990.15")]
+
+
+def test_beam_schedule_keeps_shared_marks_and_checks_wrapped_quantities():
+    grid = Grid([0, 50, 150, 250, 300, 350, 400], [0, 30, 60, 90, 120, 150, 180])
+    linear = "Ø 28 А500СЕ Lобщ(мп)"
+    values = [
+        ("Поз.", "Обозначение", "Наименование", "Кол.", "Масса ед., кг", "Примечание"),
+        ("Бм2.6", "", "Детали", "", "", ""),
+        ("Ск1,2,3,4 Ск", "ГОСТ 34028-2016", linear, ("152.63", "75"), "4.834", "737.85"),
+        ("Г2", "ГОСТ 34028-2016", linear, ("561.44", "625"), "4.834", "2714.03"),
+        ("Д64", "ГОСТ 34028-2016", "Ø 12 А500СЕ L = 1940", "5", "1.73", "7.79"),
+        ("Г3", "ГОСТ 34028-2016", linear, ("561.44", "625"), "4.834", "3000"),
+    ]
+    words = []
+    for y, row in zip(grid.ys, values):
+        for x, cell in zip(grid.xs, row):
+            for dy, raw in enumerate(cell if isinstance(cell, tuple) else (cell,)):
+                if raw:
+                    words.append(Text((x + 2, y + 2 + 10 * dy, x + 15, y + 6 + 10 * dy), raw))
+    words.append(Text((280, 122, 292, 126), "4.5"))
+    table = Table(kind=TableKind.spec_rebar,
+                  title_raw="Спецификация к схеме армирования монолитной жб конструкции",
+                  prov=Provenance(page=0, bbox=grid.box))
+    unread = []
+    assert extract_spec(table, grid, words, [], unread)
+    shared, readable, overlaid, unsupported = table.rows
+    assert (shared.pos, shared.qty, shared.mass_total_kg, shared.uncertain) == (
+        "Ск1,2,3,4", D("152.6375"), D("737.85"), True)
+    assert shared.prov.raw.startswith("Ск1,2,3,4 Ск |")
+    assert (readable.pos, readable.qty, readable.uncertain) == ("Г2", D("561.44625"), False)
+    assert [(r.pos, r.qty, r.uncertain) for r in (overlaid, unsupported)] == [
+        ("Д64", None, True), ("Г3", None, True),
+    ]
+    assert any("несколько марок" in message for message in unread)
+
+    # The note belongs to the preceding panel only when the layout and the
+    # uninterrupted sequence of beam marks identify a continuation.
+    right = table.model_copy(deep=True)
+    right.prov.bbox = (414, 0, 814, 100)
+    right.rows = [right.rows[0]]
+    right.rows[0].assembly_count_required = True
+    right.rows[0].element_mark = "Бм2.8"
+    assert not list(mark_preceding_beam_panels([table, right]))
+    right.rows[0].element_mark = "Бм2.7"
+    assert list(mark_preceding_beam_panels([table, right])) == [table]
+    assert all(r.assembly_count_required and r.uncertain for r in table.rows)
+    recovered = dict(readable.model_dump(), verified=True, uncertain=False, id=1, table_id=1)
+    assert not list(eligible_rows([(8, table.kind, recovered)]))
 
 
 def test_floor35_recovers_independent_panels_and_rows_next_to_conflicts():

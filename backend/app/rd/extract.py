@@ -804,6 +804,27 @@ def extract_metal(table, grid, words, horizontal):
     return bool(rows)
 
 
+def beam_quantity(parts, mass_one, mass_total, *, linear):
+    # Overlaid candidates on the same baseline are not consecutive digits.
+    if competing_numbers(parts):
+        first, second = (num(p.text) for p in parts)
+        if first == second:
+            return first
+        if not grouped_thousands(parts):
+            return None
+    if linear and len(parts) == 2 and abs(parts[0].y - parts[1].y) > BASELINE_TOL:
+        # A narrow length column can wrap an engineering decimal after any digit.
+        # Join it only when the published unit and total masses corroborate it.
+        top, bottom = sorted(parts, key=lambda p: p.y)
+        first, last = clean(top.text), clean(bottom.text)
+        if re.fullmatch(r"[0-9]+[.,][0-9]{0,4}", first) and re.fullmatch(r"[0-9]{1,4}", last):
+            length = join_split_number([first, last])
+            if mass_one and mass_total and abs(length * mass_one - mass_total) <= Decimal("0.005"):
+                return length
+            return None
+    return number(parts)
+
+
 def extract_spec(table, grid, words, lines, unread, *, headerless=False, overlay_layers=None):
     kind = table.kind
     group = Group.none
@@ -1040,6 +1061,12 @@ def extract_spec(table, grid, words, lines, unread, *, headerless=False, overlay
             or beam and scope and short_pos == "Ш"
             or re.fullmatch(r"[А-ЯA-Z]", short_pos) and re.search(r"[LЛ]\s*общ", name, re.I)
         )
+        if rebar_detail and beam and scope:
+            # The PDF layer can repeat a prefix alongside a complete range.
+            # Only drop an isolated fragment that repeats the range's own prefix.
+            grouped = re.fullmatch(r"(([а-яa-z]{1,5})\d+(?:\s*,\s*\d+)+)\s+([а-яa-z]{1,5})", clean(pos), re.I)
+            if grouped and canon_mark(grouped[2]).casefold() == canon_mark(grouped[3]).casefold():
+                short_pos = canon_mark(grouped[1])
         marks = short_pos.split(",")
         shared_rebar_row = (rebar_detail and len(marks) > 1
                             and all(MARK.fullmatch(mark) or REBAR_POSITION.fullmatch(mark) for mark in marks))
@@ -1085,6 +1112,11 @@ def extract_spec(table, grid, words, lines, unread, *, headerless=False, overlay
             kg = KG_TOTAL.fullmatch(clean(note))
             if kg:
                 mass_total = num(kg[1])
+        if rebar_detail and generic_beam and beam and scope:
+            qty_parts = vrs_cell(cells[qty_ix], overlay_layers) if overlay_layers else cells[qty_ix]
+            if qty_parts:
+                qty = beam_quantity(qty_parts, mass_one, mass_total,
+                                    linear=bool(re.search(r"[LЛ]\s*общ", name, re.I)))
         unread_quantity = bool(cells[qty_ix] and qty is None)
         bad_quantity = (unread_quantity and kind != TableKind.spec_concrete
                         or qty is None and kind not in (TableKind.spec_concrete, TableKind.spec_embedded))
@@ -1817,6 +1849,9 @@ def read_tables(page, words, lines, index, stamp=None):
             for row in candidates[0].rows:
                 if not row.element_mark:
                     row.element_mark = mark
+    for panel in mark_preceding_beam_panels(candidates):
+        failed.append((panel, "соседняя часть спецификации приведена на одно изделие; "
+                              "сверьте и укажите количество изделий для каждой позиции"))
     mesh_parents = defaultdict(list)
     for table in tables:
         if STAIR_SPEC.fullmatch(clean(table.title_raw)):
@@ -1830,6 +1865,36 @@ def read_tables(page, words, lines, index, stamp=None):
                 if len(matches) == 1:
                     row.parent_pos = matches[0]
     return tables, failed
+
+
+def mark_preceding_beam_panels(tables):
+    def beam_numbers(rows):
+        marks = list(dict.fromkeys(r.element_mark or "" for r in rows))
+        parsed = [re.fullmatch(r"(Бм\d+)\.(\d+)", mark, re.I) for mark in marks]
+        if parsed and all(parsed) and len({m[1].casefold() for m in parsed}) == 1:
+            sequence = [int(m[2]) for m in parsed]
+            if all(b == a + 1 for a, b in zip(sequence, sequence[1:])):
+                return parsed[0][1].casefold(), sequence[0], sequence[-1]
+        return None
+
+    panels = [(t, sequence) for t in tables if t.prov.bbox and t.rows
+              and GENERIC_MONOLITH_SPEC.fullmatch(clean(t.title_raw))
+              and (sequence := beam_numbers(t.rows))]
+    for left, (family, _, last) in panels:
+        if any(r.assembly_count_required for r in left.rows):
+            continue
+        x0, y0, x1, _ = left.prov.bbox
+        for right, (next_family, first, _) in panels:
+            rx0, ry0, rx1, _ = right.prov.bbox
+            if (family == next_family and last + 1 == first
+                    and clean(left.title_raw).casefold() == clean(right.title_raw).casefold()
+                    and 0 <= rx0 - x1 <= 20 and abs(y0 - ry0) <= EDGE_TOL
+                    and abs((x1 - x0) - (rx1 - rx0)) <= EDGE_TOL
+                    and all(r.assembly_count_required for r in right.rows)):
+                for row in left.rows:
+                    row.assembly_count_required = row.uncertain = True
+                yield left
+                break
 
 
 PLACEMENT = re.compile(r"([А-ЯA-Z]?\s*\d+(?:[.]\d+)?\*?)\s*,\s*L\s*=\s*(\d+)(?:\s*\.\.\.\s*(\d+))?", re.I)
