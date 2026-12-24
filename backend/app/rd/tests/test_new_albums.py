@@ -215,7 +215,7 @@ def test_column_revision_links_generic_specs_only_when_caption_matches_schedule(
     doc = parse_document(path)
     sheets = {s.sheet_no: s for s in doc.sheets}
     assert len(doc.sheets) == 15
-    for sheet_no, mark, count in ((10, "Км2.7", 5), (11, "Км2.8", 6), (12, "Км2.9", 4)):
+    for sheet_no, mark, count in ((10, "Км2.7", 6), (11, "Км2.8", 7), (12, "Км2.9", 4)):
         spec, = [t for t in sheets[sheet_no].tables if t.kind == TableKind.spec_rebar]
         assert len(spec.rows) == count
         assert {r.element_mark for r in spec.rows} == {mark}
@@ -235,3 +235,25 @@ def test_outlined_general_sheet_with_no_printed_total():
     assert (first.page_index, first.stamp.title, first.stamp.prov.source) == (1, "Общие данные", Source.ocr)
     assert first.stamp.sheets_total is None
     assert not any(i.code == "E110" and "Лист 1 " in i.message for i in doc.issues)
+
+
+
+def test_rebar_spec_reads_final_marked_row_closed_by_the_sheet_frame():
+    path = ROOT / "2026.11.03 АГА02-03226-001-КЖ-38-РД-РЕВ01.pdf"
+    doc = parse_document(path)
+    expected = {
+        6: ("Ш3", 94, "14.1"),
+        8: ("Ш4", 90, "67.5"),
+        9: ("Х2", 45, "117.9"),
+        10: ("Ш3", 180, "145.8"),
+        11: ("Ш4", 92, "84.64"),
+    }
+    for sheet in doc.sheets:
+        if sheet.sheet_no not in expected:
+            continue
+        spec, = [t for t in sheet.tables if t.kind == TableKind.spec_rebar]
+        row = spec.rows[-1]
+        mark, qty, mass = expected.pop(sheet.sheet_no)
+        assert (row.pos, row.qty, row.mass_total_kg) == (mark, qty, D(mass))
+    assert not expected
+    assert sum(len(t.rows) for sheet in doc.sheets for t in sheet.tables) == 94

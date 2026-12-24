@@ -359,11 +359,24 @@ def find_grid(title, horizontal, vertical, kind, words):
                 for col in xs
             ):
                 grid = Grid(xs, ys)
-                previous = value(grid.cells(words, ys[-2], top)[0])
+                previous, prior_standard, prior_name, *_ = grid.cells(words, ys[-2], top)
                 pos, standard, name, qty, mass, total = grid.cells(words, top, bottom)
-                current = value(pos)
-                if (re.fullmatch(r"[0-9]{1,6}", previous) and re.fullmatch(r"[0-9]{1,6}", current)
-                        and int(current) == int(previous) + 1
+                prior_mark, mark = canon_mark(value(previous)), canon_mark(value(pos))
+                consecutive = (re.fullmatch(r"[0-9]{1,6}", prior_mark)
+                               and re.fullmatch(r"[0-9]{1,6}", mark)
+                               and int(mark) == int(prior_mark) + 1)
+                # The bottom row can share its closing line with the drawing
+                # frame: the rule extends past the table on both sides.
+                shared_rule = any(abs(yy - bottom) <= EDGE_TOL
+                                  and a < left - EDGE_TOL and b > right + EDGE_TOL
+                                  for yy, a, b in horizontal)
+                matching_rows = (
+                    shared_rule and prior_mark != mark
+                    and all(MARK.fullmatch(p) or REBAR_POSITION.fullmatch(p) for p in (prior_mark, mark))
+                    and value(prior_standard) == value(standard)
+                    and CLASS_RE.search(canon_diameter(value(prior_name)))
+                )
+                if ((consecutive or matching_rows)
                         and re.fullmatch(r"ГОСТ\s+\d+[-–]\d{4}", value(standard))
                         and CLASS_RE.search(canon_diameter(value(name)))
                         and all(number(cell) is not None for cell in (qty, mass, total))):
