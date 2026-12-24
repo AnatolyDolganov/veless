@@ -56,7 +56,9 @@ REBAR_POSITION = re.compile(r"[а-яa-z]{0,5}\d+(?:\.\d+)?[а-яa-z]\*?", re.I)
 BEAM_MARK = re.compile(r"Бм\d+(?:\.\d+)?[а-я]?", re.I)
 STARTER_BAR_SPEC = re.compile(r"спецификация (?:к схеме (?:расположения )?выпусков|на выпуски)\b", re.I)
 METAL_PROFILE_SPEC = re.compile(r"спецификация металлопроката\b", re.I)
-SUPPORT_ASSEMBLY = re.compile(r"спецификация на поддерживающий каркас\s+[кk][рp]\s*\d+(?:\.\d+)?", re.I)
+SUPPORT_ASSEMBLY = re.compile(
+    r"спецификация на (?:поддерживающий каркас|поддерживающие каркасы)\s+[кk][рp]\s*\d+(?:\.\d+)?", re.I,
+)
 SUPPORT_SPEC = re.compile(r"спецификация на поддерживающие каркасы\b", re.I)
 SPECIAL_REBAR_SPEC = re.compile(r"спецификация (?:на приямок|к схеме расположения п-образных элементов)\b", re.I)
 STAIR_SPEC = re.compile(
@@ -1019,6 +1021,7 @@ def extract_spec(table, grid, words, lines, unread, *, headerless=False, overlay
         # A letter after a numbered mark identifies a separate detail variant.
         valid_rebar_mark = rebar_detail and (
             REBAR_POSITION.fullmatch(short_pos)
+            or beam and scope and short_pos == "Ш"
             or re.fullmatch(r"[А-ЯA-Z]", short_pos) and re.search(r"[LЛ]\s*общ", name, re.I)
         )
         marks = short_pos.split(",")
@@ -1200,6 +1203,13 @@ def competing_numbers(parts):
             and all(NUMBER.fullmatch(clean(p.text)) for p in parts))
 
 
+def grouped_thousands(parts):
+    left, right = sorted(parts, key=lambda p: p.x)
+    return (left.box[2] <= right.box[0] + EDGE_TOL
+            and re.fullmatch(r"[1-9]\d{0,2}", clean(left.text))
+            and re.fullmatch(r"\d{3}(?:[.,]\d+)?", clean(right.text)))
+
+
 def extract_vrs(table, grid, words, vertical, overlay_layers, unread):
     scope = "opening" if table.kind == TableKind.vrs_opening else "main"
     header = grid.cells(words, grid.ys[0], grid.ys[1])
@@ -1286,10 +1296,16 @@ def extract_vrs(table, grid, words, vertical, overlay_layers, unread):
                                     raw=value(cells[volume_col])),
                 ))
         visible = {n: vrs_cell(cells[n], overlay_layers) for n in cols}
-        numbers = {n: number(visible[n]) for n in cols}
+        def competing_dash_zero(parts):
+            return len(parts) == 2 and {clean(p.text) for p in parts} == {"-", "0"}
+
+        numbers = {n: None if competing_numbers(parts) and not grouped_thousands(parts) else number(parts)
+                   for n, parts in visible.items()}
         for n, (_, _, label) in cols.items():
             if numbers[n] is not None or not visible[n] or value(visible[n]) == "-":
                 continue
+            if competing_dash_zero(visible[n]):
+                continue  # Neither representation declares a nonzero mass.
             # A printed malformed subtotal does not invalidate the other cells.
             raw = value(visible[n])
             if not plate_columns and not competing_numbers(visible[n]) and (
@@ -1596,6 +1612,30 @@ def beam_continuation_grids(lines, words, horizontal, vertical, tables):
                 yield table, panel
 
 
+def side_by_side_rebar_panel(grid, title, horizontal, vertical, words):
+    """Separate adjoining specifications whose two header rules were merged."""
+    header = ("поз.", "обозначение", "наименование", "кол.", "масса ед.,кг", "примечание")
+    if len(grid.xs) != 13 or headings(grid, words) != header * 2:
+        return None
+    mid = grid.xs[6]
+    xs = grid.xs[:7] if title.x < mid else grid.xs[6:]
+    left, right = xs[0], xs[-1]
+    top, header_end = grid.ys[:2]
+    # The panels have independent row heights. Do not reuse the merged rules.
+    rules = sorted({y for y, a, b in horizontal if header_end + EDGE_TOL < y <= grid.ys[-1] + EDGE_TOL
+                    and abs(a - left) <= EDGE_TOL and abs(b - right) <= EDGE_TOL})
+    if len(rules) < 2:
+        return None
+    # The last row can close on the drawing frame instead of a table-width rule.
+    end = grid.ys[-1]
+    if (abs((end - rules[-1]) - (rules[-1] - rules[-2])) <= EDGE_TOL
+            and any(abs(y - end) <= EDGE_TOL and a <= left and b >= right for y, a, b in horizontal)
+            and all(any(abs(x - col) <= EDGE_TOL and start <= rules[-1] + EDGE_TOL
+                        and stop >= end - EDGE_TOL for x, start, stop in vertical) for col in xs)):
+        rules.append(end)
+    return Grid(xs, [top, header_end, *rules])
+
+
 def read_tables(page, words, lines, index, stamp=None):
     if stamp and stamp.prov.raw and APPENDIX_CODE.fullmatch(clean(stamp.prov.raw).translate(DASHES)):
         horizontal, vertical = vector_edges(page)
@@ -1642,6 +1682,7 @@ def read_tables(page, words, lines, index, stamp=None):
         return patches, spans
 
     tables, failed = [], []
+    split_panels = set()
     variants = Counter()
     for title, kind in anchors:
         if any(x0 <= title.x <= x1 and y0 <= title.y <= y1 for x0, y0, x1, y1 in index_boxes):
@@ -1659,6 +1700,11 @@ def read_tables(page, words, lines, index, stamp=None):
                 else find_grid(title, horizontal, vertical, kind, words))
         if grid:
             grid = trim_frame(grid, kind, words)
+            if kind == TableKind.spec_rebar and (panel := side_by_side_rebar_panel(grid, title, horizontal, vertical, words)):
+                grid = panel
+                if grid.box in split_panels:
+                    continue
+                split_panels.add(grid.box)
             if kind == TableKind.spec_assembly and is_linear_frame_schedule(title.text, grid, words):
                 kind = TableKind.spec_rebar
         raw = title.text

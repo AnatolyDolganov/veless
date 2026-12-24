@@ -200,6 +200,36 @@ def test_foundation_amendment_reads_new_layouts_and_flags_conflicting_values(tmp
         assert load_workbook(BytesIO(workbook(db, revision, order_only=True)))["Муфты"].max_row == 6
 
 
+def test_floor35_recovers_independent_panels_and_rows_next_to_conflicts():
+    doc = parse_document(ROOT / "АГА02-03226-001-КЖ-35-РД.pdf")
+    assert (doc.cipher_norm, doc.revision, len(doc.sheets)) == ("АГА02-03226-001-КЖ-35-РД", "04", 17)
+    sheets = {sheet.sheet_no: sheet for sheet in doc.sheets}
+
+    parts, = [t for t in sheets[3].tables if t.kind == TableKind.spec_assembly]
+    assert [(r.pos, r.parent_pos, r.qty, r.length_mm, r.mass_unit_kg) for r in parts.rows] == [
+        ("а", "Кр1", 3, 1000, D("1.578")), ("б", "Кр1", 6, 515, D("0.813")),
+        ("в", "Кр1", 3, 500, D("0.789")),
+    ]
+    steel, = [t for t in sheets[3].tables if t.kind == TableKind.vrs]
+    assert len(steel.vrs) == 23
+    assert next(r for r in steel.vrs if r.element_mark == "Пп1" and r.diameter_mm == 16).mass_kg == D("36613.31")
+    assert not any(r.element_mark == "Пп1" and r.is_subtotal and r.mass_kg for r in steel.vrs)
+    assert any(i.sheet_no == 3 and "36613,31 1" in i.message for i in doc.issues)
+
+    beams, = [t for t in sheets[5].tables if t.kind == TableKind.spec_rebar]
+    assert len(beams.rows) == 30
+    bar = next(r for r in beams.rows if r.pos == "Ш")
+    assert (bar.element_mark, bar.length_mm, bar.qty, bar.mass_total_kg) == ("Бм1.2", 755, 1410, D("662.7"))
+
+    left, right = [t for t in sheets[11].tables if t.kind == TableKind.spec_rebar]
+    assert left.prov.bbox[2] == right.prov.bbox[0]
+    assert (len(left.rows), len(right.rows)) == (38, 20)
+    assert (left.rows[0].qty, left.rows[1].qty) == (D("11986.53"), D("6515.775"))
+    assert (left.rows[-1].pos, left.rows[-1].qty, left.rows[-1].mass_total_kg) == ("Д8", 18, D("120.6"))
+    assert (right.rows[0].pos, right.rows[0].qty, right.rows[-1].pos) == ("Д9", 6, "Вп10")
+    assert not any("Не удалось разобрать таблицу" in i.message for i in doc.issues)
+
+
 def test_vertical_amendment_preserves_printed_volumes_and_unambiguous_cells():
     doc = parse_document(VERTICAL_AMENDMENT)
     assert (doc.revision, len(doc.sheets)) == ("01", 20)
