@@ -14,7 +14,7 @@ PAGE_READS = {
     "/daily-headcount": ("/headcount/daily-dashboard",),
     "/timesheet": ("/headcount/timesheet", "/headcount/timesheet/export"),
     "/structure": ("/sites", "/sites/{sid}", "/object-tree", "/work-places", "/work-places/albums",
-                   "/work-places/albums/{aid}", "/work-places/constructions"),
+                   "/work-places/albums/{aid}", "/work-places/albums/{aid}/rd-pdf", "/work-places/constructions"),
     "/concrete": ("/concrete", "/concrete/summary", "/concrete/export"),
     "/rebar": ("/rebar/kpi", "/rebar/albums", "/rebar/positions", "/rebar/positions/{pid}",
                "/rebar/materials", "/rebar/facets", "/rebar/export", "/rebar/shop/kpi",

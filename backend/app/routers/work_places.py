@@ -8,12 +8,13 @@ from __future__ import annotations
 from typing import Annotated
 from decimal import Decimal
 from pathlib import PurePosixPath
+import re
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -27,6 +28,7 @@ from ..models import (
     AlbumProgressLayout,
     AlbumRdPublication,
     AlbumWorkItem,
+    AccessRole,
     ConcreteStructure,
     DrawingAlbum,
     ExcelHistoryRow,
@@ -43,6 +45,8 @@ from ..models import (
 )
 from ..schemas import AlbumIn, AlbumReferenceIn, AlbumWorkCreate, AlbumWorkItemIn, SectionIn
 from ..security import EDIT_REF_ROLES, current_user, require_roles
+from ..page_access import can_open_role_page
+from ..page_mode_upgrade import normalize_page_modes
 from ..services import album_import, album_constructions, album_progress, rd_album_import
 from ..services.album_pdf_plan import forget_rows, row_ids
 from ..services.catalog_identity import material_identity
@@ -349,14 +353,24 @@ def _album_stats_map(db: Session, album_ids: list[int]) -> dict[int, dict]:
     return out
 
 
+def ensure_structure_access(db, user):
+    role_code = getattr(user, "role", user.effective_role)
+    role = db.get(AccessRole, role_code)
+    rules = normalize_page_modes(role.page_modes) if role else {}
+    if not can_open_role_page(role_code, rules, "/structure"):
+        raise HTTPException(403, "Древо объекта недоступно для этой роли")
+
+
 @router.get("/object-tree")
 def object_tree(db: DbDep, user=Depends(current_user), site_id: int | None = None,
-                with_stats: bool = True, include_inactive: bool = False):
+                with_stats: bool = True, include_inactive: bool = False, include_rd_pdf: bool = False):
     """Единое древо объекта: зоны (ветки) → секции (уровень) → альбомы РД (листики).
 
     Альбом — конечный листик ветки; у листика краткая сводка (бетон/арматура/
     число позиций ведомости). Секции и альбомы без привязки попадают в `unattached`.
     """
+    if include_rd_pdf:
+        ensure_structure_access(db, user)
     site = find_work_site(db, site_id)
     can_edit = user.effective_role in EDIT_REF_ROLES
     if not site:
@@ -372,6 +386,9 @@ def object_tree(db: DbDep, user=Depends(current_user), site_id: int | None = Non
     zones = list(db.scalars(zq.order_by(Zone.sort_order, Zone.id)).all())
     sections = list(db.scalars(sq.order_by(Section.sort_order, Section.id)).all())
     albums = list(db.scalars(aq.order_by(DrawingAlbum.sort_order, DrawingAlbum.code)).all())
+
+    pdf_albums = dict(db.execute(select(AlbumRdPublication.album_id, AlbumRdPublication.revision).where(
+        AlbumRdPublication.album_id.in_([a.id for a in albums]))).all()) if include_rd_pdf else {}
 
     stats = _album_stats_map(db, [a.id for a in albums]) if with_stats else {}
     history = tree_history(db, site.id, albums, pdf_stats=stats) if with_stats else {}
@@ -411,6 +428,9 @@ def object_tree(db: DbDep, user=Depends(current_user), site_id: int | None = Non
              "section_id": a.section_id, "former_codes": a.former_codes or [],
              "issued_at": a.issued_at.isoformat() if a.issued_at else None,
              "is_active": a.is_active, "children": []}
+        if include_rd_pdf:
+            n["has_rd_pdf"] = a.id in pdf_albums
+            n["rd_pdf_revision"] = pdf_albums.get(a.id)
         if with_stats:
             n.update(stats.get(a.id, {}))
             if a.id in history and history[a.id]["has_history"]:
@@ -458,6 +478,24 @@ def object_tree(db: DbDep, user=Depends(current_user), site_id: int | None = Non
         "tree": roots, "unattached": unattached, "can_edit": can_edit,
         "counts": {"zones": len(zones), "sections": len(sections), "albums": len(albums)},
     }
+
+
+@router.get("/work-places/albums/{aid}/rd-pdf")
+def album_rd_pdf(aid: int, db: DbDep, user=Depends(current_user)):
+    """Download the PDF whose approved revision was applied to this album."""
+    from ..rd import repository as rd
+
+    ensure_structure_access(db, user)
+    album = get_or_404(db, DrawingAlbum, aid, "Альбом")
+    publication = db.get(AlbumRdPublication, album.id)
+    if not publication or not re.fullmatch(r"[a-f0-9]{64}", publication.file_sha256 or ""):
+        raise HTTPException(404, "Актуальный PDF альбома не найден")
+    path = rd.pdf_path(publication.file_sha256)
+    if not path.is_file():
+        raise HTTPException(404, "Файл PDF не найден на сервере")
+    filename = re.sub(r"[\\/\x00-\x1f\x7f]", "_", album.code) + ".pdf"
+    return FileResponse(path, media_type="application/pdf", filename=filename,
+                        headers={"Cache-Control": "private, no-store"})
 
 
 def _boq_item_dict(it: AlbumWorkItem, db: Session) -> dict:

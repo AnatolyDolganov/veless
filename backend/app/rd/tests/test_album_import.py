@@ -1442,12 +1442,18 @@ def test_archive_published_pdf_keeps_applied_album_and_its_source(env):
     rid = save_revision(doc, "committed")
     rd_url = f"/api/rd/revisions/{rid}"
     album_url = "/api/work-places/albums/1"
+    pdf_url = album_url + "/rd-pdf"
+    stored_pdf = staging.pdf_path(doc.file_sha256)
+    stored_pdf.parent.mkdir(parents=True, exist_ok=True)
+    stored_pdf.write_bytes(PLATE_SAMPLE.read_bytes())
+    assert api.get(pdf_url).status_code == 404
     sources = album_url + "/rd-import"
     assert api.get(sources).json()["revisions"][0]["id"] == rid
     opts = {"concrete_work_id": 1}
     preview = api.post(route(rid, "preview"), json=opts).json()
     assert preview["can_apply"], preview
     assert api.post(route(rid, "apply"), json=dict(opts, token=preview["token"])).status_code == 200
+    assert api.get(pdf_url).content == PLATE_SAMPLE.read_bytes()
     before = api.get(album_url).json()
     sketches = api.get(album_url + "/rd-sketches").json()
     comments = api.get(album_url + "/rd-comments").json()
@@ -1457,6 +1463,7 @@ def test_archive_published_pdf_keeps_applied_album_and_its_source(env):
     assert api.post(rd_url + "/archive").status_code == 403
     role.effective_role = "engineer"
     assert api.post(rd_url + "/archive").json() == {"archived": True}
+    assert api.get(pdf_url).content == PLATE_SAMPLE.read_bytes()
     assert api.post(rd_url + "/archive").json() == {"archived": True}
     assert api.get("/api/rd/documents").json() == []
     assert api.get("/api/rd/documents", params={"archived": True}).json()[0]["id"] == rid

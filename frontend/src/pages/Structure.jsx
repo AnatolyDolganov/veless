@@ -6,7 +6,7 @@
 import { Translate } from '../i18n';
 import React, { useEffect, useId, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
-import { del, get, nf, patch, post, put, errText, dmy } from '../api';
+import { del, download, get, nf, patch, post, put, errText, dmy } from '../api';
 import { useApp, useLoad, useToast } from '../store';
 import { ActionSteps, RecordPages, useMobileWorkflow } from '../components/mobileWorkflow';
 import {
@@ -159,9 +159,10 @@ export default function Structure() {
   const [sectionForm, setSectionForm] = useState(null); // null | {section?, zone_id?}
   const [albumForm, setAlbumForm] = useState(null);    // null | {album?, section_id?}
   const [siteForm, setSiteForm] = useState(false);
+  const pdfOnly = app.role === 'foreman';
 
-  const sites = useLoad(() => get('/api/sites'), []);
-  const tree = useLoad(() => get('/api/object-tree'), []);
+  const sites = useLoad(() => get('/api/sites'), [pdfOnly], { skip: pdfOnly });
+  const tree = useLoad(() => get('/api/object-tree', { include_rd_pdf: true, with_stats: !pdfOnly }), [pdfOnly]);
 
   if (sites.loading || tree.loading) return <Loading />;
   if (sites.error || tree.error) return (
@@ -248,9 +249,9 @@ export default function Structure() {
         <div className="object-tree-node album" key={nodeKey(n)}>
           <span className="object-tree-spacer" />
           <span aria-hidden="true">📄</span>
-          <Link className="album-leaf" to={`/structure/albums/${n.id}`}>
+          {pdfOnly ? <b>{n.code}</b> : <Link className="album-leaf" to={`/structure/albums/${n.id}`}>
             <b>{n.code}</b>
-          </Link>
+          </Link>}
           {n.name && <span className="muted">{n.name}</span>}
           {n.kind && <Badge kind="brand">{n.kind}</Badge>}
           {n.boq_lines > 0 && <Badge kind="ok">ВОР: {n.boq_lines}</Badge>}
@@ -258,6 +259,12 @@ export default function Structure() {
           {n.rebar_positions > 0 && <span className="tiny muted">арм. {n.rebar_positions} поз.</span>}
           <MaterialHistory stats={n.excel_history} compact />
           {!n.is_active && <Badge kind="err">неактивен</Badge>}
+          {n.has_rd_pdf ? <span className="btn-row">
+            <Btn sm aria-label={`Скачать PDF альбома ${n.code}`} onClick={async () => {
+              try { await download(`/api/work-places/albums/${n.id}/rd-pdf`, undefined, `${n.code}.pdf`); }
+              catch (e) { toast(`Не удалось скачать PDF: ${errText(e)}`, 'err'); }
+            }}>Скачать PDF{n.rd_pdf_revision ? ` · рев. ${n.rd_pdf_revision}` : ''}</Btn>
+          </span> : <span className="tiny muted">PDF не перенесён</span>}
           {canEdit && (
             <span className="btn-row" style={{ marginLeft: 'auto' }}>
               <Link className="btn sm" to={`/structure/albums/${n.id}`}>Открыть</Link>
@@ -316,7 +323,7 @@ export default function Structure() {
       </div>
 
       <Card title="Древо объекта"
-        subtitle="Объект → блоки/зоны → секции → альбомы РД. Альбом — конечный листик ветки: клик открывает ведомость объёмов работ.">
+        subtitle={pdfOnly ? 'Выберите альбом и скачайте актуальный PDF.' : 'Объект → блоки/зоны → секции → альбомы РД. Альбом — конечный листик ветки: клик открывает ведомость объёмов работ.'}>
         {mobile ? (mobileNodes.length ? <RecordPages label="Древо объекта"
           items={mobileNodes}
           itemKey={({ node }) => nodeKey(node)} render={({ node, parents }) => (
@@ -382,8 +389,10 @@ export default function Structure() {
  * Панель альбома: краткая информация + ведомость объёмов работ (ВОР)
  * ------------------------------------------------------------------ */
 export function AlbumPage() {
+  const app = useApp();
   const { albumId, section } = useParams();
   const location = useLocation();
+  if (app.role === 'foreman') return <Navigate replace to="/structure" />;
   const legacy = { '#album-works': 'works', '#album-materials': 'materials', '#album-rd': 'rd',
     '#album-sketches': 'sketches', '#album-comments': 'comments' };
   if (!section && legacy[location.hash]) {
