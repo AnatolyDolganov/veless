@@ -41,6 +41,10 @@ SPEC_COLUMNS = {
 }
 COLUMN_MARK = r"[кk]м?\s*\d+(?:\.\d+)?[а-я]?"
 COLUMN_SPEC = re.compile(rf"спецификация на колонну\s+({COLUMN_MARK})(?!\w)", re.I)
+GENERIC_COLUMN_SPEC = re.compile(
+    r"спецификация к схеме армирования монолитной (?:жб|ж/б|железобетонной) конструкции деталями", re.I,
+)
+COLUMN_CAPTION = re.compile(rf"колонна монолитная\s+({COLUMN_MARK})", re.I)
 COLUMN_HEADING = re.compile(rf"колонна\s+{COLUMN_MARK}", re.I)
 KG_TOTAL = re.compile(r"(\d+(?:[.,]\d+)?)\s*кг", re.I)
 WALL_SPEC = re.compile(r"спецификация на стены\b", re.I)
@@ -1643,6 +1647,19 @@ def read_tables(page, words, lines, index, stamp=None):
             tables.append(table)
             if unread:
                 failed.append((table, "; ".join(unread)))
+    # The specification caption can omit the mark. Require agreement between
+    # a drawing caption and the only element in the sheet's main steel schedule.
+    candidates = [t for t in tables if t.kind == TableKind.spec_rebar and t.rows]
+    if len(candidates) == 1 and GENERIC_COLUMN_SPEC.fullmatch(clean(candidates[0].title_raw)):
+        named = {canon_mark(m[1]).casefold(): canon_mark(m[1]) for line in lines
+                 if (m := COLUMN_CAPTION.fullmatch(clean(line.text)))}
+        scheduled = {canon_mark(r.element_mark).casefold() for t in tables if t.kind == TableKind.vrs
+                     for r in t.vrs if not r.is_subtotal}
+        if len(named) == 1 and named.keys() == scheduled:
+            mark = next(iter(named.values()))
+            for row in candidates[0].rows:
+                if not row.element_mark:
+                    row.element_mark = mark
     mesh_parents = defaultdict(list)
     for table in tables:
         if STAIR_SPEC.fullmatch(clean(table.title_raw)):

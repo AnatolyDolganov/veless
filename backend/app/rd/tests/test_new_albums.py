@@ -208,3 +208,30 @@ def test_slab_revision_recovers_rebar_panels_and_frame_without_guessing_marks():
     assert [row.volume_m3 for row in overview.rows] == [D("522.14"), D("681.14")]
     assert [r.mass_kg for r in overview.vrs if r.subtotal_label == "Всего"] == [D("180364.12"), D("168061.5")]
     assert any(i.sheet_no == 1 and "закладных и проката" in i.message for i in doc.issues)
+
+
+def test_column_revision_links_generic_specs_only_when_caption_matches_schedule():
+    path = ROOT / "2026.11.03 АГА02-03226-001-КЖ-38-РД-РЕВ01.pdf"
+    doc = parse_document(path)
+    sheets = {s.sheet_no: s for s in doc.sheets}
+    assert len(doc.sheets) == 15
+    for sheet_no, mark, count in ((10, "Км2.7", 5), (11, "Км2.8", 6), (12, "Км2.9", 4)):
+        spec, = [t for t in sheets[sheet_no].tables if t.kind == TableKind.spec_rebar]
+        assert len(spec.rows) == count
+        assert {r.element_mark for r in spec.rows} == {mark}
+    wall, = [t for t in sheets[13].tables if t.kind == TableKind.spec_rebar]
+    assert len(wall.rows) == 21 and all(r.element_mark is None for r in wall.rows)
+    spec, = [t for t in sheets[3].tables if t.kind == TableKind.spec_rebar]
+    assert spec.rows[0].mass_total_kg == D("35.13")
+    assert any(i.sheet_no == 3 and i.code == "E104" for i in doc.issues)
+
+
+def test_outlined_general_sheet_with_no_printed_total():
+    if not tesseract_command():
+        pytest.skip("Tesseract with rus and eng is required for real stamp OCR")
+    path = ROOT / "2026.11.03 АГА02-03226-001-КЖ-38-РД-РЕВ01.pdf"
+    doc = parse_document(path, ocr_stamps=True)
+    first, = [s for s in doc.sheets if s.sheet_no == 1]
+    assert (first.page_index, first.stamp.title, first.stamp.prov.source) == (1, "Общие данные", Source.ocr)
+    assert first.stamp.sheets_total is None
+    assert not any(i.code == "E110" and "Лист 1 " in i.message for i in doc.issues)
