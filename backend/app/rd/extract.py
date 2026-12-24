@@ -24,6 +24,7 @@ EDGE_TOL = 0.65
 BASELINE_TOL = 1.5
 EMBEDDED_TITLE = "спецификация на закладную деталь"
 COUPLER_TITLE = "спецификация на муфты"
+COUPLER_SUMMARY = "ведомость расхода муфт"
 TABLE_PREFIXES = (
     ("ведомость расхода стали на обрамление", TableKind.vrs_opening),
     ("ведомость расхода стали", TableKind.vrs),
@@ -78,6 +79,10 @@ REVISION = re.compile(r"(?:ревизи[яи]|рев)\s*(\d+(?:\s*[-–]\s*\d+)?
 CONCRETE = re.compile(r"Бетон\s*([BВ]\s*\d+(?:[.,]\d+)?)\s*(W\s*\d+\s*F\s*\d+)?", re.I)
 CONCRETE_GRADE = re.compile(r"(?:^|[,;]\s*)([BВ]\s*\d+(?:[.,]\d+)?)\s*(W\s*\d+\s*F\s*\d+)?$", re.I)
 VOLUME_M3 = re.compile(r"(\d+[.,]\d+|\d+)\s*м[³3]")
+DASH = re.compile(r"[-–—]")
+FOUNDATION_HEADERS = ("марка", "обозначение", "наименование", "масса, ед.кг", "примечание")
+LINEAR_FRAME_HEADERS = ("поз.", "обозначение", "наименование", "кол.", "масса ед., кг", "примечание")
+LINEAR_STOCK = re.compile(r"\b[LЛ]\s*=\s*(?:м\.\s*п|п\.\s*м)\.", re.I)
 
 
 @dataclass(frozen=True)
@@ -131,6 +136,11 @@ def value(parts: list[Text]) -> str:
             baselines.append([])
         baselines[-1].append(p)
     return "\n".join(" ".join(p.text for p in sorted(line, key=lambda w: w.x)) for line in baselines)
+
+
+def headings(grid, words):
+    return tuple(clean(value(cell).replace("-\n", "").replace("\n", " ")).casefold()
+                 for cell in grid.cells(words, *grid.ys[:2]))
 
 
 def number(parts: list[Text]) -> Decimal | None:
@@ -420,7 +430,7 @@ def title_kind(line):
         return None
     if s == "ведомость расхода":
         return TableKind.vrs
-    if s == "ведомость расхода муфт" or re.match(r"спецификация муфт\b", s):
+    if s == COUPLER_SUMMARY or re.match(r"спецификация муфт\b", s):
         return TableKind.spec_coupler
     if PREPARATION_SPEC.fullmatch(s):
         return TableKind.spec_concrete
@@ -435,7 +445,7 @@ def title_kind(line):
     if re.fullmatch(
         r"спецификация к схеме расположения (?:"
         r"(?:фонового нижнего|нижнего дополнительного|верхнего фонового|верхнего дополнительного) "
-        r"арм[и]?рования|п-образных деталей) фпм\d+(?:\.\d+)?", s
+        r"арм[и]?рования|п-образных (?:деталей|стержней)) фпм\d+(?:\.\d+)?", s
     ):
         return TableKind.spec_rebar
     if FOUNDATION_LAYOUT.fullmatch(s):
@@ -456,6 +466,14 @@ def title_kind(line):
     if ratio(s.split(" ", 1)[0], "спецификация") >= 85 and "армирован" in s:
         return TableKind.spec_rebar
     return None
+
+
+def is_linear_frame_schedule(title, grid, words):
+    if clean(title).casefold() != "спецификация на каркасы" or headings(grid, words) != LINEAR_FRAME_HEADERS:
+        return False
+    rows = [cells for top, bottom in zip(grid.ys[1:], grid.ys[2:])
+            if any(cells := grid.cells(words, top, bottom))]
+    return bool(rows) and all(LINEAR_STOCK.search(value(cells[2])) for cells in rows)
 
 
 def stamp_from(lines, page, index, filename, *, words=(), use_filename_code=True):
@@ -828,27 +846,35 @@ def extract_spec(table, grid, words, lines, unread, *, headerless=False):
     outcomes = []
     anchor = kind == TableKind.spec_anchor
     assembly = kind == TableKind.spec_assembly and not foundation
-    if len(grid.xs) != (7 if foundation else SPEC_COLUMNS[kind] + 1):
+    # Some layout schedules put the volume in the note and omit the quantity column.
+    without_qty = kind == TableKind.spec_concrete and headings(grid, words) == FOUNDATION_HEADERS
+    if not without_qty and len(grid.xs) != (7 if foundation else SPEC_COLUMNS[kind] + 1):
         return False
-    if kind == TableKind.spec_coupler and clean(table.title_raw).casefold() == "ведомость расхода муфт":
-        header = [clean(value(cell).replace("\n", " ")).casefold()
-                  for cell in grid.cells(words, *grid.ys[:2])]
-        if header[:4] != ["поз.", "наименование", "обозначение", "кол."]:
+    if kind == TableKind.spec_coupler and clean(table.title_raw).casefold() == COUPLER_SUMMARY:
+        if headings(grid, words)[:4] != ("поз.", "наименование", "обозначение", "кол."):
             return False
         rows = []
+        has_printed_marks = False
         for top, bottom in zip(grid.ys[1:], grid.ys[2:]):
             cells = grid.cells(words, top, bottom)
             pos, standard, name, *_ = map(value, cells)
+            pos = canon_mark(pos)
             diameter = re.search(r"Ø(\d+)", canon_diameter(name))
             qty = number(cells[3])
-            if not standard or not diameter or qty is None or any(cells[4:]) or pos not in ("-", "—"):
+            named = bool(MARK.fullmatch(pos))
+            if not standard or not diameter or qty is None or any(cells[4:]) or not (named or DASH.fullmatch(pos)):
                 return False
+            has_printed_marks |= named
             rows.append(SpecRow(
-                pos=f"Ø{diameter[1]}", name=name, designation=standard,
+                pos=pos if named else f"Ø{diameter[1]}", name=name, designation=standard,
                 diameter_mm=int(diameter[1]), qty=qty, unit="шт",
                 prov=Provenance(page=table.prov.page, bbox=(grid.xs[0], top, grid.xs[-1], bottom),
                                 raw=" | ".join(map(value, cells))),
             ))
+        if has_printed_marks:
+            # A marked album summary is a reference for checking the detail schedules.
+            for row in rows:
+                row.group = Group.materials
         table.rows = rows
         return bool(rows)
     anchor_total = None
@@ -876,6 +902,8 @@ def extract_spec(table, grid, words, lines, unread, *, headerless=False):
         overlay = split_overlaid_spec(grid, words, top, bottom, cells) if kind == TableKind.spec_rebar else None
         row_spans.extend((top, bottom, row) for row in (overlay if overlay else [cells]))
     for row_index, (top, bottom, cells) in enumerate(row_spans, 1):
+        if without_qty:
+            cells = [*cells[:3], [], *cells[3:]]
         raw_cells = list(map(value, cells))
         if not any(raw_cells):
             continue
@@ -1016,43 +1044,56 @@ def extract_spec(table, grid, words, lines, unread, *, headerless=False):
         if mesh_area and mass_one is None:
             # Do not join punctuation without digits to a printed mesh weight.
             mass_one = number([p for p in cells[unit_ix] if not re.fullmatch(r"[.,]+", clean(p.text))])
-        mass_total = number(cells[total_ix]) if total_ix is not None else None
+        mass_total = number(cells[total_ix]) if total_ix is not None and not without_qty else None
         if kind == TableKind.spec_rebar and mass_total is None:
             kg = KG_TOTAL.fullmatch(clean(note))
             if kg:
                 mass_total = num(kg[1])
         unread_quantity = bool(cells[qty_ix] and qty is None)
-        if ((unread_quantity and kind != TableKind.spec_concrete) or (cells[unit_ix] and mass_one is None)
-                or (kind not in (TableKind.spec_concrete, TableKind.spec_embedded)
-                    and (qty is None or (total_ix is not None and cells[total_ix] and mass_total is None
-                                         and not UNCERTAIN.search(note))))):
-            return False
+        bad_quantity = (unread_quantity and kind != TableKind.spec_concrete
+                        or qty is None and kind not in (TableKind.spec_concrete, TableKind.spec_embedded))
+        bad_unit_mass = bool(cells[unit_ix] and mass_one is None)
+        bad_total_mass = (kind not in (TableKind.spec_concrete, TableKind.spec_embedded) and total_ix is not None
+                          and bool(cells[total_ix]) and mass_total is None and not UNCERTAIN.search(note))
+        bad_numbers = bad_quantity or bad_unit_mass or bad_total_mass
+        if bad_numbers:
+            # A recognizable rebar position can be reviewed even if a numeric
+            # cell is damaged. Keep the row and let the following rows be read.
+            if not (rebar_detail and designation):
+                return False
+            fields = [label for flag, label in ((bad_quantity, "количество"), (bad_unit_mass, "масса единицы"),
+                                                (bad_total_mass, "итоговая масса")) if flag]
+            unread.append(f"{short_pos}: не удалось прочитать ({', '.join(fields)})")
 
         text = canon_diameter(name)
         diameter = re.search(r"Ø(\d+)", text)
         steel = CLASS_RE.search(re.sub(r"(Ø\d+)(?=[АВAB])", r"\1 ", text)) if diameter else None
         length = re.search(r"\b[LЛ]\s*=\s*(\d[\d ]*)", text, re.I)
-        linear = bool(printed_length or re.search(r"[LЛ]\s*общ", text, re.I)
-                      or re.search(r"\b[LЛ]\s*=\s*(?:м\.\s*п|п\.\s*м)\.", text, re.I))
+        linear = bool(printed_length or re.search(r"[LЛ]\s*общ", text, re.I) or LINEAR_STOCK.search(text))
         variable = bool(re.search(r"перемен|<вариан", text, re.I))
         concrete = CONCRETE.search(text)
         if concrete is None and kind == TableKind.spec_concrete:
             concrete = CONCRETE_GRADE.search(text)
         dims = re.search(r"(\d{3,})\s*[хx×]\s*(\d{2,})", text, re.I) if concrete else None
         thickness = re.search(r"\bt\s*=\s*(\d+)", text, re.I) if concrete or preparation else None
-        m3 = VOLUME_M3.search(note)
+        m3 = VOLUME_M3.fullmatch(clean(note.replace("\n", " "))) if without_qty else VOLUME_M3.search(note)
+        crossed_volume = (without_qty and any(DASH.fullmatch(clean(p.text)) for p in cells[-1])
+                          and bool(VOLUME_M3.search(" ".join(p.text for p in cells[-1]
+                                                            if not DASH.fullmatch(clean(p.text))))))
         ambiguous_volume = kind == TableKind.spec_concrete and len(re.findall(r"\bм[³3]", note)) > 1
-        if ambiguous_volume:
+        if ambiguous_volume or crossed_volume:
             # Overlaid revisions can leave two volume labels in the text layer.
             # Preserve the raw cell without selecting a value by its text order.
             m3 = None
-        if kind == TableKind.spec_concrete and not (concrete or m3 or ambiguous_volume):
+        if kind == TableKind.spec_concrete and not (concrete or m3 or ambiguous_volume or crossed_volume):
             return False
         missing_volume = kind == TableKind.spec_concrete and not m3
         missing_class = kind == TableKind.spec_concrete and not concrete
         if unread_quantity and kind == TableKind.spec_concrete:
             unread.append(f"{short_pos}: количество не читается")
-        if ambiguous_volume:
+        if crossed_volume:
+            unread.append(f"{short_pos}: в примечании объём и прочерк; сверьте действующее значение")
+        elif ambiguous_volume:
             unread.append(f"{short_pos}: в примечании несколько записей объёма; сверьте значение")
         elif missing_volume:
             unread.append(f"{short_pos}: объём бетона в м³ не указан или не читается")
@@ -1079,7 +1120,7 @@ def extract_spec(table, grid, words, lines, unread, *, headerless=False):
             length_is_total=linear, length_variable=variable, qty=qty, unit=unit,
             mass_unit_kg=mass_one, mass_total_kg=mass_total, note=row_note, parent_pos=parent,
             element_mark=scope,
-            uncertain=bool(missing_volume or missing_class or unread_quantity or unlabelled_rebar
+            uncertain=bool(missing_volume or missing_class or unread_quantity or bad_numbers or unlabelled_rebar
                            or shared_rebar_row or UNCERTAIN.search(raw))
             or bool(stair and (not pos or len(counts) > 1)),
             concrete_class=canon_class(concrete[1]) if concrete else None, concrete_grade=concrete[2] if concrete else None,
@@ -1202,8 +1243,10 @@ def extract_vrs(table, grid, words, vertical, overlay_layers, unread):
             continue
         if not element:
             return False
-        if volume_col is not None and cells[volume_col]:
-            volume = number(cells[volume_col])
+        if (volume_col is not None and (raw_volume := clean(value(cells[volume_col]).replace("\n", " ")))
+                and not DASH.fullmatch(raw_volume)):
+            volume_match = VOLUME_M3.fullmatch(raw_volume)
+            volume = num(volume_match[1]) if volume_match else number(cells[volume_col])
             if volume is None:
                 unread.append(f"{element}: объём бетона не прочитан")
             else:
@@ -1580,6 +1623,8 @@ def read_tables(page, words, lines, index, stamp=None):
                 else find_grid(title, horizontal, vertical, kind, words))
         if grid:
             grid = trim_frame(grid, kind, words)
+            if kind == TableKind.spec_assembly and is_linear_frame_schedule(title.text, grid, words):
+                kind = TableKind.spec_rebar
         raw = title.text
         table = Table(kind=kind, title_raw=raw, title_elevation=elevation(raw),
                       prov=Provenance(page=index, bbox=grid.box if grid else title.box, raw=raw))
