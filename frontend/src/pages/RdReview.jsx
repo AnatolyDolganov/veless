@@ -62,7 +62,7 @@ function FindingsText({ findings, empty = 'Замечаний нет.' }) {
   </div>;
 }
 
-function ComparisonReport({ comparison }) {
+function ComparisonReport({ comparison, onOpenNewReview, busy }) {
   if (!comparison) return null;
   const { status, report, failure } = comparison;
   if (status === 'failed') return <p role="alert">{failure}</p>;
@@ -76,6 +76,10 @@ function ComparisonReport({ comparison }) {
   return <section className="rd-panel rd-issues" aria-label="Результат повторного разбора">
     <h3>Результат повторного разбора</h3>
     <p>Сравнение с сохранённой ревизией. Принятые данные не заменены.</p>
+    {onOpenNewReview && report.changes.some((row) => row.kind.startsWith('spec_') && row.after.length > row.before.length) &&
+      <button type="button" className="rd-primary" disabled={busy} onClick={onOpenNewReview}>
+        Открыть найденные позиции в черновике
+      </button>}
     {report.ocr_sheets?.map(({ page_index, sheet_no }) =>
       <p key={page_index}>OCR штампа: страница PDF {page_index + 1} — лист {sheet_no}.</p>)}
     <details open>
@@ -360,6 +364,16 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
     finally { setBusy(false); }
   }
 
+  const canOpenDraft = ready && !meta.archived && !(reviewing && meta.reparse_of != null);
+  function openReparseDraft() {
+    return task(async () => {
+      const { revision_id: draftId } = await post(`${revision}/reparse-draft`);
+      selectRevision(String(draftId));
+      setNotice('Открыт отдельный черновик. Сверьте его с исходной ревизией и заново примите листы.');
+      await loadList();
+    });
+  }
+
   async function refresh() {
     const [info, { pages, findings }, items] = await Promise.all([
       get(revision), loadReview(), sheetId ? get(`${BASE}/sheets/${sheetId}/items`) : null,
@@ -423,6 +437,9 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
           const next = String(result.revision_id);
           if (next !== revisionId) selectRevision(next);
           else setPollVersion((value) => value + 1);
+          setNotice(['review', 'committed'].includes(result.status)
+            ? 'Этот PDF уже загружен. Открыта сохранённая ревизия; новый разбор появится в разделе сравнения.'
+            : '');
           await loadList();
           setFile(null); setProgress(null); e.target.reset();
         });
@@ -479,12 +496,7 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
       })}>Вернуть из архива</button>}
       {ready && <div className="rd-actions">
         <button onClick={() => task(() => download(`${revision}/export.xlsx`))} disabled={busy}>XLSX</button>
-        {!meta.archived && !(reviewing && meta.reparse_of != null) && <button disabled={busy} onClick={() => task(async () => {
-          const { revision_id: draftId } = await post(`${revision}/reparse-draft`);
-          selectRevision(String(draftId));
-          setNotice('Повторный разбор откроется для проверки. Примите листы перед публикацией.');
-          await loadList();
-        })}>Выполнить повторный разбор</button>}
+        {canOpenDraft && <button disabled={busy} onClick={openReparseDraft}>Выполнить повторный разбор</button>}
         {!meta.archived && <button disabled={busy || comparing}
           title="Сравнить результат с сохранёнными данными ревизии" onClick={() => task(async () => {
           await post(`${revision}/compare`);
@@ -533,7 +545,7 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
         if (onApplied) onApplied(result);
         else setNotice(result.already_applied ? 'Ревизия уже сохранена в альбоме.' : 'Работы и объёмы сохранены в альбоме.');
       }} />}
-    <ComparisonReport comparison={meta?.comparison} />
+    <ComparisonReport comparison={meta?.comparison} onOpenNewReview={canOpenDraft ? openReparseDraft : null} busy={busy} />
     {ready && <>
       <div className="rd-selects">
         <label>Лист<select value={sheetId || ''} disabled={busy} onChange={(e) => selectSheet(Number(e.target.value))}>

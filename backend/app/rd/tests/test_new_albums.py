@@ -4,12 +4,13 @@ from io import BytesIO
 from pathlib import Path
 
 import pytest
+import pymupdf
 from openpyxl import load_workbook
 
 from app.rd import repository
 from app.rd.export import workbook
 from app.rd.pipeline import parse_document
-from app.rd.schemas import Source, TableKind
+from app.rd.schemas import Group, Source, TableKind
 from app.rd.stamp_ocr import tesseract_command
 from app.services.rd_album_import import eligible_rows, shop_positions, source_rows
 
@@ -17,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[4]
 STAIRS = ROOT / "2026.12.21 АГА02-03226-001-КЖ-11-РД-РЕВ02.pdf"
 PREPARATION = ROOT / "АГА02-03226-034-КЖ-02-РД.pdf"
 NETWORK = ROOT / "АГА02-03226-000-НВК-04-РД.pdf"
+FOUNDATION_CHANGE = ROOT / "2026.12.17 АГА02-03226-001-КЖ-07-РД-ИЗМ1.pdf"
 
 
 @pytest.fixture(scope="module")
@@ -134,6 +136,89 @@ def test_foundation_change_recovers_tables_even_with_mixed_vrs_classes():
     banks, = [t for t in sheets["11"].tables if t.kind == TableKind.spec_rebar]
     assert {r.element_mark for r in banks.rows} == {"Бм1.1", "Бм1.2"}
     assert {i.sheet_no for i in doc.issues if i.code == "E114"} == {2}
+
+
+def test_foundation_amendment_reads_new_layouts_and_flags_conflicting_values(tmp_path):
+    doc = parse_document(FOUNDATION_CHANGE)
+    assert (doc.cipher_norm, doc.revision, len(doc.sheets)) == ("АГА02-03226-001-КЖ-07-РД", "01", 17)
+    sheets = {sheet.sheet_no: sheet for sheet in doc.sheets}
+    steel, summary = sheets[1].tables
+    assert len(steel.vrs) == 45
+    assert [row.volume_m3 for row in steel.rows] == [D("1844.64"), D("304.56"), D("329")]
+    assert all(row.group == Group.materials for row in steel.rows + summary.rows)
+    assert [(r.pos, r.diameter_mm, r.qty) for r in summary.rows] == [
+        ("Мф1", 20, 652), ("Мф2", 25, 998), ("Мф3", 28, 605),
+    ]
+    conflict, = [i for i in doc.issues if i.code == "E116"]
+    assert conflict.payload["coupler_quantities"] == {
+        "20": {"summary": "652", "details": "702"},
+        "25": {"summary": "998", "details": "455"},
+        "28": {"summary": "605", "details": "1098"},
+    }
+
+    concrete, = sheets[2].tables
+    volumes = {r.pos: r.volume_m3 for r in concrete.rows if not r.uncertain}
+    assert volumes == {"БНм1": D("70.53"), "Пб1": D("329"), "Пм1": D("234.03"), "ФПм1": D("1844.64")}
+    assert all(r.qty is None and r.prov.page == 3 and r.prov.bbox for r in concrete.rows)
+    walls = [r for r in concrete.rows if r.uncertain]
+    assert [r.pos for r in walls] == ["Ст1", "Ст2", "Ст3", "Ст4", "Ст5"]
+    assert all(r.volume_m3 is None for r in walls)
+    assert "44.06" in walls[0].prov.raw and "-" in walls[0].prov.raw
+    unread, = [i for i in doc.issues if i.code == "E114"]
+    assert unread.sheet_no == 2 and all(r.pos in unread.message for r in walls)
+
+    frames, = sheets[5].tables
+    frame, = frames.rows
+    assert frames.kind == TableKind.spec_rebar
+    assert (frame.qty, frame.unit, frame.mass_total_kg) == (D("3444.24"), "м", D("17324.53"))
+    assert frame.length_is_total
+    bars, = [t for t in sheets[8].tables if t.kind == TableKind.spec_rebar]
+    assert [(r.pos, r.length_mm, r.qty, r.mass_total_kg) for r in bars.rows] == [
+        ("Ск2", 3670, 362, D("2099.6")), ("Ск1", 3080, 909, D("4426.83")),
+    ]
+
+    detail_couplers = [(s.sheet_no, t) for s in doc.sheets for t in s.tables
+                       if t.kind == TableKind.spec_coupler and t is not summary]
+    source = []
+    for table_id, (sheet, table) in enumerate([(1, summary), (2, concrete), (5, frames), (8, bars), *detail_couplers], 1):
+        for r in table.rows:
+            r.verified = True
+            source.append((sheet, table.kind, dict(r.model_dump(), id=len(source) + 1, table_id=table_id)))
+    assert {r["pos"] for _, kind, r in eligible_rows(source) if kind == TableKind.spec_concrete} == volumes.keys()
+    _, plan, _ = source_rows(source)
+    assert sum(p["amount"] for p in plan if p["family"] == "rebar") == D("23850.96")
+    assert sum(p["amount"] for p in plan if p["family"] == "count") == 2255
+
+    repository.initialize(tmp_path)
+    with repository.connection(tmp_path, write=True) as db:
+        revision_id = db.execute("INSERT INTO rd_revision(filename,file_sha256) VALUES (?,?)",
+                                 (doc.filename, doc.file_sha256)).lastrowid
+        repository.persist(db, revision_id, doc)
+        revision = repository.revision(db, revision_id)
+        assert load_workbook(BytesIO(workbook(db, revision, order_only=False)))["Муфты"].max_row == 9
+        assert load_workbook(BytesIO(workbook(db, revision, order_only=True)))["Муфты"].max_row == 6
+
+
+def test_damaged_quantity_does_not_drop_other_rebar_positions(tmp_path):
+    damaged = tmp_path / FOUNDATION_CHANGE.name
+    with pymupdf.open(FOUNDATION_CHANGE) as source, pymupdf.open() as pdf:
+        pdf.insert_pdf(source, from_page=12, to_page=12)
+        page = pdf[0]
+        # Simulate a missing quantity cell on the first row of the original sheet 8.
+        cell = pymupdf.Rect(1546, 95, 1570, 111) * page.derotation_matrix
+        page.add_redact_annot(cell, fill=False)
+        page.apply_redactions(images=0, graphics=0)
+        pdf.save(damaged)
+
+    doc = parse_document(damaged)
+    sheet, = doc.sheets
+    table, = [t for t in sheet.tables if t.kind == TableKind.spec_rebar]
+    assert [(r.pos, r.qty, r.mass_total_kg, r.uncertain) for r in table.rows] == [
+        ("Ск2", None, D("2099.6"), True), ("Ск1", 909, D("4426.83"), False),
+    ]
+    assert any(i.code == "E114" and "Ск2" in i.message and "количество" in i.message for i in doc.issues)
+    verified = [(8, table.kind, dict(row.model_dump(), verified=True)) for row in table.rows]
+    assert [row["pos"] for _, _, row in eligible_rows(verified)] == ["Ск1"]
 
 
 def test_column_amendment_keeps_valid_rows_around_ambiguous_cells_and_sections():

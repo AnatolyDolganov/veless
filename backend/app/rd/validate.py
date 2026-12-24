@@ -4,8 +4,8 @@ from decimal import Decimal
 from itertools import combinations
 import re
 
-from .normalize import CLASS_RE, UNCERTAIN, canon_class
-from .extract import MM_PT, SHEET_REF
+from .extract import COUPLER_SUMMARY, MM_PT, SHEET_REF
+from .normalize import CLASS_RE, UNCERTAIN, canon_class, clean
 from .schemas import Group, Issue, Severity, TableKind
 
 TOL = Decimal("0.02")
@@ -190,15 +190,23 @@ def document_issues(doc):
                  if s.sheet_no <= 0 and not s.stamp.sheet_label and s.stamp.title == "Фрагмент без штампа"]
     by_vrs_key = defaultdict(list)
     couplers = defaultdict(set)
+    detailed_couplers = Counter()
+    summaries = []
     for sheet in doc.sheets:
         yield from sheet_issues(sheet)
         for table in sheet.tables:
             for r in table.vrs:
                 by_vrs_key[r.element_mark, r.scope].append((sheet, r))
             if table.kind == TableKind.spec_coupler:
-                for r in table.rows:
-                    if r.diameter_mm:
-                        couplers[r.pos].add(r.diameter_mm)
+                if (clean(table.title_raw).casefold() == COUPLER_SUMMARY and table.rows
+                        and all(r.group == Group.materials and r.diameter_mm and r.qty is not None for r in table.rows)):
+                    summaries.append((sheet, table))
+                else:
+                    for r in table.rows:
+                        if r.diameter_mm and r.group != Group.materials:
+                            couplers[r.pos].add(r.diameter_mm)
+                            if r.qty is not None:
+                                detailed_couplers[r.diameter_mm] += r.qty
         missing = {int(m[1]) for note in sheet.notes for m in SHEET_REF.finditer(note)} - known
         for ref in sorted(missing):
             message = f"В комплекте отсутствует лист {ref}."
@@ -211,6 +219,17 @@ def document_issues(doc):
             yield Issue(code="W111", severity="warning", pos=pos,
                         message="Марка муфты используется с несколькими диаметрами.",
                         payload={"diameters": sorted(diameters)})
+    if len(summaries) == 1 and detailed_couplers:
+        sheet, table = summaries[0]
+        totals = Counter()
+        for row in table.rows:
+            totals[row.diameter_mm] += row.qty
+        differences = {str(d): {"summary": str(totals[d]), "details": str(detailed_couplers[d])}
+                       for d in sorted(totals.keys() | detailed_couplers.keys()) if totals[d] != detailed_couplers[d]}
+        if differences:
+            values = "; ".join(f"Ø{d}: {v['summary']} / {v['details']}" for d, v in differences.items())
+            yield issue("E116", f"Расход муфт по диаметрам не совпадает (ведомость / спецификации): {values}.",
+                        sheet, bbox=table.prov.bbox, coupler_quantities=differences)
     for (mark, _), entries in by_vrs_key.items():
         grouped = defaultdict(list)
         for s, r in entries:
