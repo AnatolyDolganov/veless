@@ -28,6 +28,7 @@ const ru = {
   'nav.office': 'Офис',
   'nav.modules': 'Модули',
   'nav.admin': 'Администрирование',
+  'nav.branding': 'Название объекта',
   'nav.daily': 'Ежедневный отчёт',
   'nav.today': 'Работы на сегодня',
   'nav.facts': 'Журнал фактов',

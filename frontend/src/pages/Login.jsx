@@ -38,7 +38,7 @@ export default function Login() {
           <img className="brand-logo big" src="/logo.svg" alt={t('app.name')} />
           <div className="tiny" style={{ color: '#cfe0f2' }}>{t('app.subtitle')}</div>
         </div>
-        <h1 style={{ fontSize: 22 }}>{t('app.object')}</h1>
+        <h1 style={{ fontSize: 22 }}>{app.branding?.custom ? app.branding.title : t('app.object')}</h1>
         {counts && (
           <div className="pill-list detailed" style={{ marginTop: 12 }}>
             <span className="chip">{t('login.workers')}: {nf(counts.workers, 0)}</span>

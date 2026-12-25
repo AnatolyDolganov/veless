@@ -16,7 +16,7 @@ export const isOffice = (r) => OFFICE.includes(r);
 export const isEditor = (r) => EDITORS.includes(r);
 
 const LS = {
-  lang: 'veles_lang', theme: 'veles_theme', ui: 'veles_ui_mode',
+  lang: 'veles_lang', theme: 'veles_theme', ui: 'veles_ui_mode', branding: 'veles_branding',
 };
 
 export function AppProvider({ children }) {
@@ -167,6 +167,35 @@ export function AppProvider({ children }) {
     return () => { alive = false; clearInterval(timer); window.removeEventListener('focus', load); };
   }, [token, user?.id, user?.must_change_password, accessRevision]);
 
+  const [branding, setBranding] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(LS.branding));
+      return saved && typeof saved.title === 'string' && typeof saved.short_title === 'string'
+        && Number.isInteger(saved.revision) && typeof saved.custom === 'boolean' ? saved : null;
+    } catch { return null; }
+  });
+  const brandingRequest = useRef(0);
+  const applyBranding = useCallback((value) => {
+    brandingRequest.current += 1;
+    setBranding(value);
+    try { localStorage.setItem(LS.branding, JSON.stringify(value)); } catch { /* Storage can be unavailable. */ }
+  }, []);
+  useEffect(() => {
+    let alive = true;
+    const load = async () => {
+      const request = ++brandingRequest.current;
+      try {
+        const value = await get('/api/branding');
+        if (alive && request === brandingRequest.current) applyBranding(value);
+      } catch { /* Keep the last known names when offline. */ }
+    };
+    load();
+    const timer = setInterval(load, 60000);
+    window.addEventListener('focus', load);
+    window.addEventListener('online', load);
+    return () => { alive = false; clearInterval(timer); window.removeEventListener('focus', load); window.removeEventListener('online', load); };
+  }, [applyBranding]);
+
   const [meta, setMeta] = useState(null);
 
   /* /api/health — без авторизации: что за стенд, есть ли демо-данные */
@@ -182,7 +211,7 @@ export function AppProvider({ children }) {
 
   const accessLoading = !!(token && user && !user.must_change_password && accessState?.token !== token);
   const session = useMemo(() => ({
-    user, token, booting: booting || accessLoading, ping, meta, access, refreshAccess, hasActionRole, actionRole, role: (user && user.role) || null,
+    user, token, booting: booting || accessLoading, ping, meta, branding, applyBranding, access, refreshAccess, hasActionRole, actionRole, role: (user && user.role) || null,
     login, logout, endSession, setUser, refreshMe: async () => {
       try { const u = await get('/api/auth/me'); auth.setUser(u); setUser(u); return u; } catch { return null; }
     },
@@ -194,7 +223,7 @@ export function AppProvider({ children }) {
       admin: actionRole === 'admin',
       foreman,
     },
-  }), [user, token, booting, accessLoading, access, refreshAccess, hasActionRole, actionRole, foreman, ping, meta, login, logout, endSession, lang, setLang, theme, setTheme, toggleTheme,
+  }), [user, token, booting, accessLoading, access, refreshAccess, hasActionRole, actionRole, foreman, ping, meta, branding, applyBranding, login, logout, endSession, lang, setLang, theme, setTheme, toggleTheme,
     uiMode, setUiMode, queue, refreshQueue]);
 
   const toastApi = useMemo(() => ({ toast, drop: dropToast, items: toasts }), [toast, dropToast, toasts]);

@@ -97,6 +97,8 @@ h4 { font-size: 13.5px; color: var(--muted); text-transform: uppercase; letter-s
   flex-direction: column; align-items: flex-start; gap: 6px;
 }
 
+.sidebar .brand > .tiny { max-width: 100%; overflow-wrap: anywhere; }
+
 .nav { padding: 8px 8px 20px; }
 .nav-group { margin: 10px 0 4px; padding: 0 10px; font-size: 10.5px; letter-spacing: .09em;
   text-transform: uppercase; color: #7d8ea0; }
@@ -386,7 +388,7 @@ button.object-tree-branch { cursor: pointer; }
 .login-wrap { min-height: 100%; display: grid; grid-template-columns: 1.15fr .85fr; }
 .login-hero { background: linear-gradient(150deg, #01509d, #003a75 60%, #002a58);
   color: #e9f0f7; padding: 40px; display: flex; flex-direction: column; justify-content: center; }
-.login-hero h1 { font-size: 30px; color: #fff; }
+.login-hero h1 { font-size: 30px; color: #fff; overflow-wrap: anywhere; }
 .login-hero .sub { color: #b9c9d8; max-width: 46ch; }
 .login-hero ul { color: #cfdbe6; padding-left: 18px; }
 .login-hero li { margin: 5px 0; }
