@@ -82,6 +82,12 @@ def preview_path(digest, index):
     return pdf_path(digest).with_suffix(f".{index}.webp")
 
 
+def ai_parser_settings(db):
+    row = db.execute("""SELECT enabled,address,port,username,host_key,timeout_seconds
+                        FROM rd_ai_ssh_settings WHERE id=1""").fetchone()
+    return dict(row, enabled=bool(row["enabled"])) if row else {"enabled": False}
+
+
 def next_review_id(db, table):
     assert table in REVIEW_ID_TABLES
     return db.execute(f"""SELECT max(

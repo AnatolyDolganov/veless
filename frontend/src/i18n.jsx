@@ -29,6 +29,7 @@ const ru = {
   'nav.modules': 'Модули',
   'nav.admin': 'Администрирование',
   'nav.branding': 'Название объекта',
+  'nav.rdAiParser': 'ИИ-парсер РД',
   'nav.daily': 'Ежедневный отчёт',
   'nav.today': 'Работы на сегодня',
   'nav.facts': 'Журнал фактов',

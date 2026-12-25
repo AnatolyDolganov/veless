@@ -50,6 +50,7 @@ function navFor(role, code, isShopForeman) {
       admin.push({ to: '/admin/access', t: 'nav.access', ico: ICON.audit });
       admin.push({ to: '/admin/pages', t: 'nav.pageBuilder', ico: ICON.refs });
       admin.push({ to: '/admin/branding', t: 'nav.branding', ico: ICON.profile });
+      admin.push({ to: '/admin/rd-ai-parser', t: 'nav.rdAiParser', ico: ICON.profile });
     }
     admin.push({ to: '/phase2', t: 'nav.phase2', ico: ICON.phase });
   }

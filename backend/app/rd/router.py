@@ -1,8 +1,10 @@
+import asyncio
 from decimal import Decimal
 import json
 from pathlib import Path
 import logging
 import sqlite3
+import subprocess
 from typing import Annotated, Literal
 from urllib.parse import quote
 
@@ -16,7 +18,7 @@ from ..database import get_db
 from ..security import require_roles
 from ..services.rd_album_import import add_accepted_sheet_materials
 from ..services.site_catalog import lock_catalog
-from . import repository as rd
+from . import ai_ssh, repository as rd
 from .concrete_volume import candidates as volume_candidates, reconciliation, revision_source
 from .export import workbook
 from .normalize import canon_class, canon_mark
@@ -24,6 +26,7 @@ from .schemas import DetailSketch, Provenance, Severity, Source, SpecRow, VrsRow
 from .uploads import add_chunk, cancel_upload, direct_upload, queue_comparison, start_upload
 
 reviewer = require_roles("engineer", "admin")
+admin_only = require_roles("admin")
 Reviewer = Annotated[object, Depends(reviewer)]
 WorkerUpload = Annotated[UploadFile, File()]
 router = APIRouter(prefix="/rd", tags=["РД"], dependencies=[Depends(reviewer)])
@@ -45,6 +48,56 @@ class UploadRequest(BaseModel):
 
 class Resolution(BaseModel):
     note: str = Field(min_length=1, max_length=2000)
+
+
+def ai_public_key(path: Path):
+    try:
+        return ai_ssh.public_key(ai_ssh.identity(path))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+@router.get("/ai-parser-settings", dependencies=[Depends(admin_only)])
+def get_ai_parser_settings(path: DBPath, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    with rd.connection(path) as db:
+        settings = ai_ssh.Settings.model_validate(rd.ai_parser_settings(db))
+    return {**settings.model_dump(mode="json"), "public_key": ai_public_key(path)}
+
+
+@router.put("/ai-parser-settings", dependencies=[Depends(admin_only)])
+def put_ai_parser_settings(payload: ai_ssh.Settings, path: DBPath, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    key = ai_public_key(path)
+    if payload.enabled and key is None:
+        raise HTTPException(422, "Создайте SSH-ключ приложения перед включением ИИ-парсера.")
+    settings = payload.model_dump(mode="json")
+    with rd.connection(path, write=True) as db:
+        db.execute("""INSERT INTO rd_ai_ssh_settings(id,enabled,address,port,username,host_key,timeout_seconds)
+                    VALUES(1,:enabled,:address,:port,:username,:host_key,:timeout_seconds)
+                    ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled,address=excluded.address,
+                        port=excluded.port,username=excluded.username,host_key=excluded.host_key,
+                        timeout_seconds=excluded.timeout_seconds""", settings)
+    return {**settings, "public_key": key}
+
+
+@router.post("/ai-parser-settings/key", dependencies=[Depends(admin_only)])
+def create_ai_parser_key(path: DBPath):
+    try:
+        return {"public_key": ai_ssh.create_identity(ai_ssh.identity(path))}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise HTTPException(503, "Не удалось создать SSH-ключ приложения. Проверьте OpenSSH и права на каталог РД.")
+
+
+@router.post("/ai-parser-settings/check", dependencies=[Depends(admin_only)])
+async def check_ai_parser_connection(payload: ai_ssh.Settings, path: DBPath):
+    if not payload.complete:
+        raise HTTPException(422, "Укажите IP, пользователя и ключ SSH сервера.")
+    try:
+        await ai_ssh.exchange(payload, ai_ssh.identity(path))
+    except (OSError, ValueError):
+        return {"ready": False}
+    return {"ready": True}
 
 
 def found(row, label):
@@ -315,7 +368,7 @@ def reparse_revision(revision_id: int, path: DBPath, actor: Reviewer):
             UNION ALL SELECT 1 FROM rd_issue WHERE revision_id=? AND resolved=1
             UNION ALL SELECT 1 FROM rd_item i JOIN rd_table t ON t.id=i.table_id
                 JOIN rd_sheet s ON s.id=t.sheet_id
-                WHERE s.revision_id=? AND (i.verified=1 OR i.source NOT IN ('rule','ocr'))
+                WHERE s.revision_id=? AND (i.verified=1 OR i.source NOT IN ('rule','ocr','llm'))
             UNION ALL SELECT 1 FROM rd_vrs v JOIN rd_sheet s ON s.id=v.sheet_id
                 WHERE s.revision_id=? AND json_extract(v.payload_json,'$.prov.source')='manual'
             UNION ALL SELECT 1 FROM rd_detail d JOIN rd_sheet s ON s.id=d.sheet_id
@@ -672,9 +725,12 @@ def accept_sheet(sheet_id: int, request: Request, path: DBPath, actor: Reviewer,
     with rd.connection(path, write=True) as db:
         s = sheet_context(db, sheet_id)
         review(s)
-        if db.execute("""SELECT 1 FROM rd_item i JOIN rd_table t ON i.table_id=t.id
-                         WHERE t.sheet_id=? AND i.verified=0 AND i.source='ocr' LIMIT 1""", (sheet_id,)).fetchone():
-            raise HTTPException(409, "Сверьте и примите каждую строку OCR перед принятием листа.")
+        pending = {row[0] for row in db.execute("""SELECT DISTINCT i.source FROM rd_item i JOIN rd_table t ON t.id=i.table_id
+                                               WHERE t.sheet_id=? AND i.verified=0 AND i.source IN ('ocr','llm')""",
+                                             (sheet_id,))}
+        if pending:
+            label = "OCR и ИИ" if len(pending) > 1 else "OCR" if "ocr" in pending else "ИИ"
+            raise HTTPException(409, f"Сверьте и примите каждую строку {label} перед принятием листа.")
         for row in db.execute("""SELECT i.* FROM rd_item i JOIN rd_table t ON i.table_id=t.id
                                  WHERE t.sheet_id=? AND i.verified=0""", (sheet_id,)).fetchall():
             item = SpecRow.model_validate_json(row["payload_json"])
