@@ -101,6 +101,7 @@ export default function Profile() {
         <Link className="btn" to="/admin/access">{t('nav.access')}</Link>
         <Link className="btn" to="/admin/pages">{t('nav.pageBuilder')}</Link>
         <Link className="btn" to="/admin/branding">{t('nav.branding')}</Link>
+        <Link className="btn" to="/admin/rd-ai-parser">{t('nav.rdAiParser')}</Link>
       </div></Card>}
       <div className="grid cols-2">
         <Card title={t('profile.personalData')}>

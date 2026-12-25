@@ -17,6 +17,11 @@ MAX_PAGES = 200
 MAX_OCR_CANDIDATES = 12
 
 
+def validate_pdf(pdf):
+    if not pdf.is_pdf or pdf.needs_pass or not 1 <= pdf.page_count <= MAX_PAGES:
+        raise ValueError(f"Нужен PDF без пароля, от 1 до {MAX_PAGES} страниц.")
+
+
 def restore_general_data_sheet(pdf, doc, official):
     if any(s.sheet_no == 1 for s in doc.sheets):
         return
@@ -51,8 +56,7 @@ def parse_document(path: Path, *, filename: str | None = None, file_sha256: str 
     scans = []
     scan_without_engine = False
     with pymupdf.open(path) as pdf:
-        if not pdf.is_pdf or pdf.needs_pass or not 1 <= pdf.page_count <= MAX_PAGES:
-            raise ValueError(f"Нужен PDF без пароля, от 1 до {MAX_PAGES} страниц.")
+        validate_pdf(pdf)
         repair_text_layer(pdf)
         for index, page in enumerate(pdf):
             words, lines, removed = page_words(page)

@@ -136,8 +136,11 @@ function PagePreview({ sheet, marks, focus, hovered, onFocus, onHover }) {
       <button type="button" disabled={!focus?.bbox} onClick={() => setZoom(zoom < 3 ? 3 : 6)}>К источнику</button>
       {hasOcrNumber(sheet) && <button type="button"
         onClick={() => onFocus({ id: 'ocr-stamp', bbox: sheet.stamp.prov.bbox })}>Показать номер в штампе</button>}
+      {sheet.stamp?.prov?.source === 'llm' && sheet.stamp.prov.bbox && <button type="button"
+        onClick={() => onFocus({ id: 'ai-stamp', bbox: sheet.stamp.prov.bbox })}>Показать штамп</button>}
       <span>{hasOcrNumber(sheet) ? 'Номер листа распознан OCR. Сверьте его со штампом.'
         : hasOcrStamp(sheet) ? 'Сверьте штамп скана с оригиналом.'
+          : sheet.stamp?.prov?.source === 'llm' ? 'Сверьте шифр, ревизию и номер листа с оригиналом.'
           : 'Выберите строку, чтобы увидеть её на чертеже.'}</span>
     </div>
   </section>;
@@ -424,8 +427,9 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
 
   const errors = meta?.issue_counts.error || 0;
   const unaccepted = sheets.filter((s) => !s.accepted);
-  const ocrPending = (data?.tables || []).flatMap((t) => t.rows)
-    .filter((r) => r.prov?.source === 'ocr' && !r.verified).length;
+  const pendingRows = (data?.tables || []).flatMap((t) => t.rows)
+    .filter((r) => ['ocr', 'llm'].includes(r.prov?.source) && !r.verified);
+  const aiParsed = sheets.some((s) => s.stamp?.prov?.source === 'llm');
   function openPendingSheet(id) {
     selectSheet(id);
     document.querySelector('.rd-workspace')?.scrollIntoView({ block: 'start' });
@@ -487,7 +491,8 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
     {meta && <div className="rd-panel rd-status" aria-live="polite">
       <div><strong>{meta.cipher_norm || meta.filename}</strong>
         <small>{meta.reparse_of != null && `Повторный разбор №${meta.id} · `}{meta.revision && `Ревизия ${meta.revision} · `}{meta.archived ? 'В архиве' : STATUS[meta.status]}
-          {meta.pages > 0 && ` · ${meta.pages_done}/${meta.pages} страниц`}</small></div>
+          {meta.pages > 0 && ` · ${meta.pages_done}/${meta.pages} страниц`}
+          {aiParsed && ' · ИИ-парсер'}</small></div>
       {meta.failure && <p>{meta.failure}</p>}
       {meta.status !== 'committed' && <button disabled={busy || !['review', 'failed'].includes(meta.status)
         || ['queued', 'parsing'].includes(meta.comparison?.status)} onClick={() => {
@@ -618,14 +623,14 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
         <section className="rd-panel rd-data" aria-label="Извлечённые позиции">
           <header className="rd-panel-header"><div><strong>{KIND[table?.kind] || 'Данные листа'}</strong>
             <small>{table?.title_raw || sheet.title}</small></div>
-            {reviewing && <button disabled={busy || !!sheet.accepted || !data || ocrPending > 0} onClick={() => task(async () => {
+            {reviewing && <button disabled={busy || !!sheet.accepted || !data || pendingRows.length > 0} onClick={() => task(async () => {
               const result = await post(`${BASE}/sheets/${sheet.id}/accept`);
               await refresh();
               if (result.materials_added) setNotice(`Новых записей в справочнике материалов: ${result.materials_added}.`);
             })}>{sheet.accepted ? 'Лист принят ✓' : 'Принять лист'}</button>}
           </header>
-          {reviewing && ocrPending > 0 && <p className="rd-empty">
-            Сверьте и примите строки OCR во всех таблицах листа. Осталось: {ocrPending}.
+          {reviewing && pendingRows.length > 0 && <p className="rd-empty">
+            Сверьте и примите строки {aiParsed ? 'ИИ' : 'OCR'} во всех таблицах листа. Осталось: {pendingRows.length}.
           </p>}
           {!table && <p className="rd-empty">{data ? 'На этом листе нет таблиц.' : 'Загрузка позиций…'}</p>}
           {!!table?.rows.length && <div className="rd-table-scroll"><table className="rd-table">
@@ -639,6 +644,7 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
                 onMouseEnter={() => setHovered(r.id)} onMouseLeave={() => setHovered(null)}>
                 <td><button className="rd-link" onClick={() => setFocus({ id: r.id, bbox: r.prov.bbox })}>{r.pos}</button><small>{r.element_mark || r.parent_pos || r.group}</small></td>
                 <td>{r.name}{r.prov?.source === 'ocr' && <small>OCR</small>}
+                  {r.prov?.source === 'llm' && <small>ИИ</small>}
                   {hasNoteColumn && r.designation && <small>{r.designation}</small>}
                   {!hasNoteColumn && r.note && r.uncertain && <small>{r.note}</small>}{r.group === 'Материалы' && <small>Справочно, без переноса в объёмы</small>}
                   {r.uncertain && <span className="rd-pill rd-warning">Неопределённо</span>}</td>

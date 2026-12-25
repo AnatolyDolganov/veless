@@ -131,3 +131,13 @@ CREATE TABLE IF NOT EXISTS rd_comparison (
     report_json TEXT,
     failure TEXT
 );
+
+CREATE TABLE IF NOT EXISTS rd_ai_ssh_settings (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+    address TEXT,
+    port INTEGER NOT NULL CHECK(port BETWEEN 1 AND 65535),
+    username TEXT NOT NULL,
+    host_key TEXT NOT NULL,
+    timeout_seconds INTEGER NOT NULL CHECK(timeout_seconds BETWEEN 10 AND 600)
+);

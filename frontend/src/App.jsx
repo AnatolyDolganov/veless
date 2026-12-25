@@ -38,6 +38,7 @@ import Profile from './pages/Profile';
 import NotFound from './pages/NotFound';
 import AccessRoles from './pages/AccessRoles';
 import Branding from './pages/Branding';
+import RdAiParserSettings from './pages/RdAiParserSettings';
 import { BuiltinPageView, CustomPageIndex, CustomPageView, PageBuilder } from './pages/CustomPages';
 import { canOpenPage, normalizePagePath } from './pageAccess';
 
@@ -155,6 +156,7 @@ function Shell() {
           <Route path="/admin/access" element={<Require admin><AccessRoles /></Require>} />
           <Route path="/admin/pages" element={<Require admin><PageBuilder /></Require>} />
           <Route path="/admin/branding" element={<Require admin><Branding /></Require>} />
+          <Route path="/admin/rd-ai-parser" element={<Require admin><RdAiParserSettings /></Require>} />
           <Route path="/pages" element={<Require configurable><CustomPageIndex /></Require>} />
           <Route path="/pages/:slug" element={<Require configurable><CustomPageView /></Require>} />
           <Route path="/profile" element={<Require><Profile /></Require>} />
