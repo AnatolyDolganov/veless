@@ -227,6 +227,7 @@ from .routers import tasks as tasks_router  # noqa: E402
 from .routers import telemetry as telemetry_router  # noqa: E402
 from .routers import (  # noqa: E402
     auth,
+    branding,
     concrete,
     current_weather,
     dashboard,
@@ -248,6 +249,7 @@ from .routers import (  # noqa: E402
 )
 
 api.include_router(auth.router, prefix="/auth")
+api.include_router(branding.router)
 api.include_router(users_router.router)
 api.include_router(page_builder.router)
 api.include_router(dashboard.router)

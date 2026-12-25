@@ -49,6 +49,7 @@ function navFor(role, code, isShopForeman) {
       admin.push({ to: '/audit', t: 'nav.audit', ico: ICON.audit });
       admin.push({ to: '/admin/access', t: 'nav.access', ico: ICON.audit });
       admin.push({ to: '/admin/pages', t: 'nav.pageBuilder', ico: ICON.refs });
+      admin.push({ to: '/admin/branding', t: 'nav.branding', ico: ICON.profile });
     }
     admin.push({ to: '/phase2', t: 'nav.phase2', ico: ICON.phase });
   }
@@ -211,7 +212,7 @@ export default function Layout() {
       <aside className="sidebar">
         <div className="brand">
           <img className="brand-logo" src="/logo.svg" alt={t('app.name')} />
-          <div className="tiny muted">ОП Горно-Алтайск · Аэропорт</div>
+          <div className="tiny muted">{app.branding?.short_title || 'ОП Горно-Алтайск · Аэропорт'}</div>
         </div>
         <NavGroup groups={groups} />
         <div style={{ marginTop: 'auto', padding: 10 }}>

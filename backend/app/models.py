@@ -21,6 +21,7 @@ from sqlalchemy import (
     BigInteger,
     JSON,
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     Float,
@@ -54,6 +55,17 @@ def utcnow() -> datetime:
 # --------------------------------------------------------------------------- #
 # 1. Справочники и персонал
 # --------------------------------------------------------------------------- #
+class DisplayBranding(Base):
+    """Names shown on the login screen and in the application shell."""
+    __tablename__ = "display_branding"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_display_branding_singleton"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    short_title: Mapped[str] = mapped_column(String(255), nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
 class Organization(Base):
     """Организация: генподряд + субподрядчики (4 по базе персонала)."""
 

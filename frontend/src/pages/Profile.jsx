@@ -100,6 +100,7 @@ export default function Profile() {
       {app.can.admin && <Card title={t('nav.admin')}><div className="btn-row">
         <Link className="btn" to="/admin/access">{t('nav.access')}</Link>
         <Link className="btn" to="/admin/pages">{t('nav.pageBuilder')}</Link>
+        <Link className="btn" to="/admin/branding">{t('nav.branding')}</Link>
       </div></Card>}
       <div className="grid cols-2">
         <Card title={t('profile.personalData')}>
