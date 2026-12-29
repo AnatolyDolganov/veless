@@ -348,6 +348,9 @@ class AlbumConstruction(Base):
     name: Mapped[str] = mapped_column(String(255))
     designation: Mapped[str] = mapped_column(String(64))
     designation_key: Mapped[str] = mapped_column(String(255))
+    construction_type_id: Mapped[int | None] = mapped_column(ForeignKey("construction_types.id"), index=True)
+    family_key: Mapped[str | None] = mapped_column(String(64), index=True)
+    location_id: Mapped[int | None] = mapped_column(ForeignKey("work_locations.id"))
     is_group: Mapped[bool] = mapped_column(Boolean, default=False)
 
     __table_args__ = (UniqueConstraint("album_id", "designation_key", name="uq_album_construction_designation"),)
@@ -378,6 +381,9 @@ class AlbumWorkItem(Base):
     unit_id: Mapped[int | None] = mapped_column(ForeignKey("units.id"))  # иначе — единица вида работы
     planned_volume: Mapped[float] = mapped_column(Float, default=0.0)
     rd_sheet_sources: Mapped[list[dict] | None] = mapped_column(JSON(none_as_null=True))
+    origin: Mapped[str] = mapped_column(String(16), server_default="manual")
+    manual_locked: Mapped[bool] = mapped_column(Boolean, default=False)
+    location_id: Mapped[int | None] = mapped_column(ForeignKey("work_locations.id"), index=True)
     note: Mapped[str | None] = mapped_column(Text)
     sort_order: Mapped[int] = mapped_column(Integer, default=0)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -406,6 +412,9 @@ class AlbumMaterialItem(Base):
     material_id: Mapped[int] = mapped_column(ForeignKey("materials.id"))
     unit_id: Mapped[int] = mapped_column(ForeignKey("units.id"))
     planned_quantity: Mapped[float] = mapped_column(Float)
+    origin: Mapped[str] = mapped_column(String(16), server_default="manual")
+    manual_locked: Mapped[bool] = mapped_column(Boolean, default=False)
+    location_id: Mapped[int | None] = mapped_column(ForeignKey("work_locations.id"), index=True)
     note: Mapped[str | None] = mapped_column(Text)
     material: Mapped[Material] = relationship(lazy="joined")
     unit: Mapped[Unit] = relationship(lazy="joined")
@@ -469,7 +478,10 @@ class WorkTypeCategory(Base):
     __tablename__ = "work_type_categories"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str | None] = mapped_column(String(32))
     name: Mapped[str] = mapped_column(String(64), unique=True)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    requires_construction: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
     version: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=utcnow,
@@ -707,6 +719,8 @@ class WorkPlan(Base):
     foreman_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True)
     plan_date: Mapped[datetime] = mapped_column(Date, index=True)
     planned_volume: Mapped[float] = mapped_column(Float, default=0.0)
+    location_id: Mapped[int | None] = mapped_column(ForeignKey("work_locations.id"), index=True)
+    construction_id: Mapped[int | None] = mapped_column(ForeignKey("album_constructions.id"), index=True)
     status: Mapped[str] = mapped_column(String(16), default="planned")  # planned|done|cancelled
     note: Mapped[str | None] = mapped_column(Text)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -726,6 +740,7 @@ class WorkFact(Base):
 
     construction_id: Mapped[int | None] = mapped_column(ForeignKey("album_constructions.id"))
     construction: Mapped[AlbumConstruction | None] = relationship(lazy="joined")
+    location_id: Mapped[int | None] = mapped_column(ForeignKey("work_locations.id"), index=True)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     site_id: Mapped[int] = mapped_column(ForeignKey("sites.id"))
@@ -903,6 +918,7 @@ class ShiftReport(Base):
     section_id: Mapped[int | None] = mapped_column(ForeignKey("sections.id"), index=True)
     album_id: Mapped[int | None] = mapped_column(ForeignKey("drawing_albums.id"), index=True)
     zone_id: Mapped[int | None] = mapped_column(ForeignKey("zones.id"))
+    location_id: Mapped[int | None] = mapped_column(ForeignKey("work_locations.id"), index=True)
     weather: Mapped[str | None] = mapped_column(String(32))
     met_weather: Mapped[dict | None] = mapped_column(JSON)
     temperature_min: Mapped[float | None] = mapped_column(Float)
@@ -1046,6 +1062,7 @@ class ShiftWorkItem(Base):
 
     construction_id: Mapped[int | None] = mapped_column(ForeignKey("album_constructions.id"))
     construction: Mapped[AlbumConstruction | None] = relationship(lazy="joined")
+    location_id: Mapped[int | None] = mapped_column(ForeignKey("work_locations.id"), index=True)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     report_id: Mapped[int] = mapped_column(ForeignKey("shift_reports.id", ondelete="CASCADE"), index=True)
@@ -1130,6 +1147,7 @@ class ShiftMaterialItem(Base):
 
     construction_id: Mapped[int | None] = mapped_column(ForeignKey("album_constructions.id"))
     construction: Mapped[AlbumConstruction | None] = relationship(lazy="joined")
+    location_id: Mapped[int | None] = mapped_column(ForeignKey("work_locations.id"), index=True)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     report_id: Mapped[int] = mapped_column(ForeignKey("shift_reports.id", ondelete="CASCADE"), index=True)
@@ -1542,6 +1560,128 @@ User.effective_role = column_property(func.coalesce(
                                        AccessRole.is_deleted.is_not(True))
     .correlate_except(AccessRole).scalar_subquery(), User.role))
 
+
+
+class WorkLocation(Base):
+    """Места выполнения работ — независимая иерархия: секция/зона + этаж/отметка, помещение, участок/захватка, участок сети."""
+
+    __tablename__ = "work_locations"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    site_id: Mapped[int] = mapped_column(ForeignKey("sites.id"), index=True)
+    section_id: Mapped[int | None] = mapped_column(ForeignKey("sections.id"), index=True)
+    zone_id: Mapped[int | None] = mapped_column(ForeignKey("zones.id"))
+    parent_id: Mapped[int | None] = mapped_column(ForeignKey("work_locations.id"))
+    kind: Mapped[str] = mapped_column(String(24), server_default="area")
+    name: Mapped[str] = mapped_column(String(255))
+    code: Mapped[str | None] = mapped_column(String(64))
+    elevation_label: Mapped[str | None] = mapped_column(String(64))
+    elevation_m: Mapped[float | None] = mapped_column(Float)
+    axes: Mapped[str | None] = mapped_column(String(120))
+    site_part: Mapped[str | None] = mapped_column(String(120))
+    system_label: Mapped[str | None] = mapped_column(String(64))
+    point_from: Mapped[str | None] = mapped_column(String(120))
+    point_to: Mapped[str | None] = mapped_column(String(120))
+    pk_from_m: Mapped[float | None] = mapped_column(Float)
+    pk_to_m: Mapped[float | None] = mapped_column(Float)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+    site: Mapped[Site] = relationship(lazy="joined")
+    section: Mapped[Section | None] = relationship(lazy="joined")
+    zone: Mapped[Zone | None] = relationship(lazy="joined")
+    parent: Mapped[WorkLocation | None] = relationship(
+        back_populates="children", cascade="all, delete-orphan", lazy="selectin",
+        foreign_keys="WorkLocation.parent_id", remote_side=[id], single_parent=True)
+    children: Mapped[list["WorkLocation"]] = relationship(
+        back_populates="parent", cascade="all, delete-orphan", lazy="selectin",
+        foreign_keys="WorkLocation.parent_id", order_by="WorkLocation.sort_order")
+
+
+class ConstructionType(Base):
+    """Типы конструкций: колонна, балка, стена, фундамент, плита, лестница и т.д."""
+
+    __tablename__ = "construction_types"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    parent_id: Mapped[int | None] = mapped_column(ForeignKey("construction_types.id"))
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+    parent: Mapped[ConstructionType | None] = relationship(
+        back_populates="children", cascade="all, delete-orphan", lazy="selectin",
+        foreign_keys="ConstructionType.parent_id", remote_side=[id], single_parent=True)
+    children: Mapped[list["ConstructionType"]] = relationship(
+        back_populates="parent", cascade="all, delete-orphan", lazy="selectin",
+        foreign_keys="ConstructionType.parent_id", order_by="ConstructionType.sort_order")
+
+
+class WorkTypeConstructionType(Base):
+    """Связь вида работ с типом конструкции — ограничивает подбор в UI."""
+
+    __tablename__ = "work_type_construction_types"
+
+    work_type_id: Mapped[int] = mapped_column(ForeignKey("work_types.id", ondelete="CASCADE"), primary_key=True)
+    construction_type_id: Mapped[int] = mapped_column(ForeignKey("construction_types.id", ondelete="CASCADE"), primary_key=True)
+
+
+class RdWorkRule(Base):
+    """Правила переноса РД → план работ и материалов."""
+
+    __tablename__ = "rd_work_rules"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(200))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    priority: Mapped[int] = mapped_column(Integer, default=100)
+    source_kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    name_pattern: Mapped[str | None] = mapped_column(String(255))
+    concrete_class: Mapped[str | None] = mapped_column(String(32))
+    construction_type_id: Mapped[int | None] = mapped_column(ForeignKey("construction_types.id"))
+    work_type_id: Mapped[int] = mapped_column(ForeignKey("work_types.id"), nullable=False)
+    quantity_factor: Mapped[float] = mapped_column(Float, default=1.0)
+    scope_mode: Mapped[str] = mapped_column(String(16), server_default="auto")
+    auto_apply: Mapped[bool] = mapped_column(Boolean, default=True)
+
+    work_type: Mapped[WorkType] = relationship(lazy="joined")
+    construction_type: Mapped[ConstructionType | None] = relationship(lazy="joined")
+
+
+class QuantitySource(Base):
+    """Источники объёма для позиций плана работ/материалов."""
+
+    __tablename__ = "quantity_sources"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    work_item_id: Mapped[int | None] = mapped_column(ForeignKey("album_work_items.id", ondelete="CASCADE"), index=True)
+    material_item_id: Mapped[int | None] = mapped_column(ForeignKey("album_material_items.id", ondelete="CASCADE"), index=True)
+    origin: Mapped[str] = mapped_column(String(16), nullable=False)
+    album_id: Mapped[int | None] = mapped_column(ForeignKey("drawing_albums.id", ondelete="CASCADE"), index=True)
+    rd_revision_id: Mapped[str | None] = mapped_column(String(64))
+    sheet_no: Mapped[int | None] = mapped_column(Integer)
+    table_id: Mapped[str | None] = mapped_column(String(64))
+    source_row_id: Mapped[str | None] = mapped_column(String(64))
+    excel_row_id: Mapped[int | None] = mapped_column(ForeignKey("excel_history_rows.id", ondelete="SET NULL"))
+    rule_id: Mapped[int | None] = mapped_column(ForeignKey("rd_work_rules.id", ondelete="SET NULL"))
+    amount: Mapped[float] = mapped_column(Float, nullable=False)
+    is_overlap: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class ConstructionSource(Base):
+    """Источники конструкции — альбом или Excel."""
+
+    __tablename__ = "construction_sources"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    construction_id: Mapped[int] = mapped_column(ForeignKey("album_constructions.id", ondelete="CASCADE"), index=True, nullable=False)
+    album_id: Mapped[int | None] = mapped_column(ForeignKey("drawing_albums.id", ondelete="CASCADE"), index=True)
+    sheet_no: Mapped[int | None] = mapped_column(Integer)
+    source: Mapped[str] = mapped_column(String(16), nullable=False)
+    dedupe_key: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
+
+    construction: Mapped[AlbumConstruction] = relationship(lazy="joined")
 
 class CustomPage(Base):
     __tablename__ = "custom_pages"

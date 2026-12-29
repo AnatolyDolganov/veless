@@ -73,6 +73,7 @@ def init_db() -> None:
     _upgrade_legacy_work_categories()
     _upgrade_manual_work_nullability()
     _upgrade_album_constructions()
+    _upgrade_project_model_schema()
     _auto_add_missing_columns()
     from .page_mode_upgrade import upgrade_page_modes
     with engine.begin() as conn:
@@ -175,3 +176,16 @@ def _auto_add_missing_columns() -> None:
                     coltype = "TEXT"
                 conn.execute(text(
                     f'ALTER TABLE "{table.name}" ADD COLUMN "{col.name}" {coltype}'))
+
+def _upgrade_project_model_schema() -> None:
+    """Auto-update project model schema (locations, types, rules, sources)."""
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    from .project_model_schema import upgrade_project_model_schema
+
+    with engine.begin() as conn:
+        if conn.dialect.name == "sqlite":
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
+        ops = Operations(MigrationContext.configure(conn))
+        upgrade_project_model_schema(ops)
