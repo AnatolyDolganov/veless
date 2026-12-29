@@ -114,3 +114,46 @@ def scoped_shop(query, db, *, section_id=None, album_id=None, zone_id=None):
     positions = scoped(select(RebarPosition.id), db, RebarPosition, section_id=section_id,
                        album_id=album_id, zone_id=zone_id, use_album_parent=True)
     return query.where(ShopRecord.position_id.in_(positions))
+
+
+def location_label(loc) -> str:
+    """Компактная подпись места без «None» и висячих стрелок."""
+    if loc is None:
+        return ""
+    kind = getattr(loc, "kind", "") or ""
+    elevation = (getattr(loc, "elevation_label", None) or "").strip()
+    axes = (getattr(loc, "axes", None) or "").strip()
+    name = (getattr(loc, "name", None) or "").strip()
+    code = (getattr(loc, "code", None) or "").strip()
+    extras: list[str] = []
+    if kind == "room":
+        base = f"Пом. {code or name}".strip()
+        if elevation:
+            extras.append(elevation)
+    elif kind == "network_segment":
+        system = (getattr(loc, "system_label", None) or "").strip()
+        point_from = (getattr(loc, "point_from", None) or "").strip()
+        point_to = (getattr(loc, "point_to", None) or "").strip()
+        points = f"{point_from} → {point_to}" if point_from and point_to else (point_from or point_to)
+        if system and points:
+            base = f"{system}: {points}"
+        elif system:
+            base = system
+        elif points:
+            base = points
+        else:
+            base = name
+        if elevation:
+            extras.append(elevation)
+    elif kind == "level":
+        base = name or (f"Отм. {elevation}" if elevation else "")
+        if elevation and elevation not in base:
+            extras.append(elevation)
+    else:
+        base = name
+        if elevation and elevation not in base:
+            extras.append(elevation)
+    if axes:
+        extras.append(axes)
+    parts = ([base] if base else []) + extras
+    return " · ".join(p for p in parts if p)

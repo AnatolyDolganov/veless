@@ -86,6 +86,29 @@ class Spec:
         self.serializer = serializer
 
 
+def work_type_category_dict(obj) -> dict:
+    return {
+        "id": obj.id, "version": obj.version, "name": obj.name, "code": obj.code,
+        "sort_order": obj.sort_order,
+        "requires_construction": bool(obj.requires_construction),
+        "is_active": obj.is_active,
+    }
+
+
+def work_type_dict(obj) -> dict:
+    category = obj.category_ref
+    return {
+        "id": obj.id, "version": obj.version, "name": obj.name, "code": obj.code,
+        "unit": obj.unit.name if obj.unit else None, "unit_id": obj.unit_id,
+        "category": obj.category, "category_id": obj.category_id,
+        "category_name": category.name if category else None,
+        "requires_construction": bool(category.requires_construction) if category else False,
+        "is_hidden": obj.is_hidden, "is_rebar": obj.is_rebar, "is_concrete": obj.is_concrete,
+        "is_shop": obj.is_shop, "norm_hours": obj.norm_hours, "is_active": obj.is_active,
+        "catalog_only": obj.catalog_only,
+    }
+
+
 RESOURCES: dict[str, Spec] = {
     "organizations": Spec(
         Organization,
@@ -113,9 +136,12 @@ RESOURCES: dict[str, Spec] = {
                  (ShiftWorkItem, ShiftWorkItem.manual_unit_id), (ShiftMaterialItem, ShiftMaterialItem.unit_id)],
     ),
     "work-type-categories": Spec(
-        WorkTypeCategory, fields=["name", "is_active"], writable=["name", "is_active"],
-        unique=["name"], title="Категории видов работ", search_fields=["name"],
-        bools=["is_active"], used_by=[(WorkType, WorkType.category_id)],
+        WorkTypeCategory,
+        fields=["name", "code", "sort_order", "requires_construction", "is_active"],
+        writable=["name", "code", "sort_order", "requires_construction", "is_active"],
+        unique=["name"], title="Категории видов работ", search_fields=["name", "code"],
+        bools=["requires_construction", "is_active"], used_by=[(WorkType, WorkType.category_id)],
+        serializer=work_type_category_dict,
     ),
     "work-types": Spec(
         WorkType,
@@ -129,6 +155,7 @@ RESOURCES: dict[str, Spec] = {
         bools=["is_hidden", "is_rebar", "is_concrete", "is_shop", "is_active"],
         used_by=[(WorkbookCatalogLink, WorkbookCatalogLink.work_type_id), (WorkFact, WorkFact.work_type_id), (WorkPlan, WorkPlan.work_type_id),
                  (AlbumWorkItem, AlbumWorkItem.work_type_id)],
+        serializer=work_type_dict,
     ),
     "material-types": Spec(
         MaterialType,
@@ -192,7 +219,7 @@ def _staff_scope(kind: str):
     return itr if kind == "itr" else ~itr
 
 
-def _catalog_data(db: Session, resource: str, data: dict) -> dict:
+def _catalog_data(db: Session, resource: str, data: dict, obj=None) -> dict:
     if resource == "organizations" and "code_prefix" in data:
         data = dict(data)
         prefix = str(data["code_prefix"] or "").strip().upper()
@@ -200,12 +227,33 @@ def _catalog_data(db: Session, resource: str, data: dict) -> dict:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                                 "Сокращение организации должно содержать до 24 букв или цифр")
         data["code_prefix"] = prefix or None
-    if resource == "work-type-categories" and "name" in data:
-        name = str(data["name"] or "").strip()
-        if not 1 <= len(name) <= 64:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
-                                "Укажите название категории длиной до 64 символов")
-        return {**data, "name": name}
+    if resource == "work-type-categories":
+        data = dict(data)
+        if "name" in data:
+            name = str(data["name"] or "").strip()
+            if not 1 <= len(name) <= 64:
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                    "Укажите название категории длиной до 64 символов")
+            data["name"] = name
+        if "code" in data:
+            code = str(data["code"] or "").strip().lower() or None
+            if code is not None and (len(code) > 32 or not code.isalnum()):
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                    "Код категории — до 32 латинских букв или цифр")
+            duplicate = db.scalar(select(WorkTypeCategory.id).where(
+                WorkTypeCategory.code == code,
+                WorkTypeCategory.id != (obj.id if obj is not None else 0))) if code else None
+            if duplicate:
+                raise HTTPException(status.HTTP_409_CONFLICT,
+                                    f"Категория с кодом «{code}» уже существует")
+            data["code"] = code
+        if "sort_order" in data:
+            try:
+                data["sort_order"] = int(data["sort_order"] or 0)
+            except (TypeError, ValueError):
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                    "Порядок сортировки должен быть целым числом")
+        return data
     if resource == "work-types":
         data = dict(data)
         if "category_id" in data and data["category_id"] not in (None, ""):
@@ -486,7 +534,7 @@ def update_ref(resource: str, pk: int, request: Request, db: DbDep,
     if resource == "organizations" and "code_prefix" in payload and admin.effective_role != ADMIN:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Сокращение организации задаёт администратор")
     _check_version(obj, payload.pop("version", None), spec.title)
-    payload = _catalog_data(db, resource, payload)
+    payload = _catalog_data(db, resource, payload, obj)
     _check_unique(db, spec, payload, obj)
     renamed = resource == "work-type-categories" and "name" in payload and payload["name"] != obj.name
     applied = _apply(spec, obj, payload, db, partial=True)

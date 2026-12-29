@@ -40,6 +40,7 @@ from ..models import (
     ShiftMaterialItem,
     Unit,
     WorkFact,
+    WorkLocation,
     WorkType,
     Zone,
 )
@@ -809,12 +810,61 @@ class ConstructionIn(BaseModel):
     designation: str = Field(min_length=1, max_length=64)
     is_group: bool = False
     member_ids: list[int] = Field(default_factory=list, max_length=1000)
+    construction_type_id: int | None = None
+    location_id: int | None = None
 
 
 @router.get("/work-places/constructions")
-def list_album_constructions(album_id: int, db: DbDep, user=Depends(current_user)):
+def list_album_constructions(album_id: int, db: DbDep, user=Depends(current_user),
+                             construction_type_id: int | None = None,
+                             family_key: str | None = None):
     get_or_404(db, DrawingAlbum, album_id, "Альбом РД")
-    return {"items": album_constructions.choices(db, album_id=album_id)}
+    items = album_constructions.choices(db, album_id=album_id)
+    if construction_type_id is not None:
+        items = [i for i in items if i.get("construction_type_id") == construction_type_id]
+    if family_key:
+        items = [i for i in items if (i.get("family_key") or "").casefold() == family_key.casefold()]
+    return {"items": items}
+
+
+class ConstructionTypePatch(BaseModel):
+    construction_type_id: int | None = None
+    location_id: int | None = None
+    family_key: str | None = None
+
+
+@router.patch("/work-places/constructions/{cid}")
+def patch_construction(cid: int, payload: ConstructionTypePatch, request: Request, db: DbDep,
+                       user=Depends(require_roles(*EDIT_REF_ROLES))):
+    """Ручная переклассификация конструкции и уточнение места/семейства."""
+    from ..models import ConstructionType
+    row = get_or_404(db, AlbumConstruction, cid, "Конструкция")
+    changes = payload.model_dump(exclude_unset=True)
+    if "construction_type_id" in changes and changes["construction_type_id"] is not None:
+        ctype = db.get(ConstructionType, changes["construction_type_id"])
+        if ctype is None:
+            raise HTTPException(422, "Тип конструкции не найден")
+    if "location_id" in changes and changes["location_id"] is not None:
+        loc = db.get(WorkLocation, changes["location_id"])
+        if loc is None:
+            raise HTTPException(422, "Место работ не найдено")
+    for key, value in changes.items():
+        if hasattr(row, key):
+            setattr(row, key, value)
+    db.commit()
+    db.refresh(row)
+    write_audit(db, action="album_construction_patch", user=user, request=request,
+                entity="album", entity_id=row.album_id,
+                detail={"construction_id": cid, **changes}, commit=False)
+    db.commit()
+    items = [i for i in album_constructions.choices(db, album_id=row.album_id) if i["id"] == cid]
+    return items[0] if items else album_constructions.brief(row)
+
+
+@router.patch("/constructions/{cid}", include_in_schema=False)
+def patch_construction_short(cid: int, payload: ConstructionTypePatch, request: Request, db: DbDep,
+                             user=Depends(require_roles(*EDIT_REF_ROLES))):
+    return patch_construction(cid, payload, request, db, user)
 
 
 @router.post("/work-places/albums/{aid}/constructions", status_code=201)

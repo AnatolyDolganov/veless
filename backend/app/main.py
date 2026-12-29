@@ -60,6 +60,9 @@ def _bootstrap() -> dict:
         db.commit()
         if users == 0 or workers == 0 or shop == 0:
             return seed_all(db)
+        from .services.project_model_seed import ensure_project_model
+        ensure_project_model(db)
+        db.commit()
         return {"skipped": "база уже наполнена",
                 "users": users, "workers": workers, "shop_records": shop}
 
@@ -236,6 +239,7 @@ from .routers import (  # noqa: E402
     headcount,
     imports_excel,
     photos,
+    project_model,
     rebar,
     refs,
     page_builder,
@@ -257,6 +261,7 @@ api.include_router(structure.router)
 api.include_router(work_places.router)
 api.include_router(concrete.router)
 api.include_router(refs.router)
+api.include_router(project_model.router)
 api.include_router(facts.router)
 api.include_router(reports.router)
 api.include_router(current_weather.router)

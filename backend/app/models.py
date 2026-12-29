@@ -353,6 +353,8 @@ class AlbumConstruction(Base):
     location_id: Mapped[int | None] = mapped_column(ForeignKey("work_locations.id"))
     is_group: Mapped[bool] = mapped_column(Boolean, default=False)
 
+    construction_type: Mapped[ConstructionType | None] = relationship(lazy="joined")
+
     __table_args__ = (UniqueConstraint("album_id", "designation_key", name="uq_album_construction_designation"),)
 
 
