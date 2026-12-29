@@ -14,7 +14,7 @@ STAFF_FILE = pathlib.Path(__file__).resolve().parents[2] / "backend" / "imports"
 
 EXPECTED_COUNTS = {
     "units": 9,
-    "work-types": 21,
+    "work-types": 22,
     "machinery-types": 10,
     "specialities": 15,
     "workers": 652,

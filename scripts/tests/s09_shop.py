@@ -51,7 +51,7 @@ def body(s: Suite) -> None:
 
     # ------------------------------------------------------------------ #
     s.section("KPI журнала цеха")
-    r = eng.get("/api/rebar/shop/kpi")
+    r = eng.get("/api/rebar/shop/kpi", params=IMPORT_PERIOD)
     if not s.status("GET /api/rebar/shop/kpi 200", r, 200):
         return
     k = r.json()
@@ -65,9 +65,9 @@ def body(s: Suite) -> None:
            k["manufactured"] / k["records"], 0.5)
     s.eq("непривязанных записей", k["unlinked_records"], UNLINKED)
     s.eq("вид работы авто-факта", k["work_type"], SHOP_WORK_TYPE)
-    s.eq("период KPI заканчивается сегодня", k["period"]["to"], today().isoformat())
-    s.eq("KPI цеха доступен прорабу", pro.get("/api/rebar/shop/kpi").status_code, 200)
-    s.eq("KPI цеха доступен менеджеру", mgr.get("/api/rebar/shop/kpi").status_code, 200)
+    s.eq("период KPI = запрошенному периоду", k["period"]["to"], IMPORT_PERIOD["date_to"])
+    s.eq("KPI цеха доступен прорабу", pro.get("/api/rebar/shop/kpi", params=IMPORT_PERIOD).status_code, 200)
+    s.eq("KPI цеха доступен менеджеру", mgr.get("/api/rebar/shop/kpi", params=IMPORT_PERIOD).status_code, 200)
     s.eq("KPI цеха без токена — 401", s.client().get("/api/rebar/shop/kpi").status_code, 401)
 
     # ------------------------------------------------------------------ #
@@ -215,7 +215,7 @@ def body(s: Suite) -> None:
             <= {8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 25.0, 28.0},
             str({float(x["diameter"]) for x in rec["items"] if x["diameter"]}))
 
-    ru = eng.get("/api/rebar/shop/records", params={"only_unlinked": True, "limit": 100}).json()
+    ru = eng.get("/api/rebar/shop/records", params={**IMPORT_PERIOD, "only_unlinked": True, "limit": 100}).json()
     s.eq("непривязанных записей в реестре", ru["total"], UNLINKED)
     s.near("вес непривязанной записи", ru["selection_totals"]["weight"], UNLINKED_WEIGHT, 0.5)
     s.check("непривязанная запись без позиции",
@@ -226,14 +226,14 @@ def body(s: Suite) -> None:
     s.near("октябрь в реестре = 272 486,7 кг", ro["selection_totals"]["weight"],
            WEIGHT_OCTOBER, 0.5)
     s.check("октябрьских записей меньше, чем всего", ro["total"] < RECORDS, str(ro["total"]))
-    ra = eng.get("/api/rebar/shop/records", params={"album_code": "КЖ-15.1",
+    ra = eng.get("/api/rebar/shop/records", params={**IMPORT_PERIOD, "album_code": "КЖ-15.1",
                                                     "limit": 5000}).json()
     s.check("фильтр по шифру альбома", ra["total"] >= 1
             and all(x["album_code"] == "КЖ-15.1" for x in ra["items"]), str(ra["total"]))
     rs = eng.get("/api/rebar/shop/records", params={**IMPORT_PERIOD, "source": "import", "limit": 5000}).json()
     s.check("фильтр по источнику", rs["total"] >= RECORDS - 5
             and all(x["source"] == "import" for x in rs["items"]), str(rs["total"]))
-    rq = eng.get("/api/rebar/shop/records", params={"search": str(r0["position_no"] or ""),
+    rq = eng.get("/api/rebar/shop/records", params={**IMPORT_PERIOD, "search": str(r0["position_no"] or ""),
                                                     "limit": 5000}).json()
     s.check("поиск по номеру позиции", rq["total"] >= 1, str(rq["total"]))
     rpg = eng.get("/api/rebar/shop/records", params={**IMPORT_PERIOD, "limit": 5, "offset": 5}).json()
@@ -485,16 +485,16 @@ def body(s: Suite) -> None:
     for x in off["items"]:
         eng.delete(f"/api/rebar/shop/records/{x['id']}")
     s.eq("после уборки в журнале снова 503 записи",
-         eng.get("/api/rebar/shop/kpi").json()["records"], RECORDS)
+         eng.get("/api/rebar/shop/kpi", params=IMPORT_PERIOD).json()["records"], RECORDS)
     s.near("после уборки вес журнала прежний",
-           eng.get("/api/rebar/shop/kpi").json()["manufactured"], WEIGHT_TOTAL, 0.5)
+           eng.get("/api/rebar/shop/kpi", params=IMPORT_PERIOD).json()["manufactured"], WEIGHT_TOTAL, 0.5)
     pos_fin = eng.get(f"/api/rebar/positions/{pid}").json()
     s.near("«изготовлено» по позиции вернулось к исходному", pos_fin["manufactured_weight"],
            float(pos_full["manufactured_weight"]), 0.6)
 
     # ------------------------------------------------------------------ #
     s.section("экспорт журнала")
-    rex = eng.get("/api/rebar/shop/export")
+    rex = eng.get("/api/rebar/shop/export", params=IMPORT_PERIOD)
     s.check("GET /api/rebar/shop/export — xlsx",
             rex.status_code == 200 and rex.content[:2] == b"PK", str(rex.status_code))
     wbe = load_workbook(io.BytesIO(rex.content))
@@ -525,7 +525,7 @@ def body(s: Suite) -> None:
     s.check("reload: привязано ≥ 500 записей", st["linked"] >= RECORDS - 5, str(st["linked"]))
     s.eq("reload: сверка с файлом приложена", st["verification"]["october_matches"], True)
     s.eq("reload: расхождений по дням нет", st["verification"]["mismatched_days"], {})
-    k2 = eng.get("/api/rebar/shop/kpi").json()
+    k2 = eng.get("/api/rebar/shop/kpi", params=IMPORT_PERIOD).json()
     s.eq("после reload записей столько же", k2["records"], RECORDS)
     s.near("после reload вес тот же", k2["manufactured"], WEIGHT_TOTAL, 0.5)
     s.near("после reload план свода не изменился", eng.get("/api/rebar/kpi").json()["planned"],

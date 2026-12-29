@@ -1,0 +1,33 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Production frontend build
+        run: |
+          cd frontend
+          npm ci
+          npm run build
+      - name: Build release archive
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          tar czf "velesstroy-release-${VERSION}.tar.gz" \
+            backend frontend/dist scripts docs README.md INSTALL.md DEPLOY.md
+          sha256sum "velesstroy-release-${VERSION}.tar.gz" > "velesstroy-release-${VERSION}.tar.gz.sha256"
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: velesstroy-release
+          path: |
+            velesstroy-release-*.tar.gz
+            velesstroy-release-*.tar.gz.sha256

@@ -102,7 +102,11 @@ from ..services import album_constructions, exports, site_catalog
 from ..services.rollcall_message import format_rollcall
 from ..services.rollcall_guard import ensure_present_workers
 from ..services.concrete import recalc_poured
-from ..services.work_location import PLACE_FIELDS, place_ids, place_input, place_path, resolve_place, set_place
+from ..services.work_location import (
+    PLACE_FIELDS, effective_location, effective_location_id, effective_location_label,
+    has_effective_place, location_label, place_ids, place_input, place_path,
+    resolve_location, resolve_place, set_place,
+)
 from ..services.rebar import position_weight, position_weight_per_meter, recalc_position_totals
 from ..services.shop_autofact import (
     group_shop_records, is_shop_work, reconcile_legacy_shop_day, report_shop_records, report_work_allocations, sync_auto_fact,
@@ -159,6 +163,37 @@ def _review_status(item):
     return "rejected" if item.review_rejection else "approved" if item.verified_at else "pending"
 
 
+def _location_brief(loc) -> dict | None:
+    if loc is None:
+        return None
+    return {"id": loc.id, "kind": loc.kind, "name": loc.name, "code": loc.code,
+            "label": location_label(loc)}
+
+
+def _report_work_item(report, work_item_id):
+    return next((w for w in (report.work_items or []) if w.id == work_item_id), None)
+
+
+def _material_location_id(m, r):
+    if m.location_id:
+        return m.location_id
+    if m.work_item_id:
+        work = _report_work_item(r, m.work_item_id)
+        if work is not None:
+            return effective_location_id(work, r)
+    return r.location_id
+
+
+def _material_location_label(m, r):
+    if m.location_id:
+        return location_label(m.location)
+    if m.work_item_id:
+        work = _report_work_item(r, m.work_item_id)
+        if work is not None:
+            return effective_location_label(work, r)
+    return location_label(r.location)
+
+
 def report_dict(db: Session, r: ShiftReport, *, full: bool = True) -> dict:
     d = report_brief(r)
     d["status_title"] = STATUS_TITLES.get(r.status, r.status)
@@ -169,6 +204,9 @@ def report_dict(db: Session, r: ShiftReport, *, full: bool = True) -> dict:
     d["wind"] = r.wind
     d["met_weather"] = r.met_weather
     d["work_place"] = work_place(r.section, r.album) or None
+    d["location_id"] = r.location_id
+    d["location"] = _location_brief(r.location)
+    d["location_label"] = location_label(r.location)
     d["site_id"] = r.site_id
     d["zone_id"] = r.zone_id
     d["work_place_path"] = place_path(r.section, r.album, r.zone)
@@ -246,6 +284,9 @@ def report_dict(db: Session, r: ShiftReport, *, full: bool = True) -> dict:
             "inherits_place": bool(it.inherits_place),
             "zone_id": it.zone_id, "work_place": work_place(it.section, it.album),
             "work_place_path": place_path(it.section, it.album, it.zone),
+            "location_id": effective_location_id(it, r),
+            "location": _location_brief(effective_location(it, r)),
+            "location_label": effective_location_label(it, r),
             "volume": it.volume, "planned_volume": it.planned_volume, "percent": it.percent,
             "status": it.status, "hours": it.hours,
             "deviation_reason": it.deviation_reason, "description": it.description,
@@ -285,6 +326,8 @@ def report_dict(db: Session, r: ShiftReport, *, full: bool = True) -> dict:
         "material_type_id": m.material_type_id,
         "material_type": m.material_type.name if m.material_type else None,
         "quantity": m.quantity, "unit": m.unit.name if m.unit else None, "unit_id": m.unit_id,
+        "location_id": _material_location_id(m, r),
+        "location_label": _material_location_label(m, r),
         "note": m.note,
     } for m in (r.material_items or [])]
     d["material_summary"] = _material_summary(r)
@@ -844,6 +887,8 @@ def patch_report(rid: int, payload: ReportPatch, request: Request, db: DbDep,
     r = get_report_or_404(db, rid)
     ensure_report_access(db, user, r, write=True)
     data = payload.model_dump(exclude_unset=True)
+    location_changed = "location_id" in data
+    new_location = resolve_location(db, r.site_id, data.get("location_id")) if location_changed else None
     place_patch = {k: v for k, v in data.items() if k in PLACE_FIELDS}
     if place_patch:
         # Explicit section/zone selects that branch, without carrying a stale album.
@@ -868,8 +913,15 @@ def patch_report(rid: int, payload: ReportPatch, request: Request, db: DbDep,
             if has_concrete:
                 db.flush()
                 recalc_poured(db, commit=False)
+    if location_changed:
+        r.location_id = new_location.id if new_location else None
+        for item in r.work_items:
+            if item.inherits_place and not item.is_auto:
+                item.location_id = r.location_id
+                if item.fact:
+                    item.fact.location_id = r.location_id
     for k, v in data.items():
-        if k not in PLACE_FIELDS and v is not None:
+        if k not in (*PLACE_FIELDS, "location_id") and v is not None:
             setattr(r, k, v)
     db.commit()
     write_audit(db, action="report_update", user=user, request=request, entity="shift_report",
@@ -883,16 +935,24 @@ def patch_report(rid: int, payload: ReportPatch, request: Request, db: DbDep,
 def _update_child_place(db, report, row, data):
     inherits = data.get("inherits_place")
     explicit = {key: data[key] for key in PLACE_FIELDS if key in data}
+    has_location = "location_id" in data
     if inherits is True:
         set_place(row, place_ids(report))
+        row.location_id = report.location_id
         row.inherits_place = True
-    elif inherits is False or explicit:
-        section_id = explicit.get("section_id")
-        album_id = explicit.get("album_id")
-        zone_id = explicit.get("zone_id")
-        if set(explicit) == {"album_id"} and album_id is None:
-            section_id, _, zone_id = place_ids(row)
-        set_place(row, resolve_place(db, report.site_id, section_id, album_id, zone_id))
+    elif inherits is False or explicit or has_location:
+        if explicit:
+            section_id = explicit.get("section_id")
+            album_id = explicit.get("album_id")
+            zone_id = explicit.get("zone_id")
+            if set(explicit) == {"album_id"} and album_id is None:
+                section_id, _, zone_id = place_ids(row)
+            set_place(row, resolve_place(db, report.site_id, section_id, album_id, zone_id))
+        if has_location:
+            loc = resolve_location(db, report.site_id, data.get("location_id"))
+            row.location_id = loc.id if loc else None
+        else:
+            row.location_id = None
         row.inherits_place = False
 
 
@@ -924,6 +984,7 @@ def _sync_item_fact(db: Session, r: ShiftReport, item: ShiftWorkItem) -> WorkFac
             foreman_id=r.foreman_id, fact_date=r.report_date, shift=r.shift,
             section_id=item.section_id, album_id=item.album_id, zone_id=item.zone_id,
             construction_id=item.construction_id,
+            location_id=effective_location_id(item, r),
             volume=item.volume, planned_volume=item.planned_volume, percent=item.percent,
             status=item.status, is_hidden=bool(item.is_hidden), weather=r.weather,
             temperature=r.temperature_max, deviation_reason=item.deviation_reason,
@@ -941,6 +1002,7 @@ def _sync_item_fact(db: Session, r: ShiftReport, item: ShiftWorkItem) -> WorkFac
         fact.section_id = item.section_id
         fact.album_id = item.album_id
         fact.construction_id = item.construction_id
+        fact.location_id = effective_location_id(item, r)
         fact.zone_id = item.zone_id
         fact.deviation_reason = item.deviation_reason
         fact.description = item.description
@@ -990,10 +1052,21 @@ def add_work_item(rid: int, payload: WorkItemIn, request: Request, db: DbDep,
     _ensure_present_workers(db, rid, [w.worker_id for w in payload.workers])
     _check_workshop_hours(r, payload.workers)
 
-    selected = place_input(payload)
-    inherits = payload.inherits_place if payload.inherits_place is not None else not any(
-        x is not None for x in selected)
-    location = place_ids(r) if inherits else resolve_place(db, r.site_id, *selected)
+    selected = (payload.section_id, payload.album_id, payload.zone_id)
+    loc_obj = resolve_location(db, r.site_id, payload.location_id) if payload.location_id else None
+    inherits = payload.inherits_place if payload.inherits_place is not None else (
+        not any(x is not None for x in selected) and loc_obj is None)
+    if inherits:
+        location = place_ids(r)
+    elif loc_obj is not None and not any(x is not None for x in selected):
+        location = resolve_place(db, r.site_id, loc_obj.section_id, None, loc_obj.zone_id)
+    else:
+        location = resolve_place(db, r.site_id, *selected)
+    if payload.construction_id and location[1] is None:
+        # альбом-источник подставляется автоматически при выборе конструкции
+        linked = db.get(AlbumConstruction, payload.construction_id)
+        if linked is not None:
+            location = resolve_place(db, r.site_id, location[0], linked.album_id, location[2])
     scope = album_constructions.resolve(db, payload.construction_id, location[1])
 
     if payload.fact_id is not None:
@@ -1009,6 +1082,7 @@ def add_work_item(rid: int, payload: WorkItemIn, request: Request, db: DbDep,
         manual_name=None if wt else payload.manual_name.strip(),
         manual_unit_id=None if wt else payload.manual_unit_id,
         inherits_place=inherits and scope is None, construction_id=scope.id if scope else None,
+        location_id=(r.location_id if inherits else (loc_obj.id if loc_obj is not None else None)),
         volume=payload.volume, planned_volume=payload.planned_volume,
         percent=payload.percent,
         status=payload.status, is_hidden=bool(wt and wt.is_hidden) if payload.is_hidden is None else payload.is_hidden,
@@ -1094,6 +1168,10 @@ def update_work_item(rid: int, iid: int, payload: WorkItemIn, request: Request, 
     item.work_type_id = wt.id if wt else None
     _update_child_place(db, r, item, payload.model_dump(exclude_unset=True))
     target = payload.construction_id if "construction_id" in payload.model_fields_set else item.construction_id
+    if target is not None and item.album_id is None:
+        linked = db.get(AlbumConstruction, target)
+        if linked is not None:
+            item.album_id = linked.album_id
     item.construction = album_constructions.resolve(db, target, item.album_id)
     item.construction_id = target
     if target is not None:
@@ -1297,8 +1375,15 @@ def add_material(rid: int, payload: MaterialItemIn, request: Request, db: DbDep,
     if payload.unit_id is not None:
         get_or_404(db, Unit, payload.unit_id, "Единица")
     scope = album_constructions.material_scope(db, payload.construction_id, work, r)
+    if payload.location_id is not None:
+        material_location = resolve_location(db, r.site_id, payload.location_id)
+    elif work is not None:
+        material_location = effective_location(work, r)
+    else:
+        material_location = r.location
     item = ShiftMaterialItem(report_id=rid, work_item_id=payload.work_item_id,
                              construction_id=scope.id if scope else None,
+                             location_id=material_location.id if material_location else None,
                              material_id=payload.material_id,
                              material_type_id=payload.material_type_id,
                              quantity=payload.quantity, unit_id=payload.unit_id,
@@ -1420,6 +1505,27 @@ def _submit_checks(db: Session, r: ShiftReport) -> list[str]:
         if absent:
             problems.append(f"«{item.work_type.name if item.work_type else item.id}»: "
                             "в исполнителях без явки — " + ", ".join(absent))
+    problems.extend(_place_construction_problems(r))
+    return problems
+
+
+def _place_construction_problems(r: ShiftReport) -> list[str]:
+    """Проверка места выполнения и обязательной конструкции по категории."""
+    problems = []
+    for item in (r.work_items or []):
+        # Авто-строка цеха — сводный выпуск изготовления, а не работа на площадке:
+        # место/конструкция у неё не задаются (цеховой контур живёт отдельно).
+        if item.is_auto and item.work_type and item.work_type.is_shop:
+            continue
+        label = item.work_type.name if item.work_type else (item.manual_name or f"строка {item.id}")
+        if not has_effective_place(item, r):
+            problems.append(f"«{label}»: укажите место выполнения работы")
+        wt = item.work_type
+        if wt is not None and getattr(wt, "requires_construction", False) and item.construction_id is None:
+            category = wt.category or "требует маркированную конструкцию"
+            problems.append(
+                f"«{label}»: выберите конструкцию (категория «{category}» требует "
+                "маркированную конструкцию, либо измените признак категории в справочнике)")
     return problems
 
 
@@ -1463,6 +1569,10 @@ def verify_report(rid: int, request: Request, db: DbDep, user=Depends(current_us
         raise HTTPException(status.HTTP_409_CONFLICT,
                             f"Проверять можно только отправленный отчёт (текущий статус: "
                             f"{STATUS_TITLES.get(r.status, r.status)})")
+    problems = _place_construction_problems(r)
+    if problems:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            "Отчёт не готов к проверке: " + "; ".join(problems))
     r.status = "verified"
     r.verified_at = utcnow()
     r.verified_by_id = user.id

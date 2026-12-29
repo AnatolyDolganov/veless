@@ -2,7 +2,7 @@
 from fastapi import HTTPException
 from sqlalchemy import case, func, select
 
-from ..models import DrawingAlbum, Section, Zone
+from ..models import DrawingAlbum, Section, WorkLocation, Zone
 
 PLACE_FIELDS = ("section_id", "album_id", "zone_id")
 
@@ -157,3 +157,62 @@ def location_label(loc) -> str:
         extras.append(axes)
     parts = ([base] if base else []) + extras
     return " · ".join(p for p in parts if p)
+
+def resolve_location(db, site_id: int, location_id: int | None) -> WorkLocation | None:
+    """Проверить место работ выбранного объекта и вернуть его."""
+    if location_id is None:
+        return None
+    loc = db.get(WorkLocation, location_id)
+    if loc is None or not loc.is_active or loc.site_id != site_id:
+        raise HTTPException(422, "Место работ отсутствует в активном дереве объекта")
+    return loc
+
+
+def effective_location(row, report=None):
+    """Фактическое место строки с учётом наследования места шапки отчёта."""
+    direct = getattr(row, "location", None) if getattr(row, "location_id", None) else None
+    if direct is not None:
+        return direct
+    inherits = getattr(row, "inherits_place", None)
+    if inherits is not False and report is not None:
+        return getattr(report, "location", None) if getattr(report, "location_id", None) else None
+    return None
+
+
+def effective_location_id(row, report=None) -> int | None:
+    if getattr(row, "location_id", None):
+        return row.location_id
+    inherits = getattr(row, "inherits_place", None)
+    if inherits is not False and report is not None:
+        return getattr(report, "location_id", None)
+    return None
+
+
+def effective_place_ids(row, report=None):
+    """Прежние section_id/album_id/zone_id строки с учётом наследования."""
+    if getattr(row, "inherits_place", None) is not False and report is not None:
+        return place_ids(report)
+    return place_ids(row)
+
+
+def has_effective_place(row, report=None) -> bool:
+    """Есть ли место: новое location_id либо прежние section/zone (совместимость)."""
+    if effective_location_id(row, report):
+        return True
+    if getattr(row, "section_id", None) or getattr(row, "zone_id", None):
+        return True
+    inherits = getattr(row, "inherits_place", None)
+    if inherits is not False and report is not None:
+        if getattr(report, "section_id", None) or getattr(report, "zone_id", None):
+            return True
+    return False
+
+
+def effective_location_label(row, report=None) -> str:
+    loc = effective_location(row, report)
+    if loc is not None:
+        return location_label(loc)
+    if getattr(row, "inherits_place", None) is not False and report is not None:
+        return place_path(report.section, report.album, report.zone)
+    return place_path(getattr(row, "section", None), getattr(row, "album", None),
+                      getattr(row, "zone", None))

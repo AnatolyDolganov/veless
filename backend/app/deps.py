@@ -32,7 +32,7 @@ from .models import (
 from .services.rebar import position_weight_per_meter
 from .services.shop_role import is_shop_foreman
 from .services.staff_codes import split_code_letter
-from .services.work_location import place_path, section_for
+from .services.work_location import location_label, place_path, section_for
 
 
 def get_or_404(db: Session, model, pk: Any, what: str | None = None):
@@ -160,6 +160,8 @@ def fact_brief(f: WorkFact) -> dict:
         "construction_designation": f.construction.designation if f.construction else None,
         "work_place": work_place(f.section, f.album),
         "work_place_path": place_path(f.section, f.album, f.zone),
+        "location_id": f.location_id,
+        "location_label": location_label(f.location) if f.location_id else "",
         "zone": f.zone.name if f.zone else None,
         "foreman": f.foreman.full_name if f.foreman else None,
         "foreman_id": f.foreman_id,

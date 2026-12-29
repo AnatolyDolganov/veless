@@ -47,6 +47,15 @@ def body(s: Suite) -> None:
     workers = [w["id"] for w in pro.get("/api/workers/search",
                                         params={"q": "а", "limit": 8}).json()["items"]]
     positions = pro.get("/api/rebar/positions", params={"limit": 3}).json()["items"]
+    section1_album = next((a for a in eng.get("/api/work-places", params={"with_stats": False})
+                           .json()["albums"] if a.get("section_id") == 1), None)
+    if not s.check("в секции 1 есть альбом для тестовой конструкции", section1_album is not None):
+        return
+    r = eng.post(f"/api/work-places/albums/{section1_album['id']}/constructions", json={
+        "name": "Колонна", "designation": f"Км-{uid('s06')}"})
+    if not s.status("тестовая конструкция для работ с requires_construction", r, 201):
+        return
+    construction_id = r.json()["id"]
 
     # ------------------------------------------------------------------ #
     s.section("сборка насыщенного отчёта за смену")
@@ -71,6 +80,9 @@ def body(s: Suite) -> None:
             payload["planned_volume"] = None      # объём досчитает сервер из деталей (кг)
             payload["rebar_items"] = [{"position_id": positions[0]["id"], "count": 20},
                                       {"position_id": positions[1]["id"], "count": 5}]
+        # Категории бетонных и арматурных работ требуют маркированную конструкцию
+        if wt.get("requires_construction"):
+            payload["construction_id"] = construction_id
         r = pro.post(f"/api/reports/{rid}/work-items", json=payload)
         if not s.status(f"позиция работ №{i + 1}", r, 201):
             break
@@ -263,6 +275,7 @@ def body(s: Suite) -> None:
         s.check("в числе мест есть «Секция 1»",
                 any("Секция 1" in (p.get("place") or "") for p in hc["places"]),
                 str([p.get("place") for p in hc["places"]])[:200])
+
     r = pro.get("/api/headcount/export")
     s.status("экспорт численности закрыт прорабу", r, 403)
 

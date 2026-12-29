@@ -1,9 +1,13 @@
 """Start-of-shift submission, roster and deadlines."""
+import os
 from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 import sys
+
+os.environ.setdefault("ENVIRONMENT", "development")
+os.environ.setdefault("SECRET_KEY", "x" * 32)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'backend'))
 from app.routers.reports import _rollcall_deadline_utc

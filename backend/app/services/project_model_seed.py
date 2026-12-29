@@ -65,7 +65,25 @@ def ensure_work_categories(db: Session) -> dict:
             category.requires_construction = requires
     if prep_created:
         _move_preparation_work_types(db)
+    _move_formwork_curing_work_types(db)
     return {"categories_created": created}
+
+
+def _move_formwork_curing_work_types(db: Session) -> None:
+    """Опалубка и уход/распалубка — отдельные категории, не «Бетонные работы»."""
+    formwork = db.scalar(select(WorkTypeCategory).where(WorkTypeCategory.code == "formwork"))
+    curing = db.scalar(select(WorkTypeCategory).where(WorkTypeCategory.code == "curing"))
+    if formwork is None or curing is None:
+        return
+    for wt in db.scalars(select(WorkType).where(WorkType.category_id.is_not(None))):
+        name = (wt.name or "").lower()
+        current = wt.category_ref.code if wt.category_ref else None
+        if current != "concrete":
+            continue
+        if "опалубк" in name:
+            wt.category_id = formwork.id
+        elif "уход за бетоном" in name or "распалубк" in name:
+            wt.category_id = curing.id
 
 
 def _move_preparation_work_types(db: Session) -> None:

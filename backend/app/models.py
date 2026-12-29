@@ -353,7 +353,7 @@ class AlbumConstruction(Base):
     location_id: Mapped[int | None] = mapped_column(ForeignKey("work_locations.id"))
     is_group: Mapped[bool] = mapped_column(Boolean, default=False)
 
-    construction_type: Mapped[ConstructionType | None] = relationship(lazy="joined")
+    construction_type: Mapped[ConstructionType | None] = relationship(lazy="selectin")
 
     __table_args__ = (UniqueConstraint("album_id", "designation_key", name="uq_album_construction_designation"),)
 
@@ -522,6 +522,10 @@ class WorkType(Base):
     @property
     def category(self) -> str | None:
         return self.category_ref.name if self.category_ref else None
+
+    @property
+    def requires_construction(self) -> bool:
+        return bool(self.category_ref.requires_construction) if self.category_ref else False
 
 
 class MaterialType(Base):
@@ -733,6 +737,8 @@ class WorkPlan(Base):
     album: Mapped[DrawingAlbum | None] = relationship(lazy="joined")
     zone: Mapped[Zone | None] = relationship(lazy="joined")
     foreman: Mapped[User | None] = relationship(lazy="joined")
+    location: Mapped["WorkLocation | None"] = relationship(lazy="selectin")
+    construction: Mapped[AlbumConstruction | None] = relationship(lazy="selectin")
 
 
 class WorkFact(Base):
@@ -743,6 +749,7 @@ class WorkFact(Base):
     construction_id: Mapped[int | None] = mapped_column(ForeignKey("album_constructions.id"))
     construction: Mapped[AlbumConstruction | None] = relationship(lazy="joined")
     location_id: Mapped[int | None] = mapped_column(ForeignKey("work_locations.id"), index=True)
+    location: Mapped["WorkLocation | None"] = relationship(lazy="selectin")
 
     id: Mapped[int] = mapped_column(primary_key=True)
     site_id: Mapped[int] = mapped_column(ForeignKey("sites.id"))
@@ -921,6 +928,7 @@ class ShiftReport(Base):
     album_id: Mapped[int | None] = mapped_column(ForeignKey("drawing_albums.id"), index=True)
     zone_id: Mapped[int | None] = mapped_column(ForeignKey("zones.id"))
     location_id: Mapped[int | None] = mapped_column(ForeignKey("work_locations.id"), index=True)
+    location: Mapped["WorkLocation | None"] = relationship(lazy="selectin")
     weather: Mapped[str | None] = mapped_column(String(32))
     met_weather: Mapped[dict | None] = mapped_column(JSON)
     temperature_min: Mapped[float | None] = mapped_column(Float)
@@ -1096,6 +1104,7 @@ class ShiftWorkItem(Base):
     section: Mapped[Section | None] = relationship(lazy="joined")
     album: Mapped[DrawingAlbum | None] = relationship(lazy="joined")
     zone: Mapped[Zone | None] = relationship(lazy="joined")
+    location: Mapped["WorkLocation | None"] = relationship(lazy="selectin")
     fact: Mapped[WorkFact | None] = relationship()
     rebar_items: Mapped[list["ShiftWorkRebarItem"]] = relationship(
         back_populates="work_item", cascade="all, delete-orphan", lazy="selectin"
@@ -1170,6 +1179,7 @@ class ShiftMaterialItem(Base):
     material: Mapped[Material | None] = relationship(lazy="joined")
     material_type: Mapped[MaterialType | None] = relationship(lazy="joined")
     unit: Mapped[Unit | None] = relationship(lazy="joined")
+    location: Mapped["WorkLocation | None"] = relationship(lazy="selectin")
 
 
 class ShiftMachineryItem(Base):

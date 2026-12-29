@@ -53,7 +53,7 @@ def body(s: Suite) -> None:
         wt = tcl.get("/api/refs/work-types?limit=1", ).json()["items"][0]
         wi = tcl.post(f"/api/reports/{rid}/work-items", json={
             "work_type_id": wt["id"], "volume": 3, "planned_volume": 10,
-            "hours": 4, "status": "done"})
+            "hours": 4, "status": "done", "section_id": 1})
         if not s.status("работа без обязательной причины создана", wi, 201):
             return
         s.status("черновик сравнения с планом удалён", tcl.post(
