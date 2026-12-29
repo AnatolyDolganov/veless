@@ -105,4 +105,6 @@ def update(db, batch, row, changes, excluded):
             db.delete(link)
     if related:
         bind_rows(db)
+    from .quantity_sources import migrate_excel_plans
+    migrate_excel_plans(db, album_id=row.album_id)
     return old, snapshot(row)

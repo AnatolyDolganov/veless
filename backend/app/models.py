@@ -515,6 +515,7 @@ class WorkType(Base):
     norm_hours: Mapped[float | None] = mapped_column(Float)
     catalog_only: Mapped[bool | None] = mapped_column(Boolean)  # offered only on linked sites
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    family_key: Mapped[str | None] = mapped_column(String(32), index=True)  # ключ группировки (concrete, rebar, mech)
 
     unit: Mapped[Unit | None] = relationship(lazy="joined")
     category_ref: Mapped[WorkTypeCategory | None] = relationship(lazy="joined")
@@ -1679,6 +1680,7 @@ class QuantitySource(Base):
     rule_id: Mapped[int | None] = mapped_column(ForeignKey("rd_work_rules.id", ondelete="SET NULL"))
     amount: Mapped[float] = mapped_column(Float, nullable=False)
     is_overlap: Mapped[bool] = mapped_column(Boolean, default=False)
+    dedupe_key: Mapped[str | None] = mapped_column(String(255), unique=True, nullable=True)
 
 
 class ConstructionSource(Base):

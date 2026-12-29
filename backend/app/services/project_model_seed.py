@@ -168,7 +168,14 @@ def ensure_rd_work_rules(db: Session) -> dict:
     concrete_v30 = concrete_v30 or concrete_fallback
     prep_work = db.scalar(select(WorkType).where(
         WorkType.name == "Устройство бетонной подготовки В15"))
+    if prep_work is None:
+        prep_work = db.scalar(select(WorkType).where(
+            WorkType.name == "Устройство бетонной подготовки"))
+    if prep_work is None:
+        prep_work = _ensure_work_type(db, "Устройство бетонной подготовки", "м3",
+                                      "Подготовительные работы")
     if prep_work is not None:
+        prep_work.is_concrete = True
         _move_preparation_work_types(db)
     rebar_work = db.scalar(select(WorkType).where(
         WorkType.is_rebar.is_(True), WorkType.is_active.is_(True)).order_by(WorkType.id))

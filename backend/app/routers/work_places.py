@@ -1224,4 +1224,21 @@ def delete_boq_item(iid: int, request: Request, db: DbDep, user: AlbumEditor):
     lock_catalog(db)
     it = get_or_404(db, AlbumWorkItem, iid, "Позиция ведомости")
     _delete_boq_items(db, it.album_id, {iid}, request, user)
+
+
+# Источники позиций
+@router.get("/work-places/work-items/{work_item_id}/sources")
+def work_item_sources(work_item_id: int, db: DbDep, user=Depends(current_user)):
+    """Источники плановой работы (quantity_sources)."""
+    item = get_or_404(db, AlbumWorkItem, work_item_id, "Позиция работы")
+    from ..services.quantity_sources import get_item_sources
+    return get_item_sources(db, item)
+
+
+@router.get("/work-places/material-items/{material_item_id}/sources")
+def material_item_sources(material_item_id: int, db: DbDep, user=Depends(current_user)):
+    """Источники планового материала (quantity_sources)."""
+    item = get_or_404(db, AlbumMaterialItem, material_item_id, "Позиция материала")
+    from ..services.quantity_sources import get_item_sources
+    return get_item_sources(db, item)
     return {"ok": True, "deleted": iid}

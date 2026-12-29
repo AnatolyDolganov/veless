@@ -91,15 +91,20 @@ def complete_album(db, album_id, works, materials=None, *, normalize_detail_weig
                 row["percent"] = round(100 * row[done_col] / row[plan_col], 1) if row[plan_col] else None
 
 
-def rd_work_rows(db, *, album_id=None, section_id=None, zone_id=None):
+def rd_work_rows(db, *, album_id=None, section_id=None, construction_type_id=None, category_id=None, q=None):
     """Reconcile each album's design and cumulative actuals using its catalog identities."""
     query = select(DrawingAlbum)
     if album_id:
         query = query.where(DrawingAlbum.id == int(album_id))
     if section_id:
         query = query.where(DrawingAlbum.section_id == int(section_id))
-    if zone_id:
-        query = query.where(DrawingAlbum.section.has(Section.zone_id.in_(zone_branch(db, int(zone_id)))))
+    if construction_type_id:
+        query = query.where(DrawingAlbum.section.has(
+            Section.construction_type_id == int(construction_type_id)))
+    if category_id:
+        query = query.join(Section).join(WorkTypeCategory).where(WorkTypeCategory.id == int(category_id))
+    if q:
+        query = query.where(DrawingAlbum.code.ilike(f"%{q}%"))
     out = []
     for album in db.scalars(query.order_by(DrawingAlbum.code, DrawingAlbum.id)):
         publication = db.get(AlbumRdPublication, album.id)
@@ -109,11 +114,19 @@ def rd_work_rows(db, *, album_id=None, section_id=None, zone_id=None):
         works = []
         for item in db.scalars(items):
             unit = item.unit or item.work_type.unit
+            work_type = item.work_type
+            construction = item.construction
             works.append({
-                "id": item.id, "work_type_id": item.work_type_id, "work_type": item.work_type.name,
+                "id": item.id, "work_type_id": item.work_type_id, "work_type": work_type.name,
                 "unit": unit.name if unit else None, "construction_id": item.construction_id,
-                "construction": brief(item.construction), "planned_volume": item.planned_volume,
+                "construction": brief(construction), "planned_volume": item.planned_volume,
                 "fact_volume": 0, "is_active": item.is_active,
+                "origin": getattr(item, "origin", "pdf"),
+                "location_id": getattr(item, "location_id", None),
+                "location_label": location_label(db.get(WorkLocation, getattr(item, "location_id", None))) if getattr(item, "location_id", None) else None,
+                "construction_type_id": construction.construction_type_id if construction else None,
+                "construction_type": construction.construction_type.name if construction and construction.construction_type else None,
+                "family_key": getattr(work_type, "family_key", None),
             })
         complete_album(db, album.id, works, normalize_detail_weights=True)
         for work in sorted(works, key=lambda r: (r["work_type"], r["construction_id"] or 0, r["unit"] or "")):
@@ -128,5 +141,11 @@ def rd_work_rows(db, *, album_id=None, section_id=None, zone_id=None):
                 "rd_volume": rd, "actual": actual,
                 "remaining": round(rd - actual, 3) if rd is not None else None,
                 "percent": round(actual / rd * 100, 1) if rd else None,
+                "origin": work.get("origin", "pdf"),
+                "location_id": work.get("location_id"),
+                "location_label": work.get("location_label"),
+                "construction_type_id": work.get("construction_type_id"),
+                "construction_type": work.get("construction_type"),
+                "family_key": work.get("family_key"),
             })
     return out

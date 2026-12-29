@@ -27,6 +27,8 @@ def bind_rows(db):
     rows = list(db.scalars(select(ExcelHistoryRow).where(~ExcelHistoryRow.catalog.has())
                            .order_by(ExcelHistoryRow.batch_id, ExcelHistoryRow.row_no)))
     if not rows:
+        from .quantity_sources import migrate_excel_plans
+        migrate_excel_plans(db)
         return
     albums = {a.id: a for a in db.scalars(select(DrawingAlbum))}
     nodes = {(n.album_id, n.designation_key): n for n in db.scalars(select(AlbumConstruction))}
@@ -115,3 +117,5 @@ def bind_rows(db):
                 material_id=material.id if material else None, work_type_id=work.id if work else None,
                 position_id=position.id if position else None))
     db.flush()
+    from .quantity_sources import migrate_excel_plans
+    migrate_excel_plans(db)

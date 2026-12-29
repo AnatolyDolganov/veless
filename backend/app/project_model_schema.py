@@ -99,11 +99,13 @@ def _create_quantity_sources(ops):
         sa.Column("rule_id", sa.Integer(), sa.ForeignKey("rd_work_rules.id", ondelete="SET NULL"), nullable=True),
         sa.Column("amount", sa.Float(), nullable=False),
         sa.Column("is_overlap", sa.Boolean(), nullable=False, server_default="false"),
+        sa.Column("dedupe_key", sa.String(255), nullable=True),
         sa.CheckConstraint("(work_item_id IS NOT NULL) != (material_item_id IS NOT NULL)", name="ck_quantity_sources_one_source"),
         sa.Index("ix_quantity_sources_work_item_id", "work_item_id"),
         sa.Index("ix_quantity_sources_material_item_id", "material_item_id"),
         sa.Index("ix_quantity_sources_album_id", "album_id"),
         sa.Index("ix_quantity_sources_rule_id", "rule_id"),
+        sa.Index("uq_quantity_sources_dedupe_key", "dedupe_key", unique=True),
     )
 
 
@@ -143,6 +145,13 @@ def upgrade_project_model_schema(ops):
     for table_name, creator in creators.items():
         if not table_exists(table_name):
             creator(ops)
+    if table_exists("quantity_sources"):
+        cols = {c["name"] for c in sa.inspect(ops.get_bind()).get_columns("quantity_sources")}
+        if "dedupe_key" not in cols:
+            ops.add_column("quantity_sources", sa.Column("dedupe_key", sa.String(255), nullable=True))
+        idx = {i["name"] for i in sa.inspect(ops.get_bind()).get_indexes("quantity_sources")}
+        if "uq_quantity_sources_dedupe_key" not in idx:
+            ops.create_index("uq_quantity_sources_dedupe_key", "quantity_sources", ["dedupe_key"], unique=True)
 
     def add_column(table, name, column, *, ref_table=None, index_name=None):
         if table not in inspector.get_table_names():

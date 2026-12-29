@@ -231,7 +231,7 @@ def progress(db: DbDep, user=Depends(current_user), date_from: str | None = None
     historical_shop = [r for _, r in workbook_entries(db, ("rebar_shop",))]
     return {
         "period": {"from": d1.isoformat(), "to": d2.isoformat()},
-        "rd_work": rd_work_rows(db),
+        "rd_work": rd_work_rows(db, album_id=request.query_params.get("album_id"), section_id=request.query_params.get("section_id"), construction_type_id=request.query_params.get("construction_type_id"), category_id=request.query_params.get("category_id"), q=request.query_params.get("q")),
         "albums": albums,
         "rebar": rebar_kpi(db),
         "shop": {
