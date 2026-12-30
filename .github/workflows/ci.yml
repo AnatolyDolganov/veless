@@ -56,11 +56,15 @@ jobs:
         env:
           DATABASE_URL: postgresql+psycopg2://veles:veles@localhost:5432/veles
           USE_ALEMBIC: "1"
+          ENVIRONMENT: development
+          SECRET_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
         run: cd backend && alembic upgrade head
       - name: Start API and run control suites
         env:
           DATABASE_URL: postgresql+psycopg2://veles:veles@localhost:5432/veles
           USE_ALEMBIC: "1"
+          ENVIRONMENT: development
+          SECRET_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
           RUN_SCHEDULER: "0"
           CELERY_TASK_ALWAYS_EAGER: "1"
           DEMO_DATA: "1"
