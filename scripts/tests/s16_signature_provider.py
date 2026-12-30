@@ -218,7 +218,9 @@ def body(s: Suite) -> None:
         if os.path.exists(f):
             os.remove(f)
     env = {**os.environ, "ALEMBIC_DATABASE_URL": f"sqlite:///{probe}"}
-    alembic = str(BACKEND / ".venv" / "bin" / "alembic")
+    # В CI зависимости ставятся в системный Python (без backend/.venv) —
+    # запускаем alembic модулем текущего интерпретатора.
+    alembic = [sys.executable, "-m", "alembic"]
 
     def tables() -> set:
         con = sqlite3.connect(probe)
@@ -239,7 +241,7 @@ def body(s: Suite) -> None:
         return ("must_change_password" in cols("users")
                 and {"prev_hash", "chain_hash"} <= cols("signature_history"))
 
-    up = subprocess.run([alembic, "upgrade", "601bd099daa6"], cwd=str(BACKEND), env=env,
+    up = subprocess.run(alembic + ["upgrade", "601bd099daa6"], cwd=str(BACKEND), env=env,
                         capture_output=True, text=True)
     s.check("alembic upgrade 601bd099daa6", up.returncode == 0, up.stderr[-200:])
     s.check("таблицы подписей созданы миграцией",
@@ -247,14 +249,14 @@ def body(s: Suite) -> None:
     s.check("колонки безопасности созданы (must_change_password, prev/chain_hash)",
             security_cols_ok())
     # откат ДО миграции подписей (dd3a2b3de951): снимает подписи и безопасность
-    down = subprocess.run([alembic, "downgrade", "dd3a2b3de951"], cwd=str(BACKEND),
+    down = subprocess.run(alembic + ["downgrade", "dd3a2b3de951"], cwd=str(BACKEND),
                           env=env, capture_output=True, text=True)
     s.check("alembic downgrade dd3a2b3de951", down.returncode == 0, down.stderr[-200:])
     s.check("downgrade убирает таблицы подписей",
             not ({"signature_history", "signature_certificates"} & tables()))
     s.check("downgrade убирает users.must_change_password",
             "must_change_password" not in cols("users"))
-    up2 = subprocess.run([alembic, "upgrade", "601bd099daa6"], cwd=str(BACKEND), env=env,
+    up2 = subprocess.run(alembic + ["upgrade", "601bd099daa6"], cwd=str(BACKEND), env=env,
                          capture_output=True, text=True)
     s.check("повторный upgrade 601bd099daa6", up2.returncode == 0, up2.stderr[-200:])
     s.check("таблицы снова на месте",
