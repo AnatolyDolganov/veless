@@ -497,6 +497,11 @@ def prep_row(row):
             or bool(PREP_PATTERN.search(str(row.get("name") or ""))))
 
 
+def bad_designation(value):
+    text = str(value or "").strip()
+    return not text or text in DASH_POS or text == "1"
+
+
 def source_rows(source, *, catalog_only=False):
     construction = {}
     rows = {}
@@ -527,9 +532,9 @@ def source_rows(source, *, catalog_only=False):
         pos, parent = row["pos"], row["parent_pos"]
         if kind == "spec_concrete":
             prep = prep_row(row)
-            key = "" if prep else scope_key(pos)
-            name = re.split(r"\s*Бетон", row["name"], 1, flags=re.I)[0].strip() or pos
-            if not prep and key:
+            key = "" if (prep or bad_designation(pos)) else scope_key(pos)
+            name = re.split(r"\s*Бетон", row["name"], 1, flags=re.I)[0].strip() or (pos or "")
+            if key:
                 construction.setdefault(key, {"designation": pos, "name": name})
             if row["concrete_class"]:
                 volume = row.get("volume_total_m3") if row.get("volume_basis") else row["volume_m3"]
@@ -539,8 +544,8 @@ def source_rows(source, *, catalog_only=False):
                 excluded["missing_material"] += 1
         elif kind == "spec_rebar":
             scope = row["element_mark"]
-            key = scope_key(scope)
-            if scope and key:
+            key = "" if bad_designation(scope) else scope_key(scope)
+            if key:
                 construction.setdefault(key, {"designation": scope, "name": scope})
             if parent:
                 excluded["assembly_detail"] += 1
@@ -1208,8 +1213,7 @@ def prepare(db, album, record, source, options):
 
     for key, info in construction.items():
         # Исключаем конструкции с некорректными обозначениями
-        if info["designation"] in ["1", "—", "-"]:
-            issues.append(f"Игнорируем некорректное обозначение конструкции: {info['designation']}")
+        if bad_designation(info["designation"]):
             continue
         matches = nodes[key]
         if len(matches) > 1 or (matches and matches[0].is_group):
@@ -1622,7 +1626,7 @@ def apply(db, album, record, options, preview):
     manual = normalized_manual(options, publication, record)
     aux_rules = normalized_auxiliary_rules(options, publication, record)
     managed = {(p["kind"], p["id"]): p["hash"] for p in publication.managed} if publication else {}
-    scopes, refs, units = {}, {}, {}
+    scopes, refs, units = {}, {}, {u.name: u.id for u in db.scalars(select(Unit))}
     saved_rows = {str(k): sorted(set(v)) for k, v in (preview.get("row_work_bindings") or {}).items()}
     user_rows = normalized_row_bindings(options, publication, record)
     saved_bindings = preview.get("work_bindings")

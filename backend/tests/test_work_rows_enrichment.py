@@ -1,23 +1,29 @@
-"""Задача 4: обогащение строк работ (work rows) с origin, construction_type, location, family_key.
+"""Задача 4: строки работ (rd_work_rows) и источники объёмов (quantity_sources).
 
-Проверяет rd_work_rows с фильтрами и новыми полями.
+Проверяет поля обогащения, фильтры (SQL и Python), сопоставление факта без конструкции,
+HTTP-маршруты /dashboard/progress и /work-places/.../sources, а также идемпотентность
+и раздельность единиц в quantity_sources.
 """
-from datetime import datetime
+from datetime import date, datetime, timezone
 from types import SimpleNamespace
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from app.database import Base, get_db
 from app.models import (
     AlbumConstruction,
+    AlbumMaterialItem,
     AlbumWorkItem,
-    AlbumRdPublication,
+    ConstructionType,
     DrawingAlbum,
     ExcelHistoryBatch,
+    ExcelHistoryRow,
+    Material,
+    QuantitySource,
     Section,
     Site,
     Unit,
@@ -25,17 +31,12 @@ from app.models import (
     WorkLocation,
     WorkType,
     WorkTypeCategory,
-    User,
+    WorkbookCatalogLink,
 )
-from app.routers import dashboard
+from app.routers import dashboard, work_places
 from app.security import current_user
-
-
-def _user(user_id: int, role: str) -> SimpleNamespace:
-    names = {1: ("foreman", "Прораб"), 2: ("engineer", "Инженер")}
-    username, full_name = names[user_id]
-    return SimpleNamespace(id=user_id, username=username, full_name=full_name,
-                           role=role, effective_role=role)
+from app.services.album_accounting import rd_work_rows
+from app.services.quantity_sources import migrate_excel_plans, sync_pdf_sources
 
 
 def _setup():
@@ -51,356 +52,221 @@ def _setup():
                              sort_order=30, requires_construction=True),
             WorkTypeCategory(id=2, name="Армирование", code="rebar",
                              sort_order=50, requires_construction=True),
+            ConstructionType(id=1, code="column", name="Колонна", sort_order=1),
+            ConstructionType(id=2, code="beam", name="Балка", sort_order=2),
             WorkType(id=1, name="Бетонирование", unit_id=1, category_id=1,
-                     is_concrete=True, family_key="concrete"),
+                     is_concrete=True, is_active=True),
             WorkType(id=2, name="Монтаж арматуры", unit_id=2, category_id=2,
-                     is_rebar=True, family_key="rebar"),
-            WorkType(id=3, name="Щебень", unit_id=1, category_id=1,
-                     is_active=True, family_key="mech"),
-            User(id=1, username="foreman", full_name="Прораб", password_hash="!",
-                 role="foreman"),
-            User(id=2, username="engineer", full_name="Инженер", password_hash="!",
-                 role="engineer"),
-            DrawingAlbum(id=1, site_id=1, section_id=1, code="КЖ-1", name="Альбом РД", kind="КЖ"),
-            DrawingAlbum(id=2, site_id=1, section_id=2, code="КЖ-2", name="Альбом РД 2", kind="КЖ"),
-            Section(id=1, site_id=1, zone_id=1, name="Секция 1"),
-            Section(id=2, site_id=1, zone_id=1, name="Секция 2"),
-            Section(id=3, site_id=1, zone_id=1, name="Секция 3"),
-            AlbumConstruction(id=1, album_id=1, name="Колонна 1.1", designation="Км1.1",
-                              designation_key="км1.1", construction_type_id=1),
-            AlbumConstruction(id=2, album_id=1, name="Колонна 1.2", designation="Км1.2",
-                              designation_key="км1.2", construction_type_id=1),
-            AlbumConstruction(id=3, album_id=2, name="Стена 2.1", designation="Ст1.1",
-                              designation_key="ст1.1", construction_type_id=1),
-            WorkLocation(id=1, site_id=1, kind="room", name="Пом. 12 А", code="12А",
+                     is_rebar=True, is_active=True),
+            WorkType(id=3, name="Устройство щебня", unit_id=1, category_id=1,
+                     is_active=True),
+            Section(id=1, site_id=1, name="Секция 1"),
+            Section(id=2, site_id=1, name="Секция 2"),
+            DrawingAlbum(id=1, site_id=1, section_id=1, code="КЖ-1", name="Альбом РД 1"),
+            DrawingAlbum(id=2, site_id=1, section_id=2, code="КЖ-2", name="Альбом РД 2"),
+            AlbumConstruction(id=1, album_id=1, name="Балка Бм2.1", designation="Бм2.1",
+                              designation_key="бм2.1", construction_type_id=2, family_key="Бм2"),
+            AlbumConstruction(id=2, album_id=2, name="Колонна Км1.1", designation="Км1.1",
+                              designation_key="км1.1", construction_type_id=1, family_key="Км1"),
+            WorkLocation(id=1, site_id=1, kind="room", name="Помещение 12А", code="12А",
                          is_active=True),
-            WorkLocation(id=2, site_id=1, kind="room", name="Пом. 12 Б", code="12Б",
-                         is_active=True),
-            # Album используется только для тестирования, в реальности DrawingAlbum
-
+            Material(id=1, name="Бетон В30", unit_id=1, is_active=True),
         ])
         db.commit()
 
     app = FastAPI()
-    app.include_router(dashboard.router)
-    current = _user(1, "foreman")
+    app.include_router(dashboard.router, prefix="/api")
+    app.include_router(work_places.router, prefix="/api")
+    user = SimpleNamespace(id=1, username="engineer", full_name="Инженер",
+                           role="engineer", effective_role="engineer",
+                           page_read_granted=False)
 
     def local_db():
         with Session(engine, autoflush=False) as db:
             yield db
 
     app.dependency_overrides[get_db] = local_db
-    app.dependency_overrides[current_user] = lambda: current
-    client = TestClient(app)
-    return engine, client, current
+    app.dependency_overrides[current_user] = lambda: user
+    return engine, TestClient(app)
 
 
-def test_work_rows_have_origin_field():
-    """Проверяет, что rd_work_rows включает поле origin."""
-    engine, client, current = _setup()
+def _seed_items(db):
+    db.add_all([
+        AlbumWorkItem(id=101, album_id=1, work_type_id=1, construction_id=1, unit_id=1,
+                      planned_volume=10.0, origin="pdf", location_id=1, is_active=True),
+        AlbumWorkItem(id=102, album_id=1, work_type_id=2, construction_id=1, unit_id=2,
+                      planned_volume=200.0, origin="excel", is_active=True),
+        AlbumWorkItem(id=103, album_id=1, work_type_id=3, construction_id=None, unit_id=1,
+                      planned_volume=5.0, origin="pdf", is_active=True),
+        AlbumWorkItem(id=104, album_id=2, work_type_id=1, construction_id=2, unit_id=1,
+                      planned_volume=15.0, origin="pdf", is_active=True),
+    ])
+    db.flush()
+
+
+def test_work_rows_fields_and_fact_without_construction():
+    engine, _ = _setup()
     try:
-        # Create work items with different origins
         with Session(engine) as db:
-            db.add_all([
-                AlbumWorkItem(
-                    album_id=1, work_type_id=1, construction_id=1,
-                    planned_volume=10.0, origin="pdf", location_id=1,
-                ),
-                AlbumWorkItem(
-                    album_id=1, work_type_id=2, construction_id=1,
-                    planned_volume=20.0, origin="excel", location_id=1,
-                ),
-                AlbumWorkItem(
-                    album_id=1, work_type_id=3, construction_id=None,
-                    planned_volume=5.0, origin="fact", location_id=None,
-                ),
-            ])
+            _seed_items(db)
+            db.add(WorkFact(site_id=1, album_id=1, work_type_id=3, construction_id=None,
+                            foreman_id=1, fact_date=date(2026, 12, 1), shift="day",
+                            volume=2.5, status="verified", is_hidden=False, is_auto=False,
+                            source="manual"))
             db.commit()
 
-        # Call rd_work_rows endpoint
-        response = client.get("/api/rd/work-rows?album_id=1")
-        assert response.status_code == 200, response.text
+            rows = rd_work_rows(db, album_id=1)
+            assert len(rows) == 3
+            by_item = {r["work_item_id"]: r for r in rows}
 
-        data = response.json()
-        assert len(data) == 3
+            r101 = by_item[101]
+            assert r101["origin"] == "pdf"
+            assert r101["construction"] == "Бм2.1"
+            assert r101["construction_type_id"] == 2
+            assert r101["construction_type"] == "Балка"
+            assert r101["family_key"] == "Бм2"
+            assert r101["location_id"] == 1
+            assert r101["location_label"] == "Пом. 12А"
+            assert r101["section_id"] == 1
+            assert r101["work_type_category_id"] == 1
+            assert r101["work_type_category"] == "Бетонные работы"
 
-        # Verify origin field
-        for row in data:
-            assert "origin" in row
-            assert row["origin"] in ["pdf", "excel", "fact"]
+            r102 = by_item[102]
+            assert r102["origin"] == "excel"
+            assert r102["rd_volume"] == 200.0
+            assert r102["unit"] == "кг"
+            assert r102["location_id"] is None and r102["location_label"] is None
+
+            # Факт без конструкции сопоставляется с позицией без конструкции.
+            r103 = by_item[103]
+            assert r103["construction"] is None
+            assert r103["construction_type_id"] is None
+            assert r103["family_key"] is None
+            assert r103["actual"] == 2.5
+            assert r103["rd_volume"] == 5.0
     finally:
         engine.dispose()
 
 
-def test_work_rows_have_construction_type_fields():
-    """Проверяет, что rd_work_rows включает construction_type_id и construction_type."""
-    engine, client, current = _setup()
+def test_work_rows_filters():
+    engine, _ = _setup()
     try:
-        # Create work items with different construction types
         with Session(engine) as db:
-            db.add_all([
-                AlbumWorkItem(
-                    album_id=1, work_type_id=1, construction_id=1,
-                    planned_volume=10.0, origin="pdf", location_id=1,
-                ),
-                AlbumWorkItem(
-                    album_id=2, work_type_id=1, construction_id=3,
-                    planned_volume=15.0, origin="pdf", location_id=1,
-                ),
-            ])
+            _seed_items(db)
             db.commit()
 
-        # Call rd_work_rows endpoint
-        response = client.get("/api/rd/work-rows?album_id=1")
-        assert response.status_code == 200, response.text
-
-        data = response.json()
-        assert len(data) == 2
-
-        # Verify construction_type fields
-        for row in data:
-            assert "construction_type_id" in row
-            assert "construction_type" in row
-            if row["construction_id"]:
-                assert row["construction_type_id"] == 1
-                assert row["construction_type"] == "Бетонные работы"
-            else:
-                assert row["construction_type_id"] is None
-                assert row["construction_type"] is None
+            assert {r["album_id"] for r in rd_work_rows(db, album_id=1)} == {1}
+            assert {r["album_id"] for r in rd_work_rows(db, section_id=2)} == {2}
+            assert len(rd_work_rows(db, construction_type_id=2)) == 2  # Бм2.1 бетон + арматура
+            assert [r["work_item_id"] for r in rd_work_rows(db, category_id=2)] == [102]
+            assert {r["work_item_id"] for r in rd_work_rows(db, q="бетонирование")} == {101, 104}
+            assert [r["work_item_id"] for r in rd_work_rows(db, q="Км1.1")] == [104]
+            assert [r["work_item_id"] for r in rd_work_rows(db, q="Пом. 12А")] == [101]
+            # Комбинация фильтров
+            assert rd_work_rows(db, album_id=2, category_id=2) == []
     finally:
         engine.dispose()
 
 
-def test_work_rows_have_family_key_field():
-    """Проверяет, что rd_work_rows включает family_key."""
-    engine, client, current = _setup()
+def test_progress_and_sources_endpoints():
+    engine, client = _setup()
     try:
-        # Create work items with different family keys
         with Session(engine) as db:
-            db.add_all([
-                AlbumWorkItem(
-                    album_id=1, work_type_id=1, construction_id=1,
-                    planned_volume=10.0, origin="pdf", location_id=1,
-                ),
-                AlbumWorkItem(
-                    album_id=1, work_type_id=2, construction_id=1,
-                    planned_volume=20.0, origin="excel", location_id=1,
-                ),
-                AlbumWorkItem(
-                    album_id=1, work_type_id=3, construction_id=None,
-                    planned_volume=5.0, origin="fact", location_id=None,
-                ),
-            ])
+            _seed_items(db)
+            db.add(AlbumMaterialItem(id=201, album_id=1, material_id=1, unit_id=1,
+                                     planned_quantity=12.0, origin="pdf", manual_locked=False))
             db.commit()
 
-        # Call rd_work_rows endpoint
-        response = client.get("/api/rd/work-rows?album_id=1")
-        assert response.status_code == 200, response.text
+        resp = client.get("/api/dashboard/progress", params={"album_id": 1, "category_id": 2})
+        assert resp.status_code == 200, resp.text
+        rd_work = resp.json()["rd_work"]
+        assert [r["work_item_id"] for r in rd_work] == [102]
 
-        data = response.json()
-        assert len(data) == 3
+        resp = client.get("/api/work-places/work-items/101/sources")
+        assert resp.status_code == 200, resp.text
+        assert resp.json() == []
 
-        # Verify family_key field
-        for row in data:
-            assert "family_key" in row
-            if row["work_type_id"] == 1:
-                assert row["family_key"] == "concrete"
-            elif row["work_type_id"] == 2:
-                assert row["family_key"] == "rebar"
-            elif row["work_type_id"] == 3:
-                assert row["family_key"] == "mech"
+        resp = client.get("/api/work-places/material-items/201/sources")
+        assert resp.status_code == 200, resp.text
+        assert resp.json() == []
+        assert client.get("/api/work-items/101/sources").status_code == 200
+        assert client.get("/api/material-items/201/sources").status_code == 200
+        assert client.get("/api/work-places/work-items/999/sources").status_code == 404
     finally:
         engine.dispose()
 
 
-def test_work_rows_have_location_fields():
-    """Проверяет, что rd_work_rows включает location_id и location_label."""
-    engine, client, current = _setup()
+def test_sync_pdf_sources_dedupe_and_stale_cleanup():
+    engine, _ = _setup()
     try:
-        # Create work items with different locations
         with Session(engine) as db:
-            db.add_all([
-                AlbumWorkItem(
-                    album_id=1, work_type_id=1, construction_id=1,
-                    planned_volume=10.0, origin="pdf", location_id=1,
-                ),
-                AlbumWorkItem(
-                    album_id=1, work_type_id=1, construction_id=None,
-                    planned_volume=5.0, origin="fact", location_id=None,
-                ),
-            ])
+            _seed_items(db)
             db.commit()
+            album = db.get(DrawingAlbum, 1)
+            item = db.get(AlbumWorkItem, 101)
+            parts = [
+                {"table_id": "t1", "source_row_id": "r1", "sheet_no": 5, "amount": 4.0},
+                {"table_id": "t1", "source_row_id": "r2", "sheet_no": 5, "amount": 6.0},
+            ]
+            sync_pdf_sources(db, album, "works", item, parts, 10)
+            sync_pdf_sources(db, album, "works", item, parts, 11)  # повтор — без дублей
+            pdf_rows = list(db.scalars(select(QuantitySource).where(QuantitySource.work_item_id == item.id)))
+            assert len(pdf_rows) == 2
+            assert sum(r.amount for r in pdf_rows) == 10.0
+            assert all(r.rd_revision_id == "11" for r in pdf_rows)
 
-        # Call rd_work_rows endpoint
-        response = client.get("/api/rd/work-rows?album_id=1")
-        assert response.status_code == 200, response.text
+            # Дубликат ключа в одном пакете суммируется, а не затирается
+            sync_pdf_sources(db, album, "works", item, [parts[0], {**parts[0], "amount": 1.0}], 12)
+            pdf_rows = list(db.scalars(select(QuantitySource).where(QuantitySource.work_item_id == item.id)))
+            assert len(pdf_rows) == 1
+            assert pdf_rows[0].amount == 5.0
 
-        data = response.json()
-        assert len(data) == 2
-
-        # Verify location fields
-        for row in data:
-            assert "location_id" in row
-            assert "location_label" in row
-            if row["location_id"]:
-                assert row["location_label"] == "Пом. 12 А"
-            else:
-                assert row["location_id"] is None
-                assert row["location_label"] is None
+            # Пустой список удаляет все PDF-источники позиции
+            sync_pdf_sources(db, album, "works", item, [], 13)
+            assert list(db.scalars(select(QuantitySource).where(QuantitySource.work_item_id == item.id))) == []
     finally:
         engine.dispose()
 
 
-def test_work_rows_filters_by_construction_type():
-    """Проверяет фильтр construction_type_id в rd_work_rows."""
-    engine, client, current = _setup()
+def test_migrate_excel_plans_idempotent_and_unit_safe():
+    engine, _ = _setup()
     try:
-        # Create work items in different construction types
         with Session(engine) as db:
-            db.add_all([
-                AlbumWorkItem(
-                    album_id=1, work_type_id=1, construction_id=1,
-                    planned_volume=10.0, origin="pdf", location_id=1,
-                ),
-                AlbumWorkItem(
-                    album_id=1, work_type_id=2, construction_id=1,
-                    planned_volume=20.0, origin="excel", location_id=1,
-                ),
-                AlbumWorkItem(
-                    album_id=2, work_type_id=1, construction_id=3,
-                    planned_volume=15.0, origin="pdf", location_id=1,
-                ),
-            ])
+            # Существующая позиция вида работ #4 в м3 не должна подбираться для плана в кг.
+            db.add(WorkType(id=4, name="Сварка каркасов", unit_id=1, category_id=2, is_active=True))
+            db.flush()
+            db.add(AlbumWorkItem(id=105, album_id=1, work_type_id=4, construction_id=1, unit_id=1,
+                                 planned_volume=7.0, origin="manual", is_active=True))
+            batch = ExcelHistoryBatch(site_id=1, kind="rebar", filename="a.xlsx", digest="d1",
+                                      revision=1, applied_at=datetime(2026, 12, 1, tzinfo=timezone.utc),
+                                      applied_by_id=1, issues=[])
+            db.add(batch)
+            db.flush()
+            row = ExcelHistoryRow(batch_id=batch.id, album_id=1, stream="rebar_plan",
+                                  sheet="План", row_no=1, record_date=date(2026, 12, 1),
+                                  amount=500.0, details={"plan": 500.0}, is_excluded=False)
+            db.add(row)
+            db.flush()
+            db.add(WorkbookCatalogLink(row_id=row.id, work_type_id=4, construction_id=1))
             db.commit()
 
-        # Filter by construction_type_id=1 (concrete)
-        response = client.get("/api/rd/work-rows?construction_type_id=1")
-        assert response.status_code == 200, response.text
-
-        data = response.json()
-        assert len(data) == 2
-        for row in data:
-            assert row["construction_type_id"] == 1
-            assert row["construction_type"] == "Бетонные работы"
-
-        # Filter by construction_type_id=2 (rebar)
-        response = client.get("/api/rd/work-rows?construction_type_id=2")
-        assert response.status_code == 200, response.text
-
-        data = response.json()
-        assert len(data) == 1
-        assert data[0]["construction_type_id"] == 2
-        assert data[0]["construction_type"] == "Армирование"
-    finally:
-        engine.dispose()
-
-
-def test_work_rows_filters_by_category():
-    """Проверяет фильтр category_id в rd_work_rows."""
-    engine, client, current = _setup()
-    try:
-        # Create work items in different categories
-        with Session(engine) as db:
-            db.add_all([
-                AlbumWorkItem(
-                    album_id=1, work_type_id=1, construction_id=1,
-                    planned_volume=10.0, origin="pdf", location_id=1,
-                ),
-                AlbumWorkItem(
-                    album_id=1, work_type_id=2, construction_id=1,
-                    planned_volume=20.0, origin="excel", location_id=1,
-                ),
-            ])
+            res1 = migrate_excel_plans(db)
+            db.commit()
+            res2 = migrate_excel_plans(db)
             db.commit()
 
-        # Filter by category_id=1 (concrete)
-        response = client.get("/api/rd/work-rows?category_id=1")
-        assert response.status_code == 200, response.text
+            # Дубль позиции в другой единице не создан, planned_volume позиции в м3 не изменился.
+            assert db.get(AlbumWorkItem, 105).planned_volume == 7.0
+            all_for_wt4 = list(db.scalars(select(AlbumWorkItem).where(
+                AlbumWorkItem.album_id == 1, AlbumWorkItem.work_type_id == 4)))
+            assert len(all_for_wt4) == 1
+            assert res1["created_items"] == 0 and res1["overlaps"] == 1
+            assert res2["created_items"] == 0 and res2["overlaps"] == 1
 
-        data = response.json()
-        assert len(data) == 1
-        assert data[0]["work_type_id"] == 1
-
-        # Filter by category_id=2 (rebar)
-        response = client.get("/api/rd/work-rows?category_id=2")
-        assert response.status_code == 200, response.text
-
-        data = response.json()
-        assert len(data) == 1
-        assert data[0]["work_type_id"] == 2
-    finally:
-        engine.dispose()
-
-
-def test_work_rows_filters_by_album():
-    """Проверяет фильтр album_id в rd_work_rows."""
-    engine, client, current = _setup()
-    try:
-        # Create work items in different albums
-        with Session(engine) as db:
-            db.add_all([
-                AlbumWorkItem(
-                    album_id=1, work_type_id=1, construction_id=1,
-                    planned_volume=10.0, origin="pdf", location_id=1,
-                ),
-                AlbumWorkItem(
-                    album_id=2, work_type_id=1, construction_id=3,
-                    planned_volume=15.0, origin="excel", location_id=1,
-                ),
-            ])
-            db.commit()
-
-        # Filter by album_id=1
-        response = client.get("/api/rd/work-rows?album_id=1")
-        assert response.status_code == 200, response.text
-
-        data = response.json()
-        assert len(data) == 1
-        assert data[0]["album"] == "Альбом 1"
-
-        # Filter by album_id=2
-        response = client.get("/api/rd/work-rows?album_id=2")
-        assert response.status_code == 200, response.text
-
-        data = response.json()
-        assert len(data) == 1
-        assert data[0]["album"] == "Альбом 2"
-    finally:
-        engine.dispose()
-
-
-def test_work_rows_filter_by_query():
-    """Проверяет фильтр q (search) в rd_work_rows."""
-    engine, client, current = _setup()
-    try:
-        # Create work items with different names
-        with Session(engine) as db:
-            db.add_all([
-                AlbumWorkItem(
-                    album_id=1, work_type_id=1, construction_id=1,
-                    planned_volume=10.0, origin="pdf", location_id=1,
-                ),
-                AlbumWorkItem(
-                    album_id=1, work_type_id=2, construction_id=1,
-                    planned_volume=20.0, origin="excel", location_id=1,
-                ),
-            ])
-            db.commit()
-
-        # Search by work type name
-        response = client.get("/api/rd/work-rows?q=Бетонирование")
-        assert response.status_code == 200, response.text
-
-        data = response.json()
-        assert len(data) == 1
-        assert data[0]["work_type"] == "Бетонирование"
-
-        # Search by construction designation
-        response = client.get("/api/rd/work-rows?q=Км1.1")
-        assert response.status_code == 200, response.text
-
-        data = response.json()
-        assert len(data) == 1
-        assert data[0]["construction"] == "Км1.1"
+            sources = list(db.scalars(select(QuantitySource).where(
+                QuantitySource.work_item_id == 105)))
+            assert len(sources) == 1
+            assert sources[0].origin == "excel" and sources[0].is_overlap is True
+            assert sources[0].amount == 500.0
     finally:
         engine.dispose()

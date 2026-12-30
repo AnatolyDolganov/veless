@@ -501,6 +501,10 @@ def album_rd_pdf(aid: int, db: DbDep, user=Depends(current_user)):
 
 def _boq_item_dict(it: AlbumWorkItem, db: Session) -> dict:
     unit = it.unit or (it.work_type.unit if it.work_type else None)
+    from ..services.work_location import location_label as _loc_label
+    from ..models import WorkLocation as _WorkLocation
+    loc = db.get(_WorkLocation, it.location_id) if it.location_id else None
+    ctype = it.construction.construction_type if it.construction and it.construction.construction_type else None
     fact = round(float(db.scalar(
         select(func.coalesce(func.sum(WorkFact.volume), 0.0))
         .where(WorkFact.album_id == it.album_id,
@@ -516,6 +520,12 @@ def _boq_item_dict(it: AlbumWorkItem, db: Session) -> dict:
         "planned_volume": planned, "fact_volume": fact,
         "percent": round(fact / planned * 100, 1) if planned else None,
         "note": it.note, "sort_order": it.sort_order, "is_active": it.is_active,
+        "origin": getattr(it, "origin", None) or "manual",
+        "location_id": it.location_id,
+        "location_label": _loc_label(loc) if loc else None,
+        "construction_type_id": ctype.id if ctype else None,
+        "construction_type": ctype.name if ctype else None,
+        "family_key": it.construction.family_key if it.construction else None,
     }
 
 
@@ -541,7 +551,7 @@ def album_detail(aid: int, db: DbDep, user=Depends(current_user)):
     d["materials"] = _album_materials(db, aid)
     from ..services.album_accounting import complete_album
     if publication:
-        d["boq"] = [row for row in plans if row["id"] in pdf_ids["works"]]
+        d["boq"] = [row for row in plans if row["id"] in pdf_ids["works"] or row.get("origin") == "excel"]
         d["materials"] = [row for row in d["materials"] if row["id"] in pdf_ids["materials"]]
     complete_album(db, aid, d["boq"], d["materials"])
     d["constructions"] = album_constructions.choices(db, album_id=aid)
@@ -1224,21 +1234,31 @@ def delete_boq_item(iid: int, request: Request, db: DbDep, user: AlbumEditor):
     lock_catalog(db)
     it = get_or_404(db, AlbumWorkItem, iid, "Позиция ведомости")
     _delete_boq_items(db, it.album_id, {iid}, request, user)
+    return {"ok": True, "deleted": iid}
 
 
-# Источники позиций
-@router.get("/work-places/work-items/{work_item_id}/sources")
-def work_item_sources(work_item_id: int, db: DbDep, user=Depends(current_user)):
-    """Источники плановой работы (quantity_sources)."""
+# Источники позиций (канонические пути из ТЗ + алиасы /work-places/...)
+def _work_item_sources_payload(work_item_id: int, db):
     item = get_or_404(db, AlbumWorkItem, work_item_id, "Позиция работы")
     from ..services.quantity_sources import get_item_sources
     return get_item_sources(db, item)
 
 
-@router.get("/work-places/material-items/{material_item_id}/sources")
-def material_item_sources(material_item_id: int, db: DbDep, user=Depends(current_user)):
-    """Источники планового материала (quantity_sources)."""
+def _material_item_sources_payload(material_item_id: int, db):
     item = get_or_404(db, AlbumMaterialItem, material_item_id, "Позиция материала")
     from ..services.quantity_sources import get_item_sources
     return get_item_sources(db, item)
-    return {"ok": True, "deleted": iid}
+
+
+@router.get("/work-items/{work_item_id}/sources")
+@router.get("/work-places/work-items/{work_item_id}/sources")
+def work_item_sources(work_item_id: int, db: DbDep, user=Depends(current_user)):
+    """Источники плановой работы (quantity_sources)."""
+    return _work_item_sources_payload(work_item_id, db)
+
+
+@router.get("/material-items/{material_item_id}/sources")
+@router.get("/work-places/material-items/{material_item_id}/sources")
+def material_item_sources(material_item_id: int, db: DbDep, user=Depends(current_user)):
+    """Источники планового материала (quantity_sources)."""
+    return _material_item_sources_payload(material_item_id, db)

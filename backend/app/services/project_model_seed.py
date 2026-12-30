@@ -147,8 +147,12 @@ def _ensure_work_type(db: Session, name: str, unit_name: str, category_name: str
     if wt is not None:
         return wt
     unit = db.scalar(select(Unit).where(Unit.name == unit_name))
+    if unit is None:
+        unit = Unit(name=unit_name, code=unit_name[:16], is_active=True)
+        db.add(unit)
+        db.flush()
     category = db.scalar(select(WorkTypeCategory).where(WorkTypeCategory.name == category_name))
-    if unit is None or category is None:
+    if category is None:
         return None
     wt = WorkType(name=name, unit_id=unit.id, category_id=category.id, is_active=True)
     db.add(wt)

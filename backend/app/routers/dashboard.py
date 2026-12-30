@@ -14,7 +14,7 @@ from datetime import date as _date
 from datetime import datetime, timedelta
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -195,7 +195,7 @@ def _discipline(db: Session, d1: _date, d2: _date) -> list[dict]:
 
 
 @router.get("/dashboard/progress")
-def progress(db: DbDep, user=Depends(current_user), date_from: str | None = None,
+def progress(db: DbDep, request: Request, user=Depends(current_user), date_from: str | None = None,
              date_to: str | None = None):
     """Прогресс по ведомостям РД, бетону и арматуре."""
     ensure_page_read_roles(user, OFFICE_ROLES)

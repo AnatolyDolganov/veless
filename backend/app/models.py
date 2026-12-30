@@ -515,7 +515,6 @@ class WorkType(Base):
     norm_hours: Mapped[float | None] = mapped_column(Float)
     catalog_only: Mapped[bool | None] = mapped_column(Boolean)  # offered only on linked sites
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    family_key: Mapped[str | None] = mapped_column(String(32), index=True)  # ключ группировки (concrete, rebar, mech)
 
     unit: Mapped[Unit | None] = relationship(lazy="joined")
     category_ref: Mapped[WorkTypeCategory | None] = relationship(lazy="joined")
