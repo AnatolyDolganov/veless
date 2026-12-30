@@ -5,6 +5,7 @@ from pathlib import Path
 import logging
 import sqlite3
 import subprocess
+import threading
 from typing import Annotated, Literal
 from urllib.parse import quote
 
@@ -381,6 +382,66 @@ def reparse_revision(revision_id: int, path: DBPath, actor: Reviewer):
         db.execute("UPDATE rd_revision SET status='queued',pages_done=0,failure=NULL WHERE id=?", (revision_id,))
         rd.audit(db, revision_id, actor.id, "request_reparse", revision_id)
     return {"revision_id": revision_id, "status": "queued"}
+
+
+_NET_PLAN_JOBS: dict[str, dict] = {}
+_NET_PLAN_LOCK = threading.Lock()
+
+
+@router.get("/revisions/{revision_id}/network-plan")
+def revision_network_plan(revision_id: int, path: DBPath, retry: bool = False):
+    """План наружных сетей PDF (колодцы, маркировка, расстояния между точками, объёмы).
+
+    Первый разбор профилей занимает ~18–25 с, а фронтенд обрывает запрос через 15 с,
+    поэтому расчёт выполняется в фоновом потоке с кэшем на диске, а фронт опрашивает статус.
+    Доступен на этапе проверки PDF (до публикации ревизии), а не только при переносе работ.
+    """
+    from ..services import rd_album_import as rai
+    with rd.connection(path) as db:
+        rec = found(rd.revision(db, revision_id), "Ревизия")
+    sha = rec.get("file_sha256")
+    if not sha:
+        return {"status": "ready", "plan": None}
+    cache_file = rd.root() / "network_cache" / f"{sha}.json"
+    try:
+        if cache_file.exists():
+            payload = json.loads(cache_file.read_text(encoding="utf-8"))
+            if (payload.get("version") == rai._NETWORK_CACHE_VERSION
+                    and payload.get("sha256") == sha):
+                # Повторный запрос по кнопке «Перечитать» для ранее пустого/сбойного кэша.
+                if retry and payload.get("plan") is None:
+                    cache_file.unlink(missing_ok=True)
+                else:
+                    with _NET_PLAN_LOCK:
+                        _NET_PLAN_JOBS.pop(sha, None)
+                    return {"status": "ready", "plan": payload.get("plan")}
+    except Exception:
+        logging.getLogger(__name__).warning("Ошибка чтения кэша сетей %s", cache_file)
+
+    with _NET_PLAN_LOCK:
+        job = _NET_PLAN_JOBS.get(sha)
+        if job and job.get("status") == "error" and retry:
+            _NET_PLAN_JOBS.pop(sha, None)
+            job = None
+        if job and job.get("status") == "error":
+            return {"status": "error", "detail": job.get("detail") or "Ошибка разбора наружных сетей"}
+        if not job:
+            _NET_PLAN_JOBS[sha] = {"status": "building"}
+
+            def _build():
+                try:
+                    rai.network_plan_for_record({"file_sha256": sha})
+                except Exception as exc:
+                    logging.getLogger(__name__).warning("Сбой фонового разбора сетей %s: %s", sha, exc)
+                    with _NET_PLAN_LOCK:
+                        _NET_PLAN_JOBS[sha] = {"status": "error", "detail": str(exc)}
+                    return
+                with _NET_PLAN_LOCK:
+                    if _NET_PLAN_JOBS.get(sha, {}).get("status") != "error":
+                        _NET_PLAN_JOBS.pop(sha, None)
+
+            threading.Thread(target=_build, name=f"net-plan-{sha[:10]}", daemon=True).start()
+    return {"status": "building", "plan": None}
 
 
 @router.get("/revisions/{revision_id}/sheets")
