@@ -68,6 +68,7 @@ jobs:
           RUN_SCHEDULER: "0"
           CELERY_TASK_ALWAYS_EAGER: "1"
           DEMO_DATA: "1"
+          VELES_TEST_MODE: "1"
         run: |
           cd backend
           uvicorn app.main:app --host 127.0.0.1 --port 8001 > /tmp/veles_pg_server.log 2>&1 &
