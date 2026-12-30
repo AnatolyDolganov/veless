@@ -374,3 +374,43 @@ def test_network_materials_imported_to_album_and_idempotent(net_env):
         imp.apply(db, album, rec, opts, prev2)
         db.commit()
         assert db.scalar(select(func.count(AlbumMaterialItem.id))) == 2
+def test_network_plan_endpoint_async_cache_and_review_availability(tmp_path, monkeypatch):
+    """Эндпоинт доступен до публикации ревизии и не ждёт первичный парсинг синхронно (лимит 15 с фронта)."""
+    import json as _json
+    from app.rd import repository as rd, router as rtr
+    from app.services import rd_album_import as rai
+
+    monkeypatch.setenv("RD_DATA_DIR", str(tmp_path))
+    rd.initialize(tmp_path)
+    sha = "d" * 64
+    with rd.connection(tmp_path, write=True) as db:
+        db.execute("INSERT INTO rd_document (id, cipher_norm, cipher_raw) VALUES (1, 'NK-EP', 'NK-EP')")
+        db.execute("INSERT INTO rd_revision (id, document_id, revision, filename, file_sha256, status) "
+                   "VALUES (3, 1, 1, 'nk.pdf', ?, 'review')", (sha,))
+
+    fake_plan = {"kind": "external_network", "systems": [{"code": "К1", "wells_count_so": 29}],
+                 "wells": [{"mark": "К1.1"}], "segments": [{"id": "s1", "point_from": "К1.1", "point_to": "К1.2"}]}
+
+    def fake_build(record):
+        assert record["file_sha256"] == sha
+        cache_dir = tmp_path / "network_cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        (cache_dir / f"{sha}.json").write_text(
+            _json.dumps({"version": rai._NETWORK_CACHE_VERSION, "sha256": sha, "plan": fake_plan}),
+            encoding="utf-8")
+        return fake_plan
+
+    monkeypatch.setattr(rai, "network_plan_for_record", fake_build)
+    rtr._NET_PLAN_JOBS.clear()
+
+    r1 = rtr.revision_network_plan(3, tmp_path)
+    assert r1["status"] in ("building", "ready")
+    for _ in range(50):
+        r = rtr.revision_network_plan(3, tmp_path)
+        if r["status"] == "ready":
+            break
+        import time as _t
+        _t.sleep(0.05)
+    assert r["status"] == "ready" and r["plan"]["wells"][0]["mark"] == "К1.1"
+    # Повторное чтение идёт из кэша мгновенно
+    assert rtr.revision_network_plan(3, tmp_path)["status"] == "ready"

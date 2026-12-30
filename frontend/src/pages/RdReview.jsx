@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { del, download, get, patch, post, request } from '../api';
 import RdAlbumApply from '../components/RdAlbumApply';
+import NetworkPlanPanel from '../components/NetworkPlanPanel';
 import { RdSketchImage } from '../components/RdSketches';
 import { findingLocation, findingParagraphs, findingText } from './rdFindings';
 import { concreteVolumeProduct, FIELDS, rowFields } from './rdRowFields';
@@ -546,6 +547,7 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
           title={errors ? 'Закройте ошибки в комментариях альбома' : undefined}>XLSX для заказа</button>}
       </div>}
     </div>}
+    {meta && !meta.archived && <NetworkPlanPanel revisionId={meta.id} />}
     {ready && !!meta.volume_candidates?.length && <section className="rd-panel rd-publish-check" aria-label="Проверка объёмов бетона">
       <strong>Проверьте основание объёмов: {meta.volume_candidates.length} поз.</strong>
       <p>Уточните, указан объём на одно изделие или на всю позицию. Данные ревизии сохраняются до подтверждения переноса.</p>
