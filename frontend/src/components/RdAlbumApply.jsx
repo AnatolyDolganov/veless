@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { errText, get, post } from '../api';
 import { hasWorkAssignment } from './rdWorkAssignments';
 import LocationSelect from './LocationSelect';
+import NetworkPlanPanel from './NetworkPlanPanel';
 
 const INITIAL_OPTIONS = { concrete_work_id: '', rebar_work_id: '', replace_existing: false, restore_removed_works: false, work_bindings: {}, auxiliary_work_rules: {}, default_location_id: '', network_overrides: null };
 
