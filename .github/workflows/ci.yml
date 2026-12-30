@@ -70,11 +70,28 @@ jobs:
           DEMO_DATA: "1"
         run: |
           cd backend
-          uvicorn app.main:app --host 127.0.0.1 --port 8001 &
-          for i in $(seq 1 60); do
-            curl -sf http://127.0.0.1:8001/api/health && break
+          uvicorn app.main:app --host 127.0.0.1 --port 8001 > /tmp/veles_pg_server.log 2>&1 &
+          API_PID=$!
+          READY=0
+          for i in $(seq 1 300); do
+            if ! kill -0 $API_PID 2>/dev/null; then
+              echo "API process exited early"
+              tail -120 /tmp/veles_pg_server.log
+              exit 1
+            fi
+            if curl -sf http://127.0.0.1:8001/api/health > /dev/null; then
+              READY=1
+              break
+            fi
             sleep 1
           done
+          if [ "$READY" != "1" ]; then
+            echo "API did not become ready within 300s"
+            tail -120 /tmp/veles_pg_server.log
+            kill $API_PID 2>/dev/null || true
+            exit 1
+          fi
+          tail -25 /tmp/veles_pg_server.log
           for suite in s01_auth_rbac s02_refs_imports s13_infra_tasks s14_infra_monitoring; do
-            python ../scripts/tests/$suite.py http://127.0.0.1:8001
+            python ../scripts/tests/$suite.py http://127.0.0.1:8001 || { tail -80 /tmp/veles_pg_server.log; exit 1; }
           done
