@@ -3,7 +3,95 @@ import { errText, get, post } from '../api';
 import { hasWorkAssignment } from './rdWorkAssignments';
 import LocationSelect from './LocationSelect';
 
-const INITIAL_OPTIONS = { concrete_work_id: '', rebar_work_id: '', replace_existing: false, restore_removed_works: false, work_bindings: {}, auxiliary_work_rules: {}, default_location_id: '' };
+const INITIAL_OPTIONS = { concrete_work_id: '', rebar_work_id: '', replace_existing: false, restore_removed_works: false, work_bindings: {}, auxiliary_work_rules: {}, default_location_id: '', network_overrides: null };
+
+function networkDraftFromPlan(net) {
+  if (!net) return null;
+  return {
+    segments: [
+      ...(net.segments || []).map((s) => ({
+        id: s.segment_id || s.id || null, system: s.system || '',
+        point_from: s.point_from || '', point_to: s.point_to || '',
+        length_m: String(s.length_m ?? ''), needs_review: !!s.needs_review,
+      })),
+      // Сегменты без начала/конца показываем для дозаполнения — до ввода обеих точек в импорт не попадут.
+      ...(net.unresolved_segments || []).map((s) => ({
+        id: s.id || null, system: s.system || '',
+        point_from: s.point_from || '', point_to: s.point_to || '',
+        length_m: String(s.length_m ?? ''), needs_review: true,
+      })),
+    ],
+    quantities: Object.fromEntries((net.work_items || [])
+      .filter((w) => w.network_scope === 'system')
+      .map((w) => [w.key, String(w.quantity)])),
+  };
+}
+
+function NetworkPlanEditor({ draft, setDraft, dirty, systems, onRecalculate, busy }) {
+  const systemCodes = Array.from(new Set([...(systems || []).map((s) => s.code), ...draft.segments.map((s) => s.system)].filter(Boolean)));
+  const invalid = draft.segments.some((s) => {
+    const pf = String(s.point_from).trim(), pt = String(s.point_to).trim();
+    if (!pf && !pt) return false;
+    return !String(s.system).trim() || !pf || !pt || !(Number(String(s.length_m).replace(',', '.')) > 0);
+  });
+  const sysItems = Object.entries(draft.quantities || {});
+  const updateSeg = (idx, field, value) => {
+    setDraft((cur) => ({ ...cur, segments: cur.segments.map((s, i) => (i === idx ? { ...s, [field]: value } : s)) }));
+  };
+  return <section className="rd-panel" style={{ margin: '12px 0', padding: 12, border: '1px solid #d0d7de', borderRadius: 8 }} aria-label="Наружные сети">
+    <h3 style={{ marginTop: 0 }}>Наружные сети: участки, точки и объёмы</h3>
+    <p className="small">Участки нарезаются между соседними контрольными точками (колодцами, точками подключения и углами поворотов для напорных сетей).
+      Длины труб идут на участки, а суммарные объёмы по ведомости (песок, грунт, колодцы, футляры, бетон, мастика) — на систему целиком без деления по длине.</p>
+    {dirty && <p role="status"><strong>Участки или объёмы изменены — нажмите «Пересчитать предпросмотр с правками» перед сохранением.</strong></p>}
+    {!!draft.segments.some((s) => s.needs_review) && <p className="muted small">Позиции с пометкой «проверить» требуют сверки с профилем — вы можете поправить точки или длину прямо здесь.</p>}
+    <div className="rd-table-scroll"><table className="rd-table">
+      <thead><tr><th>Система</th><th>Точка начала</th><th>Точка конца</th><th>Длина, м</th><th></th></tr></thead>
+      <tbody>{draft.segments.map((s, idx) => <tr key={idx}>
+        <td><select value={s.system} disabled={busy} onChange={(e) => { updateSeg(idx, 'system', e.target.value); }}>
+          {!systemCodes.includes(s.system) && <option value={s.system}>{s.system}</option>}
+          {systemCodes.map((code) => <option key={code} value={code}>{code}</option>)}
+        </select></td>
+        <td><input type="text" value={s.point_from} disabled={busy} placeholder="К1.1"
+          onChange={(e) => { updateSeg(idx, 'point_from', e.target.value); }} /></td>
+        <td><input type="text" value={s.point_to} disabled={busy} placeholder="К1.2"
+          onChange={(e) => { updateSeg(idx, 'point_to', e.target.value); }} /></td>
+        <td><input type="text" inputMode="decimal" value={s.length_m} disabled={busy} style={{ width: 90 }}
+          onChange={(e) => { updateSeg(idx, 'length_m', e.target.value); }} />
+          {s.needs_review && <small style={{ display: 'block' }}>проверить</small>}</td>
+        <td><button type="button" disabled={busy} onClick={() => setDraft((cur) => ({ ...cur, segments: cur.segments.filter((_, i) => i !== idx) }))}>Убрать</button></td>
+      </tr>)}</tbody>
+    </table></div>
+    <div className="rd-actions" style={{ marginTop: 8 }}>
+      <button type="button" disabled={busy} onClick={() => setDraft((cur) => ({ ...cur, segments: [...cur.segments, { id: null, system: systemCodes[0] || 'К1', point_from: '', point_to: '', length_m: '', needs_review: false }] }))}>+ Добавить участок</button>
+      {invalid && <span>Заполните систему, начало и конец участка и длину больше 0 у каждого участка.</span>}
+    </div>
+    {!!sysItems.length && <details style={{ marginTop: 10 }} open>
+      <summary>Суммарные объёмы по системам (не делятся на участки): {sysItems.length}</summary>
+      <div className="rd-fields" style={{ marginTop: 8, display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 8 }}>
+        {sysItems.map(([key, val]) => {
+          const label = key.replace(/^sys:/, '').replace(/:(\w+)$/, ' · ');
+          return <label key={key} style={{ fontSize: 13 }}>{label}
+            <input type="text" inputMode="decimal" value={val} disabled={busy}
+              onChange={(e) => setDraft((cur) => ({ ...cur, quantities: { ...cur.quantities, [key]: e.target.value } }))} />
+          </label>;
+        })}
+      </div>
+    </details>}
+    <div className="rd-actions" style={{ marginTop: 10 }}>
+      <button type="button" className="rd-primary" disabled={busy || invalid} onClick={() => {
+        const segments = draft.segments
+          .filter((s) => String(s.point_from).trim() && String(s.point_to).trim())
+          .map((s) => ({ id: s.id || null, system: s.system.trim(), point_from: s.point_from.trim(), point_to: s.point_to.trim(), length_m: Number(String(s.length_m).replace(',', '.')) }));
+        const quantities = {};
+        for (const [k, v] of Object.entries(draft.quantities || {})) {
+          const n = Number(String(v).replace(',', '.'));
+          if (Number.isFinite(n) && n >= 0) quantities[k] = n;
+        }
+        onRecalculate({ segments, quantities });
+      }}>Пересчитать предпросмотр с правками</button>
+    </div>
+  </section>;
+}
 const ACTION = { create: 'Добавить', update: 'Обновить', skip: 'Оставить', remove: 'Удалить прежнюю позицию' };
 const TAB = { constructions: 'Конструкции', materials: 'Материалы', works: 'Работы' };
 const EXCLUDED = {
@@ -119,6 +207,8 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
   const [manualDrafts, setManualDrafts] = useState({});
   const [catalogNotice, setCatalogNotice] = useState('');
   const [preview, setPreview] = useState(null);
+  const [netDraft, setNetDraft] = useState(null);
+  const [netDirty, setNetDirty] = useState(false);
   const [tab, setTab] = useState('materials');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -217,13 +307,19 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
     setChanged(true);
   }
 
-  async function run(apply) {
+  async function run(apply, networkOverride) {
     setBusy(true); setError('');
+    const nextNetOverride = networkOverride !== undefined ? networkOverride : (options.network_overrides || null);
     const values = { ...options, concrete_work_id: options.concrete_work_id || null,
       rebar_work_id: options.rebar_work_id || null, manual_quantities: manualValues(),
-      default_location_id: options.default_location_id ? Number(options.default_location_id) : null };
+      default_location_id: options.default_location_id ? Number(options.default_location_id) : null,
+      network_overrides: nextNetOverride };
     try {
       if (apply) {
+        if (netDirty) {
+          setError('Правки наружных сетей ещё не учтены в предпросмотре. Нажмите «Пересчитать предпросмотр с правками».');
+          return;
+        }
         const result = await post(`${endpoint}/apply`, { ...values, token: preview.token });
         setChanged(false);
         setPreview(null);
@@ -231,6 +327,9 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
       } else {
         const result = await post(`${endpoint}/preview`, values);
         setPreview(result);
+        setOptions((cur) => ({ ...cur, network_overrides: nextNetOverride }));
+        setNetDraft(networkDraftFromPlan(result.network));
+        setNetDirty(false);
         setTab(prioritizeUnassigned || Object.keys(values.auxiliary_work_rules).length ||
           Object.values(values.work_bindings).some((ids) => ids.length) ? 'works' : 'materials');
       }
@@ -383,6 +482,11 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
       {error && <p className="rd-alert" role="alert">{error}</p>}
       {preview?.already_applied && <p role="status">Эта ревизия уже сохранена в альбоме с такими настройками.</p>}
       {preview && !preview.already_applied && <>
+        {preview.network && netDraft && <NetworkPlanEditor draft={netDraft} systems={preview.network.systems}
+          dirty={netDirty} busy={busy}
+          setDraft={(next) => { setNetDraft(next); setNetDirty(true); }}
+          onRecalculate={(overrides) => run(false, overrides)} />}
+        {preview.network?.warnings?.length ? <ul className="rd-alert">{preview.network.warnings.map((w) => <li key={w}>{w}</li>)}</ul> : null}
         {!!preview.volume_reconciliation?.length && <section aria-label="Сверка объёмов бетона">
           <strong>Сверка с ведомостью</strong><p>Проверьте совпадение состава позиций.</p>
           {preview.volume_reconciliation.map((r) => <p key={r.label}>{r.label}: рассчитано {r.calculated} м³

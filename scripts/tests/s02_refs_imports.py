@@ -14,7 +14,7 @@ STAFF_FILE = pathlib.Path(__file__).resolve().parents[2] / "backend" / "imports"
 
 EXPECTED_COUNTS = {
     "units": 9,
-    "work-types": 22,
+    "work-types": 32,  # 22 базовых + 10 технологических работ категории «Наружные сети»
     "machinery-types": 10,
     "specialities": 15,
     "workers": 652,

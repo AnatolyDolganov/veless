@@ -39,6 +39,7 @@ WORK_CATEGORY_SEEDS = [
     ("finishing", "Отделочные работы", 110, False),
     ("landscaping", "Благоустройство", 120, False),
     ("mep", "Инженерные сети", 130, False),
+    ("ext_network", "Наружные сети", 135, False),
 ]
 
 
@@ -269,4 +270,7 @@ def ensure_project_model(db: Session) -> dict:
     result.update(backfill_work_type_categories(db))
     result.update(ensure_rd_work_rules(db))
     result.update(backfill_album_constructions(db))
+    from .network_catalog import ensure_network_catalog
+    _, net_works = ensure_network_catalog(db)
+    result["network_work_types"] = len(net_works)
     return result
