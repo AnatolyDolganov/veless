@@ -20,6 +20,7 @@ from ..models import (
     WorkType, WorkTypeCategory,
 )
 from ..rd import repository as rd
+from ..rd.network import EXTERNAL_WORK_SPECS, WORK_SPEC_BY_CODE, build_network_plan
 from ..rd.normalize import PROJECT_CODE, SHORT_ALBUM_CODE, amendment_revision, canon_cipher, canon_class
 from ..rd.schemas import Group, TableKind
 from ..rd.concrete_volume import reconciliation as concrete_reconciliation
@@ -82,11 +83,26 @@ class AuxiliaryWorkRule(BaseModel):
         return self
 
 
+class NetworkSegmentEdit(BaseModel):
+    id: str | None = Field(default=None, max_length=80)
+    system: str = Field(min_length=1, max_length=32)
+    point_from: str = Field(min_length=1, max_length=120)
+    point_to: str = Field(min_length=1, max_length=120)
+    length_m: float = Field(gt=0, le=1_000_000, allow_inf_nan=False)
+    include: bool = True
+
+
+class NetworkOverrides(BaseModel):
+    segments: list[NetworkSegmentEdit] | None = Field(default=None, max_length=5000)
+    quantities: dict[str, float] | None = Field(default=None, max_length=2000)
+
+
 class ImportOptions(BaseModel):
     concrete_work_id: int | None = Field(default=None, gt=0)
     rebar_work_id: int | None = Field(default=None, gt=0)
     replace_existing: bool = False
     restore_removed_works: bool = False
+    network_overrides: NetworkOverrides | None = None
     auxiliary_work_rules: dict[PositiveInt, AuxiliaryWorkRule] | None = Field(default=None, max_length=2000)
     manual_quantities: dict[PositiveInt, ManualQuantity] | None = Field(default=None, max_length=2000)
     work_bindings: dict[PositiveInt, Annotated[list[PositiveInt], Field(max_length=30)]] | None = Field(
@@ -274,6 +290,42 @@ def revision_for_import(revision_id):
     return record
 
 
+_NETWORK_CACHE_VERSION = 1
+
+
+def network_plan_for_record(record):
+    """Читает/строит план наружных сетей по PDF ревизии и кэширует на диске по sha256."""
+    sha = record.get("file_sha256")
+    if not sha:
+        return None
+    cache_dir = rd.root() / "network_cache"
+    cache_file = cache_dir / f"{sha}.json"
+    try:
+        if cache_file.exists():
+            payload = json.loads(cache_file.read_text(encoding="utf-8"))
+            if payload.get("version") == _NETWORK_CACHE_VERSION and payload.get("sha256") == sha:
+                return payload.get("plan")
+    except Exception:
+        logging.getLogger(__name__).warning("Ошибка чтения кэша сетей %s", cache_file)
+    pdf = rd.pdf_path(sha)
+    if not pdf.exists():
+        return None
+    try:
+        plan = build_network_plan(str(pdf))
+    except Exception as exc:
+        logging.getLogger(__name__).warning("Не удалось разобрать наружные сети PDF %s: %s", sha, exc)
+        plan = None
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        tmp = cache_file.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps({"version": _NETWORK_CACHE_VERSION, "sha256": sha, "plan": plan},
+                                  ensure_ascii=False), encoding="utf-8")
+        tmp.replace(cache_file)
+    except Exception:
+        logging.getLogger(__name__).warning("Ошибка сохранения кэша сетей %s", cache_file)
+    return plan
+
+
 def source_snapshot(revision_id, *, allow_archived=False):
     # The archive is immutable after review. No PDF extraction runs in this request.
     with rd.connection(initialized_rd()) as store:
@@ -286,7 +338,7 @@ def source_snapshot(revision_id, *, allow_archived=False):
                                "title": table["title_raw"]})
                 source.extend((sheet["sheet_no"], table["kind"], {**row, "table_id": table["id"]})
                               for row in table["rows"])
-        return dict(record, tables=tables), source
+    return dict(record, tables=tables, network_plan=network_plan_for_record(record)), source
 
 
 def units_match(unit, family):
@@ -1129,8 +1181,291 @@ def auto_work_resolution(db, source, specs, nodes, album):
             "row_rules": row_rules, "rules": {r.id: r for r in rules}}
 
 
+def _network_scope_designation(sys_code: str, pf: str, pt: str, used: set[str]) -> str:
+    base = f"{sys_code}: {pf} → {pt}"
+    cand = base[:64]
+    if normalize(cand) in used:
+        suffix = f" #{len(used) + 1}"
+        cand = (base[:64 - len(suffix)] + suffix)
+    used.add(normalize(cand))
+    return cand
+
+
+def _build_network_preview_rows(db, album, plan, options, existing_works, managed, rows, touched):
+    """Готовит дерево мест, конструкции-обёртки и позиции AlbumWorkItem для сетевого альбома."""
+    from .work_location import location_label  # noqa: F401
+
+    overrides = options.network_overrides
+    sys_kind = {s["code"]: s.get("kind") or "gravity" for s in plan.get("systems", [])}
+    sys_title = {s["code"]: s.get("title") or s["code"] for s in plan.get("systems", [])}
+
+    # 1. Эффективные участки (по умолчанию — все разобранные с обоими концами).
+    seg_inputs = None
+    if overrides is not None and overrides.segments is not None:
+        seg_inputs = [s.model_dump(mode="json") for s in overrides.segments]
+    else:
+        seg_inputs = [{"id": s["id"], "system": s["system"], "point_from": s["point_from"],
+                       "point_to": s["point_to"], "length_m": s["length_m"], "include": True}
+                      for s in plan.get("segments", [])
+                      if s.get("point_from") and s.get("point_to") and float(s.get("length_m") or 0) > 0]
+
+    orig_seg_by_id = {s["id"]: s for s in plan.get("segments", [])}
+    eff_segments = []
+    sys_order = [s["code"] for s in plan.get("systems", [])]
+    for idx, raw in enumerate(seg_inputs):
+        if not raw.get("include", True):
+            continue
+        pf, pt = (raw.get("point_from") or "").strip(), (raw.get("point_to") or "").strip()
+        sc = (raw.get("system") or "").strip()
+        length = float(raw.get("length_m") or 0)
+        if not sc or not pf or not pt or length <= 0:
+            continue
+        if sc not in sys_order:
+            sys_order.append(sc)
+            sys_kind.setdefault(sc, "gravity")
+            sys_title.setdefault(sc, sc)
+        seg_key = raw.get("id") or f"custom-{sc}-{idx + 1}"
+        orig = orig_seg_by_id.get(seg_key) or {}
+        wcode = orig.get("work_code") or ("pipe_pressure" if sys_kind.get(sc) == "pressure" else "pipe_gravity")
+        eff_segments.append({
+            "segment_id": seg_key, "id": seg_key, "system": sc, "point_from": pf, "point_to": pt,
+            "length_m": length, "work_code": wcode, "source_page": orig.get("source_page"),
+            "needs_review": bool(orig.get("needs_review")) if raw.get("id") else False,
+        })
+
+    # 2. Дерево WorkLocation: корень альбома → системы → участки сети.
+    root_name = f"Наружные сети · {album.code or 'альбом'}"[:255]
+    loc_specs = [{"key": "net-root", "parent_key": None, "kind": "area", "name": root_name,
+                  "system_label": None, "point_from": None, "point_to": None}]
+    for sc in sys_order:
+        loc_specs.append({"key": f"net-sys:{sc}", "parent_key": "net-root", "kind": "area",
+                          "name": sc, "system_label": sc, "point_from": None, "point_to": None})
+    for s in eff_segments:
+        s["location_key"] = f"net-seg:{s['segment_id']}"
+        s["name_label"] = f"{s['point_from']} → {s['point_to']}"
+        loc_specs.append({"key": s["location_key"], "parent_key": f"net-sys:{s['system']}",
+                          "kind": "network_segment", "name": s["name_label"],
+                          "system_label": s["system"], "point_from": s["point_from"],
+                          "point_to": s["point_to"]})
+
+    site_locs = list(db.scalars(select(WorkLocation).where(WorkLocation.site_id == album.site_id)))
+    loc_id_by_key: dict[str, int | None] = {}
+    for ls in loc_specs:
+        parent_id = loc_id_by_key.get(ls["parent_key"]) if ls["parent_key"] else None
+        found = next((l for l in site_locs
+                      if l.kind == ls["kind"] and (l.parent_id or None) == parent_id
+                      and l.name == ls["name"] and (l.point_from or None) == ls["point_from"]
+                      and (l.point_to or None) == ls["point_to"]), None)
+        if found is None and ls["kind"] == "network_segment":
+            found = next((l for l in site_locs if l.kind == "network_segment"
+                          and (l.parent_id or None) == parent_id and l.system_label == ls["system_label"]
+                          and l.point_from == ls["point_from"] and l.point_to == ls["point_to"]), None)
+        ls["id"] = found.id if found else None
+        loc_id_by_key[ls["key"]] = ls["id"]
+
+    # 3. Конструкции альбома: одна на систему (суммарные объёмы) и одна на участок (трубы).
+    existing_nodes = {}
+    for node in db.scalars(select(AlbumConstruction).where(AlbumConstruction.album_id == album.id)):
+        existing_nodes.setdefault(normalize(node.designation_key or node.designation), node)
+
+    used_desig: set[str] = set()
+    scope_meta = {}  # scope_key -> dict
+    for sc in sys_order:
+        designation = sc[:64]
+        used_desig.add(normalize(designation))
+        skey = f"net-scope:{sc}"
+        scope_meta[skey] = {"designation": designation, "name": (sys_title.get(sc) or sc)[:255],
+                            "location_key": f"net-sys:{sc}", "system": sc}
+    for s in eff_segments:
+        designation = _network_scope_designation(s["system"], s["point_from"], s["point_to"], used_desig)
+        skey = f"net-scope:seg:{s['segment_id']}"
+        s["scope_key"] = skey
+        scope_meta[skey] = {"designation": designation,
+                            "name": f"Участок {s['system']}: {s['point_from']} → {s['point_to']}"[:255],
+                            "location_key": s["location_key"], "system": s["system"]}
+
+    for skey, meta in scope_meta.items():
+        node = existing_nodes.get(normalize(meta["designation"]))
+        meta["construction_id"] = node.id if node else None
+        rows.append({"kind": "constructions", "network": True,
+                     "action": "skip" if node else "create", "name": meta["name"],
+                     "scope": meta["designation"], "scope_key": skey,
+                     "scope_id": node.id if node else None,
+                     "location_key": meta["location_key"],
+                     "before": node.name if node else None})
+
+    # 4. Позиции плана работ (AlbumWorkItem).
+    eff_items = []
+    for s in eff_segments:
+        wname, wunit = WORK_SPEC_BY_CODE[s["work_code"]]
+        skey = f"net-scope:seg:{s['segment_id']}"
+        eff_items.append({
+            "key": f"seg:{s['segment_id']}:{s['work_code']}", "network_scope": "segment",
+            "scope_key": skey, "work_code": s["work_code"], "name": wname, "unit": wunit,
+            "quantity": s["length_m"], "system": s["system"], "location_key": s["location_key"],
+            "note": f"{s['system']}: {s['point_from']} → {s['point_to']}" +
+                    (f" (профиль, стр. PDF {s['source_page']})" if s.get("source_page") else "") +
+                    (" · Стык/участок проверить инженером" if s.get("needs_review") else ""),
+            "needs_confirmation": bool(s.get("needs_review")),
+        })
+    qty_over = (overrides.quantities or {}) if overrides is not None else {}
+    for item in plan.get("work_items", []):
+        if item.get("scope") != "system":
+            continue
+        q = float(qty_over.get(item["key"], item["quantity"]))
+        if q < 0:
+            continue
+        if q == 0 and item["key"] not in qty_over:
+            continue
+        sc = item["system"]
+        skey = f"net-scope:{sc}"
+        eff_items.append({
+            "key": item["key"], "network_scope": "system", "scope_key": skey,
+            "work_code": item["work_code"], "name": item["name"], "unit": item["unit"],
+            "quantity": q, "system": sc, "location_key": f"net-sys:{sc}",
+            "note": item.get("note") or "", "needs_confirmation": bool(item.get("needs_confirmation")),
+        })
+
+    wt_names = [name for _, name, _ in EXTERNAL_WORK_SPECS]
+    wt_by_name = {w.name: w for w in db.scalars(select(WorkType).where(WorkType.name.in_(wt_names)))}
+    unit_names = list({w["unit"] for w in eff_items} | {u for _, _, u in EXTERNAL_WORK_SPECS})
+    units_by_name = {u.name: u for u in db.scalars(select(Unit).where(Unit.name.in_(unit_names)))}
+
+    preview_items = []
+    for w in eff_items:
+        meta = scope_meta[w["scope_key"]]
+        scope_id = meta["construction_id"]
+        ref = wt_by_name.get(w["name"])
+        unit = (ref.unit if ref and ref.unit else None) or units_by_name.get(w["unit"])
+        amount = normalized_quantity(w["quantity"])
+        current = existing_works.get((scope_id, ref.id)) if (ref and scope_id is not None) else None
+        reason = None
+        if current is None:
+            action = "create"
+        elif current.manual_locked and not options.replace_existing:
+            action, reason = "skip", "Позиция изменена вручную. Для замены включите обновление объёмов при совпадении позиций."
+        elif current.rd_sheet_sources:
+            action, reason = "skip", "Объём сохранён: по этой позиции есть ручные работы с листов РД."
+        elif abs(float(current.planned_volume or 0) - float(amount)) < 1e-6 and current.is_active:
+            action, reason = "skip", SAME_QUANTITY
+        else:
+            action = "update"
+        if current is not None:
+            touched.add((WORKS, current.id))
+        loc_id = loc_id_by_key.get(w["location_key"])
+        old_state = before(current, WORKS)
+        rows.append({
+            "kind": WORKS, "network": True, "network_scope": w["network_scope"],
+            "network_location_key": w["location_key"], "work_code": w["work_code"],
+            "network_item_key": w["key"], "action": action, "name": ref.name if ref else w["name"],
+            "scope": meta["designation"], "scope_key": w["scope_key"], "scope_id": scope_id,
+            "before": old_state, "quantity": str(amount), "unit": unit.name if unit else w["unit"],
+            "unit_id": unit.id if unit else None, "ref_id": ref.id if ref else None,
+            "note": w["note"], "reason": reason, "steel": None, "source_ids": [],
+            "steel_type_id": None, "family": None, "excel_overlaps": [], "origin": "pdf",
+            "location_id": loc_id, "rule_id": None, "rule_name": None, "source_parts": [],
+            "create_work": None, "needs_confirmation": w["needs_confirmation"],
+        })
+        preview_items.append({**w, "scope_label": meta["designation"], "planned_location_id": loc_id})
+
+    included_ids = {s["segment_id"] for s in eff_segments}
+    unresolved = [s for s in plan.get("segments", [])
+                  if s["id"] not in included_ids and (not s.get("point_from") or not s.get("point_to"))]
+    return {
+        "systems": plan.get("systems", []), "segments": eff_segments, "work_items": preview_items,
+        "locations": loc_specs, "warnings": plan.get("warnings", []),
+        "unresolved_segments": unresolved,
+    }
+
+
+def _apply_network_work_row(db, album, row, scopes, loc_map, network_wts, options, managed, pdf_plan):
+    kind = WORKS
+    state = row.get("before")
+    construction_id = scopes.get(row["scope_key"]) or row.get("scope_id")
+    wt = db.get(WorkType, row["ref_id"]) if row.get("ref_id") else None
+    if wt is None:
+        wt = network_wts.get(row.get("work_code"))
+    if wt is None or construction_id is None:
+        return
+    link_to_site(db, WORKS, album.site_id, wt.id)
+    unit_id = wt.unit_id or row.get("unit_id")
+    loc_id = loc_map.get(row.get("network_location_key")) or row.get("location_id")
+    item = (db.get(AlbumWorkItem, state["id"]) if state else None)
+    if item is None or item.album_id != album.id:
+        item = db.scalar(select(AlbumWorkItem).where(
+            AlbumWorkItem.album_id == album.id, AlbumWorkItem.construction_id == construction_id,
+            AlbumWorkItem.work_type_id == wt.id))
+
+    if item is not None and row.get("action") == "skip":
+        if loc_id is not None:
+            item.location_id = loc_id
+        db.flush()
+        pdf_plan.append({"kind": kind, "id": item.id})
+        return
+
+    if item is None:
+        item = AlbumWorkItem(album_id=album.id, unit_id=unit_id, construction_id=construction_id,
+                             work_type_id=wt.id)
+        db.add(item)
+    item.work_type_id = wt.id
+    item.unit_id = unit_id
+    item.construction_id = construction_id
+    if not item.manual_locked or options.replace_existing:
+        item.planned_volume = float(row["quantity"])
+        if row.get("note") is not None and (not state or managed.get((kind, item.id)) == digest(state)
+                                           or row.get("action") in ("create", "update")):
+            item.note = row["note"]
+        item.is_active = True
+        item.origin = "pdf"
+    if loc_id is not None and (not item.location_id or not item.manual_locked or options.replace_existing):
+        item.location_id = loc_id
+    db.flush()
+    pdf_plan.append({"kind": kind, "id": item.id})
+    managed[(kind, item.id)] = digest(before(item, kind))
+
+
+def _ensure_network_locations(db, album, loc_specs):
+    site_locs = list(db.scalars(select(WorkLocation).where(WorkLocation.site_id == album.site_id)))
+    loc_map: dict[str, int] = {}
+    for ls in loc_specs:
+        parent_id = loc_map.get(ls["parent_key"]) if ls.get("parent_key") else None
+        node = None
+        if ls.get("id"):
+            cand = db.get(WorkLocation, ls["id"])
+            if cand is not None and cand.site_id == album.site_id:
+                node = cand
+        if node is None:
+            node = next((l for l in site_locs if l.kind == ls["kind"]
+                         and (l.parent_id or None) == parent_id and l.name == ls["name"]
+                         and (l.point_from or None) == ls["point_from"]
+                         and (l.point_to or None) == ls["point_to"]), None)
+        if node is None:
+            node = WorkLocation(site_id=album.site_id, parent_id=parent_id, kind=ls["kind"],
+                                name=ls["name"], section_id=album.section_id, sort_order=0,
+                                system_label=ls.get("system_label"), point_from=ls.get("point_from"),
+                                point_to=ls.get("point_to"), is_active=True)
+            db.add(node)
+            db.flush()
+            site_locs.append(node)
+        else:
+            node.parent_id = parent_id
+            node.name = ls["name"]
+            node.is_active = True
+            if ls.get("system_label") is not None:
+                node.system_label = ls["system_label"]
+            node.point_from = ls.get("point_from")
+            node.point_to = ls.get("point_to")
+        loc_map[ls["key"]] = node.id
+    db.flush()
+    return loc_map
+
+
 def prepare(db, album, record, source, options):
     publication = validate_target(db, album, record)
+    network_plan = record.get("network_plan")
+    if network_plan:
+        # Строки спецификации .СО уже учтены в network_plan — исключаем их из материалов и автоподбора работ.
+        source = [entry for entry in source if entry[1] != TableKind.spec_network]
     same_mapping = publication and all(publication.options.get(k) == getattr(options, k)
                                        for k in ("concrete_work_id", "rebar_work_id"))
     user_table = normalized_bindings(options, publication, record)
@@ -1169,11 +1504,12 @@ def prepare(db, album, record, source, options):
             and publication.options.get("default_location_id") == default_location
             and publication.options.get("manual_quantities", {}) == manual_json(manual)
             and publication.options.get("auxiliary_work_rules", {}) == auxiliary_rules_json(aux_rules)
+            and publication.options.get("network_overrides") == options.model_dump(mode="json").get("network_overrides")
             and same_revision(publication, record)
             and (not options.replace_existing or publication.options.get("replace_existing")))
     has_auxiliary = any(p["family"] == "aux" for p in proposals)
     if (same_publication and not shop_refresh and not user_table and not user_rows and not auto_table
-            and not auto_row and not auto_new and not (has_auxiliary or aux_rules)
+            and not auto_row and not auto_new and not (has_auxiliary or aux_rules) and not network_plan
             and "pdf_plan_rows" in publication.options):
         return {"already_applied": True, "rows": [], "excluded": {}, "issues": [],
                 "can_apply": False, "counts": {}, "token": None}
@@ -1558,6 +1894,11 @@ def prepare(db, album, record, source, options):
         for (table_id, work_id), reasons in sorted(blocked_work.items())
     ]
 
+    net_preview = None
+    if network_plan:
+        net_preview = _build_network_preview_rows(
+            db, album, network_plan, options, existing[WORKS], managed, rows, touched)
+
     for (kind, item_id), old_hash in managed.items():
         if (kind, item_id) in touched:
             continue
@@ -1577,9 +1918,10 @@ def prepare(db, album, record, source, options):
 
     counts = dict(Counter(r["action"] for r in rows))
     if (same_publication and not shop_refresh and "pdf_plan_rows" in publication.options and not issues and not work_warnings
+            and not network_plan
             and not any(row["kind"] in PLAN_MODEL and row["action"] != "skip" for row in rows)):
         return {"already_applied": True, "rows": [], "excluded": {}, "issues": [],
-                "can_apply": False, "counts": {}, "token": None}
+                "can_apply": False, "counts": {}, "network": None, "token": None}
     proposed_works = [
         {"row_id": row_id, "table_id": next((tid for tid, e in specs.items() if row_id in e["row_meta"]), None),
          "sheet_no": next((e["row_meta"][row_id].get("sheet_no") for e in specs.values() if row_id in e["row_meta"]), None),
@@ -1593,6 +1935,7 @@ def prepare(db, album, record, source, options):
         "counts": counts, "work_warnings": work_warnings, "can_apply": bool(rows or fabrication) and not issues,
         "volume_reconciliation": concrete_reconciliation(source),
         "classless_concrete": len(classless_concrete),
+        "network": net_preview,
         "shop_positions": fabrication,
         "row_work_bindings": row_bindings_json(merged_rows),
         "work_bindings": {str(k): sorted(set(v)) for k, v in sorted(bindings.items())},
@@ -1633,6 +1976,13 @@ def apply(db, album, record, options, preview):
     if saved_bindings is None:
         saved_bindings = {str(k): sorted(set(v)) for k, v in bindings.items()}
     saved_location = preview.get("default_location_id")
+    network_preview = preview.get("network")
+    network_wts = {}
+    loc_map = {}
+    if network_preview:
+        from .network_catalog import ensure_network_catalog
+        _, network_wts = ensure_network_catalog(db, site_id=album.site_id)
+        loc_map = _ensure_network_locations(db, album, network_preview.get("locations") or [])
     work_by_name = {}
     for ref in db.scalars(select(WorkType)):
         work_by_name.setdefault((normalize(ref.name), ref.unit_id), ref)
@@ -1648,10 +1998,18 @@ def apply(db, album, record, options, preview):
             db.add(node)
             db.flush()
             node_id = node.id
+        if row.get("location_key") and row["location_key"] in loc_map:
+            node = db.get(AlbumConstruction, node_id)
+            if node is not None:
+                node.location_id = loc_map[row["location_key"]]
         scopes[row["scope_key"]] = node_id
     for row in preview["rows"]:
         kind, action = row["kind"], row["action"]
         if kind == "constructions":
+            continue
+        if row.get("network") and kind == WORKS:
+            _apply_network_work_row(db, album, row, scopes, loc_map, network_wts, options,
+                                    managed, pdf_plan)
             continue
         state = row["before"]
         if action == "skip":

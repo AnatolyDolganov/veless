@@ -1613,8 +1613,10 @@ def report_translations(rid: int, language: LANGS, response: Response, db: DbDep
 def report_catalog(rid: int, db: DbDep, user=Depends(current_user)):
     report = get_report_or_404(db, rid)
     ensure_report_access(db, user, report)
+    from ..services import network_progress
     return {"report_id": rid, **site_catalog.catalog(db, report.site_id),
-            "constructions": album_constructions.choices(db, site_id=report.site_id)}
+            "constructions": album_constructions.choices(db, site_id=report.site_id),
+            **network_progress.catalog_for_site(db, report.site_id, report_id=rid)}
 
 
 @router.get("/reports/{rid}/constructions/{cid}/rebar")

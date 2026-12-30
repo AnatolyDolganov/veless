@@ -57,7 +57,7 @@ const STAGE_KEYS = {
 };
 
 /* ------------------------------------------------------------------ работа */
-export function WorkItemModal({ open, onClose, onSave, saving = false, item, refs, brigade, reportId, locationTree, reportAlbumId, entries, catalogState, constructions, selectedRebar, mobileScroll = false }) {
+export function WorkItemModal({ open, onClose, onSave, saving = false, item, refs, brigade, reportId, locationTree, reportAlbumId, entries, catalogState, constructions, selectedRebar, mobileScroll = false, reportLocationId = '', networkPlanItems = [], networkLocations = [], onRefreshCatalog }) {
   const { t, lang } = useI18n();
   const localize = useCatalogText();
   const scrollForm = useMobileWorkflow() && mobileScroll;
@@ -65,6 +65,7 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
   const workName = item?.manual_name || localize('work', item?.work_type_id, item?.work_type);
   const empty = {
     work_type_id: '', mode: 'db', manual_name: '', manual_unit_id: '', construction_id: '', location_id: '', inherits_place: true, section_id: '', album_id: '', zone_id: '', volume: '',
+    planned_volume: '', selected_plan_id: '',
     status: 'in_progress', is_hidden: false, hours: '',
     deviation_reason: '', description: '', workers: [], rebar_items: [],
   };
@@ -76,6 +77,11 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
   const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
   useEffect(() => {
     if (!open) return;
+    onRefreshCatalog?.();
+    // eslint-disable-next-line
+  }, [open]);
+  useEffect(() => {
+    if (!open) return;
     if (item) {
       setF({
         ...empty, inherits_place: item.inherits_place,
@@ -85,7 +91,7 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
         manual_name: item.manual_name || '', manual_unit_id: item.manual_unit_id || '',
         work_type_id: item.work_type_id || '', section_id: item.section_id || '',
         album_id: item.album_id || '', zone_id: item.zone_id || '',
-        volume: item.volume ?? '',
+        volume: item.volume ?? '', planned_volume: item.planned_volume ?? '', selected_plan_id: '',
         status: item.status || 'in_progress', is_hidden: !!item.is_hidden,
         hours: item.hours ?? '', deviation_reason: item.deviation_reason || '',
         description: item.description || '',
@@ -164,6 +170,8 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
       album_id: f.album_id ? Number(f.album_id) : null,
       zone_id: f.zone_id ? Number(f.zone_id) : null,
       volume: Number(f.volume || 0),
+      ...(f.planned_volume !== '' && f.planned_volume !== null && f.planned_volume !== undefined
+        ? { planned_volume: Number(f.planned_volume) } : {}),
       status: f.status,
       is_hidden: wt ? (wt.is_hidden ? true : f.is_hidden) : f.is_hidden,
       hours: num(f.hours),
@@ -181,6 +189,51 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
           ? null : Number(r.weight_per_meter),
       })),
     };
+  };
+
+  // Позиции плана наружных сетей, доступные для выбранного места (участок + система над ним).
+  const effectiveLocId = Number(f.inherits_place ? (reportLocationId || 0) : (f.location_id || 0));
+  const netLocById = new Map(networkLocations.map((l) => [Number(l.id), l]));
+  const subtreeIds = new Set(effectiveLocId ? [effectiveLocId] : []);
+  let treeChanged = true;
+  while (treeChanged) {
+    treeChanged = false;
+    for (const loc of networkLocations) {
+      if (loc.parent_id && subtreeIds.has(Number(loc.parent_id)) && !subtreeIds.has(Number(loc.id))) {
+        subtreeIds.add(Number(loc.id));
+        treeChanged = true;
+      }
+    }
+  }
+  const netNode = netLocById.get(effectiveLocId) || null;
+  const matchingPlans = netNode ? networkPlanItems.filter((p) =>
+    (p.location_id && subtreeIds.has(Number(p.location_id)))
+    || (p.scope === 'system' && netNode.system_label && p.system_label === netNode.system_label)) : [];
+  const activePlan = manual ? null
+    : (networkPlanItems.find((p) => String(p.id) === String(f.selected_plan_id))
+      || (f.construction_id && networkPlanItems.find((p) => Number(p.work_type_id) === Number(f.work_type_id)
+        && Number(p.construction_id) === Number(f.construction_id)))
+      || (effectiveLocId && networkPlanItems.find((p) => Number(p.work_type_id) === Number(f.work_type_id)
+        && Number(p.location_id) === effectiveLocId))
+      || null);
+  const planVal = activePlan ? Number(activePlan.planned_volume)
+    : (f.planned_volume !== '' && f.planned_volume !== null ? Number(f.planned_volume) : null);
+  const doneBefore = activePlan ? Number(activePlan.done_before || 0) : 0;
+  const curVol = Number(f.volume || 0);
+  const remBefore = planVal != null ? Math.round((planVal - doneBefore) * 1000) / 1000 : null;
+  const overAmount = planVal != null ? Math.max(0, Math.round((doneBefore + curVol - planVal) * 1000) / 1000) : 0;
+  const willOver = planVal != null && overAmount > 0.0005;
+  const planUnit = activePlan?.unit || wt?.unit || '';
+
+  const applyNetworkPlan = (planId) => {
+    const p = networkPlanItems.find((row) => String(row.id) === String(planId));
+    if (!p) { setF((cur) => ({ ...cur, selected_plan_id: '' })); return; }
+    setF((cur) => ({
+      ...cur, mode: 'db', selected_plan_id: String(p.id), work_type_id: String(p.work_type_id),
+      construction_id: p.construction_id ? String(p.construction_id) : '',
+      album_id: String(p.album_id), location_id: p.location_id ? String(p.location_id) : '',
+      inherits_place: false, planned_volume: String(p.planned_volume),
+    }));
   };
 
   const measures = (
@@ -224,8 +277,17 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
         {!scrollForm && measures}
       </div>
       <Field label={f.location_id ? 'Место выполнения работ (из справочника мест)' : 'Место выполнения работ (помещение, отметка, участок сети)'}>
-        <LocationSelect value={f.location_id} onChange={(id) => set('location_id', id || '')} />
+        <LocationSelect value={f.location_id}
+          onChange={(id) => setF((p) => ({ ...p, location_id: id || '', inherits_place: id ? false : p.inherits_place }))} />
       </Field>
+      {networkPlanItems.length > 0 && !manual && (
+        <Field label={matchingPlans.length ? `Позиция плана наружных сетей для места «${netNode?.label || ''}»` : 'Позиция плана наружных сетей'}>
+          <Select value={activePlan && matchingPlans.some((p) => p.id === activePlan.id) ? String(activePlan.id) : ''}
+            placeholder={netNode ? (matchingPlans.length ? 'Выберите работу участка/системы — место и план подставятся' : 'Для этого места плановых позиций не найдено') : 'Выберите участок сети выше или в шапке смены'}
+            onChange={(e) => applyNetworkPlan(e.target.value)}
+            options={matchingPlans.map((p) => ({ id: String(p.id), title: `${p.label || p.system_label || ''} · ${p.work_name} — план ${p.planned_volume} ${p.unit || ''} (остаток ${p.remaining})` }))} />
+        </Field>
+      )}
       {(scopes.length > 0 || reqConstruction) && (
         <ConstructionCascader label={t('daily.construction')} rows={scopes} value={f.construction_id}
           required={reqConstruction} allowEmpty={!reqConstruction}
@@ -255,9 +317,19 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
           value={f.work_type_id} currentLabel={workName} translationKind="work" onChange={(e) => set('work_type_id', e.target.value)} />
       </>}
       {scrollForm && measures}
-      <Field label={t('daily.volumeNote')}>
-        <Area value={f.deviation_reason} onChange={(e) => set('deviation_reason', e.target.value)} />
-      </Field>
+      {planVal != null && (
+        <div className="card flat" style={{ marginBottom: 10, background: '#f6f8fa', borderLeft: `4px solid ${willOver ? '#d1242f' : '#1f6feb'}`, padding: 10 }}>
+          <div><b>План: {nf(planVal)} {planUnit}</b> · Выполнено ранее: {nf(doneBefore)} · Остаток: {nf(Math.max(0, remBefore ?? 0))} {planUnit}</div>
+          {activePlan?.label && <div className="tiny muted">{activePlan.label}{activePlan.scope === 'system' ? ' (суммарный объём системы)' : ''}</div>}
+          {curVol > 0 && <div className="small">С учётом этого отчёта будет выполнено: {nf(Math.round((doneBefore + curVol) * 1000) / 1000)} {planUnit}</div>}
+          {willOver && <Notice kind="warn">Превышен проектный остаток на {nf(overAmount)} {planUnit}. Сохранение не заблокировано (возможны допобъёмы по РГИ), но укажите причину отклонения в поле ниже.</Notice>}
+        </div>
+      )}
+      <div style={willOver && !f.deviation_reason.trim() ? { border: '2px solid #d1242f', borderRadius: 8, padding: 6 } : undefined}>
+        <Field label={willOver ? 'Причина отклонения от плана (укажите при превышении остатка)' : t('daily.volumeNote')}>
+          <Area value={f.deviation_reason} onChange={(e) => set('deviation_reason', e.target.value)} />
+        </Field>
+      </div>
       <Field label={t('daily.description')}>
         <Area value={f.description} onChange={(e) => set('description', e.target.value)} />
       </Field>
@@ -816,13 +888,53 @@ export default function DailyReport({ shopWorkflow = false }) {
     <Select value={shift} onChange={(e) => (shopWorkflow ? setPeriod('shift', e.target.value) : setLocalShift(e.target.value))} style={{ width: 110 }}
       options={[{ id: 'day', title: t('shift.day') }, { id: 'night', title: t('shift.night') }]} />
   </>;
+  const netLocationsOrdered = (() => {
+    const list = forReport?.network_locations || [];
+    if (!list.length) return [];
+    const byId = new Map(list.map((l) => [Number(l.id), l]));
+    const children = new Map();
+    for (const l of list) {
+      const key = l.parent_id && byId.has(Number(l.parent_id)) ? Number(l.parent_id) : null;
+      if (!children.has(key)) children.set(key, []);
+      children.get(key).push(l);
+    }
+    const out = [];
+    const walk = (pid, depth) => {
+      for (const node of children.get(pid) || []) {
+        out.push({ ...node, depth });
+        walk(Number(node.id), depth + 1);
+      }
+    };
+    walk(null, 0);
+    return out;
+  })();
   const location = (
-    <ReportWorkLocation key={data.id} value={data} tree={locationTree}
-      disabled={!canEdit || busy} style={{ maxWidth: 'min(100%, 45ch)' }}
-      onChange={(body) => send({
-        method: 'PATCH', path: `/api/reports/${rid}`, body,
-        title: t('fact.place'), okText: t('daily.savedPlace'),
-      })} />
+    <div style={{ display: 'grid', gap: 6 }}>
+      <ReportWorkLocation key={data.id} value={data} tree={locationTree}
+        disabled={!canEdit || busy} style={{ maxWidth: 'min(100%, 45ch)' }}
+        onChange={(body) => send({
+          method: 'PATCH', path: `/api/reports/${rid}`, body,
+          title: t('fact.place'), okText: t('daily.savedPlace'),
+        })} />
+      {netLocationsOrdered.length > 0 && (
+        <label style={{ maxWidth: 'min(100%, 45ch)', fontSize: 13, display: 'block' }}>
+          <span>Место смены в наружных сетях (альбом → система → участок):</span>
+          <select value={netLocationsOrdered.some((l) => Number(l.id) === Number(data.location_id)) ? String(data.location_id) : ''}
+            disabled={!canEdit || busy}
+            onChange={(e) => {
+              const loc = netLocationsOrdered.find((l) => String(l.id) === e.target.value);
+              send({
+                method: 'PATCH', path: `/api/reports/${rid}`,
+                body: loc ? { location_id: Number(loc.id), album_id: loc.album_id, section_id: null, zone_id: null } : { location_id: null },
+                title: 'Место сети', okText: 'Место сети сохранено',
+              });
+            }}>
+            <option value="">— выбрать систему или участок сети —</option>
+            {netLocationsOrdered.map((l) => <option key={l.id} value={l.id}>{`${'— '.repeat(l.depth)}${l.label || l.name}`}</option>)}
+          </select>
+        </label>
+      )}
+    </div>
   );
   const reportWeather = data.shift === shift && (!date || data.report_date === date)
     ? data.met_weather : null;
@@ -1360,7 +1472,9 @@ export default function DailyReport({ shopWorkflow = false }) {
       {refs && workModal && (
         <WorkItemModal open mobileScroll saving={busy} onClose={() => setWorkModal(null)} refs={refs} locationTree={locationTree}
           brigade={brigade} item={workModal.item} selectedRebar={workModal.selectedRebar} reportId={data && data.id}
-          reportAlbumId={data.album_id}
+          reportAlbumId={data.album_id} reportLocationId={data.location_id || ''}
+          networkPlanItems={forReport?.network_plan_items || []} networkLocations={forReport?.network_locations || []}
+          onRefreshCatalog={reportCatalog.reload}
           entries={forReport?.works || common(refs.workTypes)} catalogState={catalogState} constructions={forReport?.constructions || []}
           onSave={async (body) => {
             const isEdit = !!workModal.item;
@@ -1369,7 +1483,7 @@ export default function DailyReport({ shopWorkflow = false }) {
               path: isEdit ? `/api/reports/${rid}/work-items/${workModal.item.id}` : `/api/reports/${rid}/work-items`,
               body, title: `Работа: ${body.manual_name || body.work_type_id}`, okText: isEdit ? 'Работа обновлена' : 'Работа добавлена',
             });
-            if (saved) setWorkModal(null);
+            if (saved) { setWorkModal(null); reportCatalog.reload(); }
           }} />
       )}
       {refs && machModal && (
