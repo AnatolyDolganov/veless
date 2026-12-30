@@ -120,7 +120,7 @@ def body(s: Suite) -> None:
     try:
         with TestClient(fastapi_app) as c:
             if not s.check("приложение в режиме on отвечает (in-process)",
-                           c.get("/healthz").status_code == 200):
+                           c.get("/health").status_code == 200):
                 return
             tok = c.post("/api/auth/login", json={
                 "username": "engineer", "password": "demo123"}).json()["access_token"]
@@ -168,7 +168,7 @@ def body(s: Suite) -> None:
             s.section("режим stub: шаблонный ответ без модели")
             settings.assistant_llm = "stub"
             if s.check("приложение в режиме stub отвечает (in-process)",
-                       c.get("/healthz").status_code == 200):
+                       c.get("/health").status_code == 200):
                 tok2 = c.post("/api/auth/login", json={
                     "username": "manager", "password": "demo123"}).json()["access_token"]
                 H2 = {"Authorization": f"Bearer {tok2}"}

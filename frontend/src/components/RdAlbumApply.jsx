@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { errText, get, post } from '../api';
 import { hasWorkAssignment } from './rdWorkAssignments';
+import LocationSelect from './LocationSelect';
 
-const INITIAL_OPTIONS = { concrete_work_id: '', rebar_work_id: '', replace_existing: false, restore_removed_works: false, work_bindings: {}, auxiliary_work_rules: {} };
+const INITIAL_OPTIONS = { concrete_work_id: '', rebar_work_id: '', replace_existing: false, restore_removed_works: false, work_bindings: {}, auxiliary_work_rules: {}, default_location_id: '' };
 const ACTION = { create: 'Добавить', update: 'Обновить', skip: 'Оставить', remove: 'Удалить прежнюю позицию' };
 const TAB = { constructions: 'Конструкции', materials: 'Материалы', works: 'Работы' };
 const EXCLUDED = {
@@ -135,6 +136,7 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
       if (!active) return;
       setData(result);
       const { concrete_work_id, rebar_work_id, work_bindings } = result.options;
+      setOptions((prev) => ({ ...prev, default_location_id: result.options.default_location_id || '' }));
       setManualDrafts(result.same_file ? result.options.manual_quantities || {} : {});
       setOptions({ ...INITIAL_OPTIONS, concrete_work_id: concrete_work_id || '', rebar_work_id: rebar_work_id || '',
         work_bindings: result.same_file ? work_bindings || {} : {},
@@ -218,7 +220,8 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
   async function run(apply) {
     setBusy(true); setError('');
     const values = { ...options, concrete_work_id: options.concrete_work_id || null,
-      rebar_work_id: options.rebar_work_id || null, manual_quantities: manualValues() };
+      rebar_work_id: options.rebar_work_id || null, manual_quantities: manualValues(),
+      default_location_id: options.default_location_id ? Number(options.default_location_id) : null };
     try {
       if (apply) {
         const result = await post(`${endpoint}/apply`, { ...values, token: preview.token });
@@ -267,6 +270,13 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
         {unfinishedManual && <span>Заполните объём и основание ручного ввода.</span>}
       </div>
 
+      <div className="rd-fields" style={{ marginBottom: 10 }}>
+        <label style={{ display: 'block' }}>
+          <span>Место по умолчанию для работ без привязки к конструкции (секция/зона, отметка, оси, участок сети):</span>
+          <LocationSelect value={options.default_location_id}
+            onChange={(id) => change('default_location_id', id || '')} />
+        </label>
+      </div>
       <p>Арматура переносится во вкладку «Материалы» и в свод арматуры. Вид работы нужен только для заполнения вкладки «Работы».</p>
       {data && <>
         <p>Добавьте нужные виды работ к каждой спецификации. Один и тот же объём можно назначить

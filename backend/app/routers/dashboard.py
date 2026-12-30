@@ -14,7 +14,7 @@ from datetime import date as _date
 from datetime import datetime, timedelta
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -195,7 +195,7 @@ def _discipline(db: Session, d1: _date, d2: _date) -> list[dict]:
 
 
 @router.get("/dashboard/progress")
-def progress(db: DbDep, user=Depends(current_user), date_from: str | None = None,
+def progress(db: DbDep, request: Request, user=Depends(current_user), date_from: str | None = None,
              date_to: str | None = None):
     """Прогресс по ведомостям РД, бетону и арматуре."""
     ensure_page_read_roles(user, OFFICE_ROLES)
@@ -231,7 +231,7 @@ def progress(db: DbDep, user=Depends(current_user), date_from: str | None = None
     historical_shop = [r for _, r in workbook_entries(db, ("rebar_shop",))]
     return {
         "period": {"from": d1.isoformat(), "to": d2.isoformat()},
-        "rd_work": rd_work_rows(db),
+        "rd_work": rd_work_rows(db, album_id=request.query_params.get("album_id"), section_id=request.query_params.get("section_id"), construction_type_id=request.query_params.get("construction_type_id"), category_id=request.query_params.get("category_id"), q=request.query_params.get("q")),
         "albums": albums,
         "rebar": rebar_kpi(db),
         "shop": {

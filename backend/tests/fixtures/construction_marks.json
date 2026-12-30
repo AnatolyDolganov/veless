@@ -1,0 +1,607 @@
+[
+ {
+  "mark": "БНм1",
+  "type": "banquette",
+  "family": "БНм1"
+ },
+ {
+  "mark": "Бм1",
+  "type": "beam",
+  "family": "Бм1"
+ },
+ {
+  "mark": "Бм1.1",
+  "type": "beam",
+  "family": "Бм1"
+ },
+ {
+  "mark": "Бм1.2",
+  "type": "beam",
+  "family": "Бм1"
+ },
+ {
+  "mark": "Бм1.3",
+  "type": "beam",
+  "family": "Бм1"
+ },
+ {
+  "mark": "Бм1.4",
+  "type": "beam",
+  "family": "Бм1"
+ },
+ {
+  "mark": "Бм1.5",
+  "type": "beam",
+  "family": "Бм1"
+ },
+ {
+  "mark": "Бм1.6",
+  "type": "beam",
+  "family": "Бм1"
+ },
+ {
+  "mark": "Бм1.9",
+  "type": "beam",
+  "family": "Бм1"
+ },
+ {
+  "mark": "Бм10",
+  "type": "beam",
+  "family": "Бм10"
+ },
+ {
+  "mark": "Бм11",
+  "type": "beam",
+  "family": "Бм11"
+ },
+ {
+  "mark": "Бм12",
+  "type": "beam",
+  "family": "Бм12"
+ },
+ {
+  "mark": "Бм12.2",
+  "type": "beam",
+  "family": "Бм12"
+ },
+ {
+  "mark": "Бм13",
+  "type": "beam",
+  "family": "Бм13"
+ },
+ {
+  "mark": "Бм14",
+  "type": "beam",
+  "family": "Бм14"
+ },
+ {
+  "mark": "Бм15",
+  "type": "beam",
+  "family": "Бм15"
+ },
+ {
+  "mark": "Бм15.1",
+  "type": "beam",
+  "family": "Бм15"
+ },
+ {
+  "mark": "Бм2.1",
+  "type": "beam",
+  "family": "Бм2"
+ },
+ {
+  "mark": "Бм2.10",
+  "type": "beam",
+  "family": "Бм2"
+ },
+ {
+  "mark": "Бм2.11",
+  "type": "beam",
+  "family": "Бм2"
+ },
+ {
+  "mark": "Бм2.12",
+  "type": "beam",
+  "family": "Бм2"
+ },
+ {
+  "mark": "Бм2.13",
+  "type": "beam",
+  "family": "Бм2"
+ },
+ {
+  "mark": "Бм2.14",
+  "type": "beam",
+  "family": "Бм2"
+ },
+ {
+  "mark": "Бм2.15",
+  "type": "beam",
+  "family": "Бм2"
+ },
+ {
+  "mark": "Бм2.16",
+  "type": "beam",
+  "family": "Бм2"
+ },
+ {
+  "mark": "Бм2.17",
+  "type": "beam",
+  "family": "Бм2"
+ },
+ {
+  "mark": "Бм2.18",
+  "type": "beam",
+  "family": "Бм2"
+ },
+ {
+  "mark": "Бм2.19",
+  "type": "beam",
+  "family": "Бм2"
+ },
+ {
+  "mark": "Бм2.2",
+  "type": "beam",
+  "family": "Бм2"
+ },
+ {
+  "mark": "Бм2.3",
+  "type": "beam",
+  "family": "Бм2"
+ },
+ {
+  "mark": "Бм2.4",
+  "type": "beam",
+  "family": "Бм2"
+ },
+ {
+  "mark": "Бм2.5",
+  "type": "beam",
+  "family": "Бм2"
+ },
+ {
+  "mark": "Бм2.6",
+  "type": "beam",
+  "family": "Бм2"
+ },
+ {
+  "mark": "Бм2.7",
+  "type": "beam",
+  "family": "Бм2"
+ },
+ {
+  "mark": "Бм2.8",
+  "type": "beam",
+  "family": "Бм2"
+ },
+ {
+  "mark": "Бм2.9",
+  "type": "beam",
+  "family": "Бм2"
+ },
+ {
+  "mark": "Бм3",
+  "type": "beam",
+  "family": "Бм3"
+ },
+ {
+  "mark": "Бм3.1",
+  "type": "beam",
+  "family": "Бм3"
+ },
+ {
+  "mark": "Бм3.2",
+  "type": "beam",
+  "family": "Бм3"
+ },
+ {
+  "mark": "Бм3.3",
+  "type": "beam",
+  "family": "Бм3"
+ },
+ {
+  "mark": "Бм3.4",
+  "type": "beam",
+  "family": "Бм3"
+ },
+ {
+  "mark": "Бм4.1",
+  "type": "beam",
+  "family": "Бм4"
+ },
+ {
+  "mark": "Бм4.2",
+  "type": "beam",
+  "family": "Бм4"
+ },
+ {
+  "mark": "Бм5",
+  "type": "beam",
+  "family": "Бм5"
+ },
+ {
+  "mark": "Бм5.1",
+  "type": "beam",
+  "family": "Бм5"
+ },
+ {
+  "mark": "Бм5.2",
+  "type": "beam",
+  "family": "Бм5"
+ },
+ {
+  "mark": "Бм5.3",
+  "type": "beam",
+  "family": "Бм5"
+ },
+ {
+  "mark": "Бм5.4",
+  "type": "beam",
+  "family": "Бм5"
+ },
+ {
+  "mark": "Бм6",
+  "type": "beam",
+  "family": "Бм6"
+ },
+ {
+  "mark": "Бм7",
+  "type": "beam",
+  "family": "Бм7"
+ },
+ {
+  "mark": "Бм8.1",
+  "type": "beam",
+  "family": "Бм8"
+ },
+ {
+  "mark": "Бм8.12",
+  "type": "beam",
+  "family": "Бм8"
+ },
+ {
+  "mark": "Бм8.2",
+  "type": "beam",
+  "family": "Бм8"
+ },
+ {
+  "mark": "Бм9",
+  "type": "beam",
+  "family": "Бм9"
+ },
+ {
+  "mark": "К0",
+  "type": "column",
+  "family": "К0"
+ },
+ {
+  "mark": "К1",
+  "type": "column",
+  "family": "К1"
+ },
+ {
+  "mark": "К2",
+  "type": "column",
+  "family": "К2"
+ },
+ {
+  "mark": "К2.1",
+  "type": "column",
+  "family": "К2"
+ },
+ {
+  "mark": "К3",
+  "type": "column",
+  "family": "К3"
+ },
+ {
+  "mark": "К3.1",
+  "type": "column",
+  "family": "К3"
+ },
+ {
+  "mark": "К3.2",
+  "type": "column",
+  "family": "К3"
+ },
+ {
+  "mark": "К3.3",
+  "type": "column",
+  "family": "К3"
+ },
+ {
+  "mark": "К3.4",
+  "type": "column",
+  "family": "К3"
+ },
+ {
+  "mark": "К3.5",
+  "type": "column",
+  "family": "К3"
+ },
+ {
+  "mark": "К3.6",
+  "type": "column",
+  "family": "К3"
+ },
+ {
+  "mark": "К4",
+  "type": "column",
+  "family": "К4"
+ },
+ {
+  "mark": "К4.1",
+  "type": "column",
+  "family": "К4"
+ },
+ {
+  "mark": "К5",
+  "type": "column",
+  "family": "К5"
+ },
+ {
+  "mark": "К5.1",
+  "type": "column",
+  "family": "К5"
+ },
+ {
+  "mark": "К6",
+  "type": "column",
+  "family": "К6"
+ },
+ {
+  "mark": "К7",
+  "type": "column",
+  "family": "К7"
+ },
+ {
+  "mark": "К7.1",
+  "type": "column",
+  "family": "К7"
+ },
+ {
+  "mark": "К8",
+  "type": "column",
+  "family": "К8"
+ },
+ {
+  "mark": "К9",
+  "type": "column",
+  "family": "К9"
+ },
+ {
+  "mark": "КП1",
+  "type": "support_frame",
+  "family": "КП1"
+ },
+ {
+  "mark": "Км1.1",
+  "type": "column",
+  "family": "Км1"
+ },
+ {
+  "mark": "Км1.2",
+  "type": "column",
+  "family": "Км1"
+ },
+ {
+  "mark": "Км10",
+  "type": "column",
+  "family": "Км10"
+ },
+ {
+  "mark": "Км2.1",
+  "type": "column",
+  "family": "Км2"
+ },
+ {
+  "mark": "Км3.1",
+  "type": "column",
+  "family": "Км3"
+ },
+ {
+  "mark": "Км3.2",
+  "type": "column",
+  "family": "Км3"
+ },
+ {
+  "mark": "Км3.3",
+  "type": "column",
+  "family": "Км3"
+ },
+ {
+  "mark": "Км3.4",
+  "type": "column",
+  "family": "Км3"
+ },
+ {
+  "mark": "Км3.5",
+  "type": "column",
+  "family": "Км3"
+ },
+ {
+  "mark": "Км3.6",
+  "type": "column",
+  "family": "Км3"
+ },
+ {
+  "mark": "Км4",
+  "type": "column",
+  "family": "Км4"
+ },
+ {
+  "mark": "Км4.1",
+  "type": "column",
+  "family": "Км4"
+ },
+ {
+  "mark": "Км5",
+  "type": "column",
+  "family": "Км5"
+ },
+ {
+  "mark": "Км5.1",
+  "type": "column",
+  "family": "Км5"
+ },
+ {
+  "mark": "Км6",
+  "type": "column",
+  "family": "Км6"
+ },
+ {
+  "mark": "Км7",
+  "type": "column",
+  "family": "Км7"
+ },
+ {
+  "mark": "Км7.1",
+  "type": "column",
+  "family": "Км7"
+ },
+ {
+  "mark": "Км8",
+  "type": "column",
+  "family": "Км8"
+ },
+ {
+  "mark": "Км9",
+  "type": "column",
+  "family": "Км9"
+ },
+ {
+  "mark": "Л1",
+  "type": "stair",
+  "family": "Л1"
+ },
+ {
+  "mark": "Л1.1",
+  "type": "stair",
+  "family": "Л1"
+ },
+ {
+  "mark": "Л1.20",
+  "type": "stair",
+  "family": "Л1"
+ },
+ {
+  "mark": "Л1.21",
+  "type": "stair",
+  "family": "Л1"
+ },
+ {
+  "mark": "Л1.46",
+  "type": "stair",
+  "family": "Л1"
+ },
+ {
+  "mark": "Л2",
+  "type": "stair",
+  "family": "Л2"
+ },
+ {
+  "mark": "Л2.10",
+  "type": "stair",
+  "family": "Л2"
+ },
+ {
+  "mark": "Л2.13",
+  "type": "stair",
+  "family": "Л2"
+ },
+ {
+  "mark": "Л2.14",
+  "type": "stair",
+  "family": "Л2"
+ },
+ {
+  "mark": "Л3",
+  "type": "stair",
+  "family": "Л3"
+ },
+ {
+  "mark": "Л4",
+  "type": "stair",
+  "family": "Л4"
+ },
+ {
+  "mark": "ЛК1",
+  "type": "stair",
+  "family": "ЛК1"
+ },
+ {
+  "mark": "ЛК10",
+  "type": "stair",
+  "family": "ЛК10"
+ },
+ {
+  "mark": "ЛК11",
+  "type": "stair",
+  "family": "ЛК11"
+ },
+ {
+  "mark": "ЛК12",
+  "type": "stair",
+  "family": "ЛК12"
+ },
+ {
+  "mark": "ЛК13",
+  "type": "stair",
+  "family": "ЛК13"
+ },
+ {
+  "mark": "ЛК14",
+  "type": "stair",
+  "family": "ЛК14"
+ },
+ {
+  "mark": "ЛК2",
+  "type": "stair",
+  "family": "ЛК2"
+ },
+ {
+  "mark": "ЛК3",
+  "type": "stair",
+  "family": "ЛК3"
+ },
+ {
+  "mark": "ЛМ1.1",
+  "type": "stair",
+  "family": "ЛМ1"
+ },
+ {
+  "mark": "Пб1",
+  "type": "preparation",
+  "family": "Пб1"
+ },
+ {
+  "mark": "Пл1",
+  "type": "slab_base",
+  "family": "Пл1"
+ },
+ {
+  "mark": "Пм1",
+  "type": "subcolumn",
+  "family": "Пм1"
+ },
+ {
+  "mark": "Пп2",
+  "type": "slab",
+  "family": "Пп2"
+ },
+ {
+  "mark": "Ст1",
+  "type": "wall",
+  "family": "Ст1"
+ },
+ {
+  "mark": "ФПм1",
+  "type": "foundation",
+  "family": "ФПм1"
+ },
+ {
+  "mark": "ФСм1",
+  "type": "foundation",
+  "family": "ФСм1"
+ }
+]

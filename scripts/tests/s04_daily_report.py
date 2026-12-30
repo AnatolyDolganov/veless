@@ -143,10 +143,28 @@ def body(s: Suite) -> None:
     hidden_wt = next((w for w in wts if w.get("is_hidden")), None)
     positions = pro.get("/api/rebar/positions", params={"limit": 4}).json()["items"]
 
+    # Фикстуры бетона и арматуры требуют реальную маркированную конструкцию
+    # (категории «Бетонные работы» и «Армирование» — requires_construction=True).
+    r = eng.post(f"/api/work-places/albums/{positions[0]['album_id']}/constructions", json={
+        "name": "Колонна", "designation": f"Км-{uid('s04')}"})
+    if not s.status("тестовая конструкция секции 1 создана", r, 201):
+        return
+    construction_id = r.json()["id"]
+    section2_album = next((a for a in eng.get("/api/work-places", params={"with_stats": False})
+                           .json()["albums"] if a.get("section_id") == 2), None)
+    if not s.check("в секции 2 есть альбом для тестовой конструкции", section2_album is not None):
+        return
+    r = eng.post(f"/api/work-places/albums/{section2_album['id']}/constructions", json={
+        "name": "Колонна", "designation": f"Км-{uid('s04')}"})
+    if not s.status("тестовая конструкция секции 2 создана", r, 201):
+        return
+    construction2_id = r.json()["id"]
+
     r = pro.post(f"/api/reports/{rid}/work-items", json={
         "work_type_id": concrete_wt["id"], "volume": 24.5, "planned_volume": 24.5,
         "hours": 8, "section_id": 1, "status": "done",
-        "description": "Бетонирование фундаментной плиты"})
+        "description": "Бетонирование фундаментной плиты",
+        "construction_id": construction_id})
     if not s.status("первая позиция работ (бетон)", r, 201):
         return
     item1 = r.json()["work_items"][-1]
@@ -154,7 +172,8 @@ def body(s: Suite) -> None:
     s.eq("вид работ", item1["work_type"], concrete_wt["name"])
     s.eq("единица измерения из справочника", item1["unit"], "м3")
     s.eq("статус позиции", item1["status"], "done")
-    s.eq("место выполнения работ", item1["work_place"], "Секция 1")
+    s.check("место выполнения работ — Секция 1",
+            (item1["work_place"] or "").startswith("Секция 1"), str(item1["work_place"]))
     s.check("этап «работы» закрыт", r.json()["stages"]["works"] is True)
     day_view = pro.get("/api/daily-report", params={"on_date": DAY.isoformat()}).json()
     s.check("шаг «работы» исключён из подсказок", "works" not in day_view["next_actions"],
@@ -175,7 +194,8 @@ def body(s: Suite) -> None:
         "rebar_items": [{"position_id": pos["id"], "count": 12},
                         {"position_id": positions[1]["id"], "count": 3}],
         "workers": [{"worker_id": brigade[0], "hours": 6},
-                    {"worker_id": brigade[1], "hours": 3}]})
+                    {"worker_id": brigade[1], "hours": 3}],
+        "construction_id": construction_id})
     if s.status("вторая позиция — армирование с деталями", r, 201):
         item2 = r.json()["work_items"][-1]
         s.eq("номер второй позиции", item2["no"], 2)
@@ -197,7 +217,7 @@ def body(s: Suite) -> None:
 
     r = pro.post(f"/api/reports/{rid}/work-items", json={
         "work_type_id": concrete_wt["id"], "volume": 9, "planned_volume": 18,
-        "hours": 4, "section_id": 2})
+        "hours": 4, "section_id": 2, "construction_id": construction2_id})
     if s.status("работа сохранена без сверки со старым плановым полем", r, 201):
         dev = r.json()["work_items"][-1]
         s.eq("нет процента от старого планового поля", dev["percent"], None)

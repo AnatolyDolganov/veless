@@ -22,6 +22,16 @@ if [[ "${VELES_SMOKE_FIXTURE:-0}" == "1" ]]; then
 fi
 LOG="${VELES_TEST_LOG:-/tmp/veles_tests.log}"
 
+# --- окружение тестов -------------------------------------------------------
+# Клиентские наборы импортируют app.* напрямую (миграции, настройки, секреты),
+# поэтому прогон не должен зависеть от production-переменных окружения хоста.
+export VELES_TEST_MODE="${VELES_TEST_MODE:-1}"
+export ENVIRONMENT="${ENVIRONMENT:-development}"
+if [ -z "${SECRET_KEY:-}" ]; then
+  SECRET_KEY="$(openssl rand -hex 32 2>/dev/null || echo 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef)"
+  export SECRET_KEY
+fi
+
 # --- python -----------------------------------------------------------------
 if [ -x "$BACKEND/.venv/bin/python" ]; then
   PY="$BACKEND/.venv/bin/python"

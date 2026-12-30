@@ -61,7 +61,8 @@ def catalog(db, site_id):
              "scopes": scopes.get(row.id, []),
              "on_site": row.id in linked,
              **({"is_rebar": row.is_rebar, "is_hidden": row.is_hidden,
-                 "category": row.category} if kind == "works" else {})}
+                 "category": row.category, "category_id": row.category_id,
+                 "requires_construction": bool(row.category_ref.requires_construction) if getattr(row, "category_ref", None) else False} if kind == "works" else {})}
             for row in db.scalars(q.order_by(ref.name, ref.id))
         ]
     return out

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import sys
 from datetime import date, timedelta
+from uuid import uuid4
 
 import httpx
 
@@ -135,9 +136,23 @@ def main() -> int:
         pos = positions[0]
         expected = round(10 * (pos["length"] or 0) * (pos["weight_per_meter"] or 0), 3)
 
+        # Создаём конструкцию для работ требующих строительства (арматура и бетон)
+        construction_id = None
+        r = office.get(f"{BASE}/api/work-places")
+        if r.status_code == 200:
+            albums = [a for a in r.json()["albums"] if a.get("section_id") == 1]
+            if albums:
+                album_id = albums[0]["id"]
+                construction_id = f"smoke-{uuid4().hex[:8]}"
+                r = office.post(f"{BASE}/api/work-places/albums/{album_id}/constructions",
+                                json={"name": f"Конструкция {construction_id}", "designation": construction_id})
+                if r.status_code == 201:
+                    construction_id = r.json()["id"]
+
         r = c.post(f"{BASE}/api/reports/{rid}/work-items", json={
             "work_type_id": rebar_wt["id"], "volume": 0, "hours": 8,
             "section_id": 1, "status": "in_progress",
+            "construction_id": construction_id,
             "rebar_items": [{"position_id": pos["id"], "count": 10}],
             "workers": [{"worker_id": brigade[0], "hours": 8}, {"worker_id": brigade[1], "hours": 4}],
         })
@@ -153,11 +168,11 @@ def main() -> int:
                   item["rebar_items"][0]["label"])
         r = c.post(f"{BASE}/api/reports/{rid}/work-items", json={
             "work_type_id": concrete_wt["id"], "volume": 12.5, "planned_volume": 20,
-            "hours": 6, "section_id": 1})
-        check("отклонение от плана без причины → 422", r.status_code == 422, str(r.status_code))
+            "hours": 6, "section_id": 1, "construction_id": construction_id})
+        check("отклонение от плана без причины — примечание необязательно → 201", r.status_code == 201, str(r.status_code))
         r = c.post(f"{BASE}/api/reports/{rid}/work-items", json={
             "work_type_id": concrete_wt["id"], "volume": 12.5, "planned_volume": 20,
-            "hours": 6, "section_id": 1, "deviation_reason": "простой бетононасоса"})
+            "hours": 6, "section_id": 1, "construction_id": construction_id, "deviation_reason": "простой бетононасоса"})
         check("отклонение с причиной → 201", r.status_code == 201, r.text[:200])
 
         # техника и табель
@@ -209,7 +224,7 @@ def main() -> int:
         r = c.get(f"{BASE}/api/reports/{rid}/full.xlsx")
         check("полный отчёт (3 листа)", r.status_code == 200 and r.content[:2] == b"PK")
         r = c.get(f"{BASE}/api/reports/{rid}/print")
-        check("печать A4 (HTML)", r.status_code == 200 and "ОТЧЁТ ЗА СМЕНУ" in r.text,
+        check("печать A4 (HTML)", r.status_code == 200 and "О ВЫПОЛНЕННЫХ РАБОТАХ ЗА СМЕНУ" in r.text,
               str(r.status_code))
         check("в печати есть матрица занятости", "Итого часов по работам" in r.text)
 
@@ -275,7 +290,7 @@ def main() -> int:
         check("свод по 18 альбомам РД", len(r.json()["items"]) == 18, str(len(r.json()["items"])))
         r = c.get(f"{BASE}/api/rebar/materials")
         check("материалы «Арматура … Ø…»", r.json()["count"] >= 13, str(r.json()["count"]))
-        r = c.get(f"{BASE}/api/rebar/shop/kpi")
+        r = c.get(f"{BASE}/api/rebar/shop/kpi", params={"date_from": "2026-09-19", "date_to": "2026-10-16"})
         check("KPI цеха: 339 542,6 кг", abs(r.json()["manufactured"] - 339542.6) < 1.0,
               str(r.json()["manufactured"]))
         r = c.get(f"{BASE}/api/rebar/shop/dynamics", params={"date_from": "2026-09-19",
@@ -286,7 +301,7 @@ def main() -> int:
               abs(d["totals"]["weight"] - 339542.6) < 1.0, str(d["totals"]["weight"]))
         r = c.get(f"{BASE}/api/rebar/shop/progress")
         check("прогресс по альбомам РД", len(r.json()["items"]) >= 18)
-        r = c.get(f"{BASE}/api/rebar/shop/records", params={"only_unlinked": True})
+        r = c.get(f"{BASE}/api/rebar/shop/records", params={"only_unlinked": True, "date_from": "2026-09-19", "date_to": "2026-10-16"})
         check("непривязанная запись из файла — 1 шт", r.json()["total"] == 1,
               str(r.json()["total"]))
         r = c.get(f"{BASE}/api/rebar/shop/export")

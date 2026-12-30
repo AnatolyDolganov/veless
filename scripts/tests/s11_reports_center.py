@@ -61,7 +61,7 @@ def body(s: Suite) -> None:
             all(x["title"] and x["desc"] for x in lst["items"]))
     fm = lst["filters_meta"]
     s.check("метаданные фильтров: прорабы", len(fm["foremen"]) >= 3, str(len(fm["foremen"])))
-    s.eq("метаданные фильтров: виды работ", len(fm["work_types"]), 21)
+    s.eq("метаданные фильтров: виды работ", len(fm["work_types"]), 22)
     s.eq("метаданные фильтров: участки", len(fm["sections"]), 7)
     s.eq("метаданные фильтров: альбомы", len(fm["albums"]), 18)
     s.eq("метаданные фильтров: статусы", fm["statuses"],

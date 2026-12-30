@@ -30,9 +30,9 @@ def body(s: Suite) -> None:
     from sqlalchemy import select
     from app import assistant_reminders as AR
     from app.database import SessionLocal
-    from app.models import AssistantReminder, User
+    from app.models import AssistantReminder, User, utcnow
     with SessionLocal() as db:
-        occ = AR.collect(db, datetime.now())
+        occ = AR.collect(db, utcnow())
         s.check("поводы собраны", bool(occ), str(len(occ)))
         kinds = {o.kind for o in occ}
         s.check("вид «returned» присутствует (демо-возвраты)", "returned" in kinds,
@@ -80,7 +80,7 @@ def body(s: Suite) -> None:
         pro_id = db.scalar(select(User.id).where(User.username == "prorab"))
         n_before = db.scalar(select(fnc.count(AssistantReminder.id)).where(
             AssistantReminder.user_id == pro_id)) or 0
-        res = AR.dispatch(db, datetime.now())
+        res = AR.dispatch(db, utcnow())
         n_after = db.scalar(select(fnc.count(AssistantReminder.id)).where(
             AssistantReminder.user_id == pro_id)) or 0
         s.check("opt-out: новых строк прорабу нет", n_after == n_before)
@@ -104,7 +104,7 @@ def body(s: Suite) -> None:
             db.query(AssistantReminder).filter(
                 AssistantReminder.user_id == pro_id).delete()
             db.commit()
-            res2 = AR.dispatch(db, datetime.now())
+            res2 = AR.dispatch(db, utcnow())
             n = db.scalar(select(fnc.count(AssistantReminder.id)).where(
                 AssistantReminder.user_id == pro_id)) or 0
             s.check("лимит 1: не больше одной строки", n <= 1, str(n))

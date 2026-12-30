@@ -607,6 +607,9 @@ def seed_all(db: Session) -> dict:
 
     from .services.concrete import recalc_poured
     out["concrete_progress"] = recalc_poured(db)   # «уложено» из фактов бетонных работ
+    from .services.project_model_seed import ensure_project_model
+    out["project_model"] = ensure_project_model(db)
+    db.commit()
     return out
 
 

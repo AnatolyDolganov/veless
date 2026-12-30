@@ -26,6 +26,7 @@ from ..audit import write_audit
 from ..database import get_db
 from ..deps import fact_brief, fact_full, get_or_404, parse_date
 from ..models import (
+    AlbumConstruction,
     FactMachinery,
     FactMaterial,
     FactRebarItem,
@@ -59,6 +60,7 @@ from ..security import (
 )
 from ..services import album_constructions
 from ..services.concrete import recalc_poured
+from ..services.work_location import location_label, resolve_location
 from ..services.rebar import position_weight, position_weight_per_meter, recalc_position_totals
 
 router = APIRouter(tags=["facts"])
@@ -193,11 +195,15 @@ def _create_fact(db: Session, payload: FactIn, user: User, request: Request | No
     from ..models import Site
 
     site = db.scalar(select(Site).order_by(Site.id))
+    site_id = site.id if site else 1
+    location = resolve_location(db, site_id, payload.location_id)
     scope = album_constructions.resolve(db, payload.construction_id, payload.album_id)
     section_id, album_id, zone_id = payload.section_id, payload.album_id, payload.zone_id
     if scope:
         from ..services.work_location import resolve_place
-        section_id, album_id, zone_id = resolve_place(db, site.id if site else 1, section_id, album_id, zone_id)
+        section_id, album_id, zone_id = resolve_place(db, site_id, section_id, album_id, zone_id)
+    elif location is not None and section_id is None and zone_id is None:
+        section_id, zone_id = location.section_id, location.zone_id
     fact = WorkFact(
         construction_id=scope.id if scope else None,
         site_id=site.id if site else 1,
@@ -207,6 +213,7 @@ def _create_fact(db: Session, payload: FactIn, user: User, request: Request | No
         fact_date=fact_date,
         shift=payload.shift,
         section_id=section_id, album_id=album_id, zone_id=zone_id,
+        location_id=location.id if location else None,
         volume=payload.volume,
         planned_volume=payload.planned_volume,
         percent=payload.percent,
@@ -402,6 +409,9 @@ def update_fact(fid: int, payload: FactPatch, request: Request, db: DbDep,
     ensure_fact_editable(db, user, fact)
     data = payload.model_dump(exclude_unset=True)
 
+    if "location_id" in data:
+        location = resolve_location(db, fact.site_id, data["location_id"])
+        fact.location_id = location.id if location else None
     scope_id = data.get("construction_id", fact.construction_id)
     scope = album_constructions.resolve(db, scope_id, data.get("album_id", fact.album_id))
     if fact.report_id and (scope or fact.construction_id) and any(
@@ -531,6 +541,9 @@ def list_plans(db: DbDep, user=Depends(current_user), date_from: str | None = No
         "foreman": p.foreman.full_name if p.foreman else None, "foreman_id": p.foreman_id,
         "section": p.section.name if p.section else None,
         "album": p.album.code if p.album else None,
+        "location_id": p.location_id,
+        "location_label": location_label(p.location) if p.location else "",
+        "construction_id": p.construction_id,
         "note": p.note,
     } for p in items]}
 
@@ -542,9 +555,16 @@ def create_plan(request: Request, db: DbDep, admin=Depends(require_roles(*EDIT_R
     from ..models import Site
 
     site = db.scalar(select(Site).order_by(Site.id))
+    site_id = site.id if site else 1
     wt = get_or_404(db, WorkType, payload.get("work_type_id"), "Вид работ")
+    location = resolve_location(db, site_id, payload.get("location_id"))
+    construction_id = payload.get("construction_id")
+    if construction_id is not None and db.get(AlbumConstruction, construction_id) is None:
+        raise HTTPException(422, "Конструкция не найдена")
     p = WorkPlan(
-        site_id=site.id if site else 1,
+        site_id=site_id,
+        location_id=location.id if location else None,
+        construction_id=construction_id,
         project_id=payload.get("project_id"),
         work_type_id=wt.id,
         foreman_id=payload.get("foreman_id"),
@@ -571,6 +591,13 @@ def update_plan(pid: int, request: Request, db: DbDep,
     for k in ("planned_volume", "status", "note", "foreman_id", "section_id", "album_id"):
         if k in payload:
             setattr(p, k, payload[k])
+    if "location_id" in payload:
+        location = resolve_location(db, p.site_id, payload["location_id"])
+        p.location_id = location.id if location else None
+    if "construction_id" in payload:
+        if payload["construction_id"] is not None and db.get(AlbumConstruction, payload["construction_id"]) is None:
+            raise HTTPException(422, "Конструкция не найдена")
+        p.construction_id = payload["construction_id"]
     if "plan_date" in payload:
         p.plan_date = parse_date(payload["plan_date"]) or p.plan_date
     db.commit()

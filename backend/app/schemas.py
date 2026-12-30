@@ -197,6 +197,7 @@ class AlbumWorkItemIn(BaseModel):
     note: str | None = None
     sort_order: int = 0
     is_active: bool = True
+    location_id: int | None = None
 
 
 class AlbumReferenceIn(BaseModel):
@@ -253,6 +254,7 @@ class FactRebarIn(BaseModel):
 
 class FactIn(BaseModel):
     construction_id: int | None = None
+    location_id: int | None = None
     work_type_id: int
     fact_date: date | None = None
     shift: SHIFT = "day"
@@ -315,6 +317,7 @@ class RollcallIn(BaseModel):
 
 class ReportPatch(BaseModel):
     rollcall_front: str | None = Field(default=None, max_length=4000)
+    location_id: int | None = None
     zone_id: int | None = None
     shift: SHIFT | None = None
     section_id: int | None = None
@@ -330,6 +333,7 @@ class ReportPatch(BaseModel):
 
 class WorkItemIn(BaseModel):
     construction_id: int | None = None
+    location_id: int | None = None
     inherits_place: bool | None = None
     work_type_id: int | None = None
     manual_name: str | None = Field(default=None, max_length=255)
@@ -356,6 +360,7 @@ class FactPatch(BaseModel):
     """Частичная правка факта (PATCH): незаполненные поля не трогаем."""
 
     construction_id: int | None = None
+    location_id: int | None = None
     work_type_id: int | None = None
     fact_date: date | None = None
     shift: SHIFT | None = None
@@ -401,6 +406,7 @@ class MachineryItemIn(BaseModel):
 
 class MaterialItemIn(BaseModel):
     construction_id: int | None = None
+    location_id: int | None = None
     work_item_id: int | None = None
     material_id: int | None = None
     material_type_id: int | None = None

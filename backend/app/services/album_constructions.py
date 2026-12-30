@@ -2,7 +2,7 @@
 from fastapi import HTTPException
 from sqlalchemy import select
 
-from ..models import AlbumConstruction, AlbumConstructionMember, DrawingAlbum
+from ..models import AlbumConstruction, AlbumConstructionMember, ConstructionType, DrawingAlbum
 from .site_catalog import normalize
 
 
@@ -26,7 +26,13 @@ def choices(db, *, album_id=None, site_id=None):
                                     .where(AlbumConstructionMember.group_id.in_(groups))):
         members.setdefault(group, []).append(member)
     return [{**brief(row), "section_id": album.section_id, "site_id": album.site_id,
-             "member_ids": sorted(members.get(row.id, []))}
+             "member_ids": sorted(members.get(row.id, [])),
+             "construction_type_id": row.construction_type_id,
+             "construction_type": ({"id": row.construction_type.id,
+                                    "code": row.construction_type.code,
+                                    "name": row.construction_type.name}
+                                   if getattr(row, "construction_type", None) else None),
+             "family_key": row.family_key, "location_id": row.location_id}
             for row, album in rows]
 
 
@@ -91,6 +97,19 @@ def save(db, album, payload, row=None):
         row = AlbumConstruction(album_id=album.id, is_group=payload.is_group)
         db.add(row)
     row.name, row.designation, row.designation_key = name, designation, key
+    from .construction_taxonomy import classify_construction, clean_construction_name, family_key_of
+    code = classify_construction(designation, name)
+    row.family_key = family_key_of(designation)
+    if row.construction_type_id is None:
+        row.construction_type_id = db.scalar(
+            select(ConstructionType.id).where(ConstructionType.code == code))
+    if isinstance(getattr(payload, "construction_type_id", None), int):
+        row.construction_type_id = payload.construction_type_id
+    if isinstance(getattr(payload, "location_id", None), int):
+        row.location_id = payload.location_id
+    cleaned = clean_construction_name(name, designation, code)
+    if cleaned:
+        row.name = cleaned
     db.flush()
     if row.is_group:
         set_members(db, row, payload.member_ids)

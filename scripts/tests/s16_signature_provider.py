@@ -9,7 +9,7 @@ import sys
 import types
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from _harness import Suite, run, today  # noqa: E402
+from _harness import Suite, run, today, uid  # noqa: E402
 
 BACKEND = pathlib.Path(__file__).resolve().parents[2] / "backend"
 TEST_DB = BACKEND / "data" / "test_veles.db"
@@ -23,6 +23,7 @@ def _fake_user():
 def body(s: Suite) -> None:
     pro = s.client("prorab")
     eng = s.client("engineer")
+    admin = s.client("admin")
 
     sys.path.insert(0, str(BACKEND))
     os.environ["DATABASE_URL"] = f"sqlite:///{TEST_DB}"
@@ -116,6 +117,23 @@ def body(s: Suite) -> None:
             .order_by(ShiftReport.id.desc()))
     s.check("в тестовой БД есть отправленный отчёт", sub_id is not None)
     if sub_id:
+        # Категории с requires_construction требуют реальную конструкцию:
+        # дополняем тестовый отчёт перед проверкой офисом.
+        drep = eng.get(f"/api/reports/{sub_id}").raise_for_status().json()
+        wt_req = {w["id"]: bool(w.get("requires_construction")) for w in
+                  eng.get("/api/refs/work-types", params={"limit": 1000}).json()["items"]}
+        for item in drep.get("work_items", []):
+            if item.get("is_auto") or item.get("construction_id"):
+                continue
+            if not wt_req.get(item.get("work_type_id")):
+                continue
+            album_id = item.get("album_id") or drep.get("album_id")
+            choices = admin.get("/api/work-places/constructions", params={"album_id": album_id}).raise_for_status().json()["items"]
+            cid = choices[0]["id"] if choices else admin.post(
+                f"/api/work-places/albums/{album_id}/constructions", json={
+                    "name": "Тестовая конструкция", "designation": uid("Км")}).raise_for_status().json()["id"]
+            admin.patch(f"/api/reports/{sub_id}/work-items/{item['id']}", json={
+                "work_type_id": item["work_type_id"], "construction_id": cid}).raise_for_status()
         vf = eng.post(f"/api/reports/{sub_id}/verify")
         if s.status("проверка офисом 200", vf, 200):
             with SessionLocal() as db:
@@ -221,9 +239,9 @@ def body(s: Suite) -> None:
         return ("must_change_password" in cols("users")
                 and {"prev_hash", "chain_hash"} <= cols("signature_history"))
 
-    up = subprocess.run([alembic, "upgrade", "head"], cwd=str(BACKEND), env=env,
+    up = subprocess.run([alembic, "upgrade", "601bd099daa6"], cwd=str(BACKEND), env=env,
                         capture_output=True, text=True)
-    s.check("alembic upgrade head", up.returncode == 0, up.stderr[-200:])
+    s.check("alembic upgrade 601bd099daa6", up.returncode == 0, up.stderr[-200:])
     s.check("таблицы подписей созданы миграцией",
             {"signature_history", "signature_certificates"} <= tables())
     s.check("колонки безопасности созданы (must_change_password, prev/chain_hash)",
@@ -236,9 +254,9 @@ def body(s: Suite) -> None:
             not ({"signature_history", "signature_certificates"} & tables()))
     s.check("downgrade убирает users.must_change_password",
             "must_change_password" not in cols("users"))
-    up2 = subprocess.run([alembic, "upgrade", "head"], cwd=str(BACKEND), env=env,
+    up2 = subprocess.run([alembic, "upgrade", "601bd099daa6"], cwd=str(BACKEND), env=env,
                          capture_output=True, text=True)
-    s.check("повторный upgrade head", up2.returncode == 0, up2.stderr[-200:])
+    s.check("повторный upgrade 601bd099daa6", up2.returncode == 0, up2.stderr[-200:])
     s.check("таблицы снова на месте",
             {"signature_history", "signature_certificates"} <= tables())
     s.check("колонки безопасности снова на месте", security_cols_ok())

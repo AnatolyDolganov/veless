@@ -215,7 +215,7 @@ def body(s: Suite) -> None:
     settings.assistant_llm_autostart = False
     from app.main import app
     with TestClient(app) as tc:
-        hz = tc.get("/healthz").json()
+        hz = tc.get("/health").json()
         s.check("флаг выключен → в /healthz нет поля ollama", "ollama" not in hz,
                 json.dumps(hz)[:200])
 
@@ -228,7 +228,7 @@ def body(s: Suite) -> None:
         st = None
         t0 = time.time()
         while time.time() - t0 < 12:
-            st = (tc.get("/healthz").json().get("ollama") or {}).get("status")
+            st = (tc.get("/health").json().get("ollama") or {}).get("status")
             if st in ("started", "already", "failed", "no_binary"):
                 break
             time.sleep(0.3)

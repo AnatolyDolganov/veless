@@ -98,6 +98,7 @@ def body(s: Suite) -> None:
             s.check("последняя доставка — наше расписание",
                     rd2.json()["items"][0]["schedule_id"] == sid,
                     str(rd2.json()["items"][0]))
+        adm.delete(f"/api/reports-center/schedules/{sid}")
 
     for c in (eng, adm, pro):
         c.close()

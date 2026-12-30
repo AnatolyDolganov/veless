@@ -40,6 +40,7 @@ from ..models import (
     ShiftMaterialItem,
     Unit,
     WorkFact,
+    WorkLocation,
     WorkType,
     Zone,
 )
@@ -500,6 +501,10 @@ def album_rd_pdf(aid: int, db: DbDep, user=Depends(current_user)):
 
 def _boq_item_dict(it: AlbumWorkItem, db: Session) -> dict:
     unit = it.unit or (it.work_type.unit if it.work_type else None)
+    from ..services.work_location import location_label as _loc_label
+    from ..models import WorkLocation as _WorkLocation
+    loc = db.get(_WorkLocation, it.location_id) if it.location_id else None
+    ctype = it.construction.construction_type if it.construction and it.construction.construction_type else None
     fact = round(float(db.scalar(
         select(func.coalesce(func.sum(WorkFact.volume), 0.0))
         .where(WorkFact.album_id == it.album_id,
@@ -515,6 +520,12 @@ def _boq_item_dict(it: AlbumWorkItem, db: Session) -> dict:
         "planned_volume": planned, "fact_volume": fact,
         "percent": round(fact / planned * 100, 1) if planned else None,
         "note": it.note, "sort_order": it.sort_order, "is_active": it.is_active,
+        "origin": getattr(it, "origin", None) or "manual",
+        "location_id": it.location_id,
+        "location_label": _loc_label(loc) if loc else None,
+        "construction_type_id": ctype.id if ctype else None,
+        "construction_type": ctype.name if ctype else None,
+        "family_key": it.construction.family_key if it.construction else None,
     }
 
 
@@ -540,7 +551,7 @@ def album_detail(aid: int, db: DbDep, user=Depends(current_user)):
     d["materials"] = _album_materials(db, aid)
     from ..services.album_accounting import complete_album
     if publication:
-        d["boq"] = [row for row in plans if row["id"] in pdf_ids["works"]]
+        d["boq"] = [row for row in plans if row["id"] in pdf_ids["works"] or row.get("origin") == "excel"]
         d["materials"] = [row for row in d["materials"] if row["id"] in pdf_ids["materials"]]
     complete_album(db, aid, d["boq"], d["materials"])
     d["constructions"] = album_constructions.choices(db, album_id=aid)
@@ -809,12 +820,61 @@ class ConstructionIn(BaseModel):
     designation: str = Field(min_length=1, max_length=64)
     is_group: bool = False
     member_ids: list[int] = Field(default_factory=list, max_length=1000)
+    construction_type_id: int | None = None
+    location_id: int | None = None
 
 
 @router.get("/work-places/constructions")
-def list_album_constructions(album_id: int, db: DbDep, user=Depends(current_user)):
+def list_album_constructions(album_id: int, db: DbDep, user=Depends(current_user),
+                             construction_type_id: int | None = None,
+                             family_key: str | None = None):
     get_or_404(db, DrawingAlbum, album_id, "Альбом РД")
-    return {"items": album_constructions.choices(db, album_id=album_id)}
+    items = album_constructions.choices(db, album_id=album_id)
+    if construction_type_id is not None:
+        items = [i for i in items if i.get("construction_type_id") == construction_type_id]
+    if family_key:
+        items = [i for i in items if (i.get("family_key") or "").casefold() == family_key.casefold()]
+    return {"items": items}
+
+
+class ConstructionTypePatch(BaseModel):
+    construction_type_id: int | None = None
+    location_id: int | None = None
+    family_key: str | None = None
+
+
+@router.patch("/work-places/constructions/{cid}")
+def patch_construction(cid: int, payload: ConstructionTypePatch, request: Request, db: DbDep,
+                       user=Depends(require_roles(*EDIT_REF_ROLES))):
+    """Ручная переклассификация конструкции и уточнение места/семейства."""
+    from ..models import ConstructionType
+    row = get_or_404(db, AlbumConstruction, cid, "Конструкция")
+    changes = payload.model_dump(exclude_unset=True)
+    if "construction_type_id" in changes and changes["construction_type_id"] is not None:
+        ctype = db.get(ConstructionType, changes["construction_type_id"])
+        if ctype is None:
+            raise HTTPException(422, "Тип конструкции не найден")
+    if "location_id" in changes and changes["location_id"] is not None:
+        loc = db.get(WorkLocation, changes["location_id"])
+        if loc is None:
+            raise HTTPException(422, "Место работ не найдено")
+    for key, value in changes.items():
+        if hasattr(row, key):
+            setattr(row, key, value)
+    db.commit()
+    db.refresh(row)
+    write_audit(db, action="album_construction_patch", user=user, request=request,
+                entity="album", entity_id=row.album_id,
+                detail={"construction_id": cid, **changes}, commit=False)
+    db.commit()
+    items = [i for i in album_constructions.choices(db, album_id=row.album_id) if i["id"] == cid]
+    return items[0] if items else album_constructions.brief(row)
+
+
+@router.patch("/constructions/{cid}", include_in_schema=False)
+def patch_construction_short(cid: int, payload: ConstructionTypePatch, request: Request, db: DbDep,
+                             user=Depends(require_roles(*EDIT_REF_ROLES))):
+    return patch_construction(cid, payload, request, db, user)
 
 
 @router.post("/work-places/albums/{aid}/constructions", status_code=201)
@@ -1077,7 +1137,8 @@ def add_boq_item(aid: int, payload: AlbumWorkCreate, request: Request, db: DbDep
     it = AlbumWorkItem(album_id=aid, work_type_id=wt.id, construction_id=payload.construction_id,
                        unit_id=payload.unit_id or wt.unit_id,
                        planned_volume=payload.planned_volume, note=payload.note,
-                       sort_order=payload.sort_order, is_active=payload.is_active)
+                       sort_order=payload.sort_order, is_active=payload.is_active,
+                       location_id=payload.location_id)
     db.add(it)
     db.flush()
     write_audit(db, action="album_boq_create", user=admin, request=request,
@@ -1121,6 +1182,8 @@ def update_boq_item(iid: int, payload: AlbumWorkItemIn, request: Request, db: Db
     it.note = payload.note
     it.sort_order = payload.sort_order
     it.is_active = payload.is_active
+    if "location_id" in payload.model_fields_set:
+        it.location_id = payload.location_id
     db.commit()
     db.refresh(it)
     write_audit(db, action="album_boq_update", user=admin, request=request,
@@ -1175,3 +1238,30 @@ def delete_boq_item(iid: int, request: Request, db: DbDep, user: AlbumEditor):
     it = get_or_404(db, AlbumWorkItem, iid, "Позиция ведомости")
     _delete_boq_items(db, it.album_id, {iid}, request, user)
     return {"ok": True, "deleted": iid}
+
+
+# Источники позиций (канонические пути из ТЗ + алиасы /work-places/...)
+def _work_item_sources_payload(work_item_id: int, db):
+    item = get_or_404(db, AlbumWorkItem, work_item_id, "Позиция работы")
+    from ..services.quantity_sources import get_item_sources
+    return get_item_sources(db, item)
+
+
+def _material_item_sources_payload(material_item_id: int, db):
+    item = get_or_404(db, AlbumMaterialItem, material_item_id, "Позиция материала")
+    from ..services.quantity_sources import get_item_sources
+    return get_item_sources(db, item)
+
+
+@router.get("/work-items/{work_item_id}/sources")
+@router.get("/work-places/work-items/{work_item_id}/sources")
+def work_item_sources(work_item_id: int, db: DbDep, user=Depends(current_user)):
+    """Источники плановой работы (quantity_sources)."""
+    return _work_item_sources_payload(work_item_id, db)
+
+
+@router.get("/material-items/{material_item_id}/sources")
+@router.get("/work-places/material-items/{material_item_id}/sources")
+def material_item_sources(material_item_id: int, db: DbDep, user=Depends(current_user)):
+    """Источники планового материала (quantity_sources)."""
+    return _material_item_sources_payload(material_item_id, db)
