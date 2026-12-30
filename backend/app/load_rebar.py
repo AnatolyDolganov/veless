@@ -463,9 +463,9 @@ def verify_against_progress(db: Session, path: Path | None = None,
         file_days[d.strftime("%Y-%m-%d")] = _f(r[c_sum]) if c_sum is not None and c_sum < len(r) else 0.0
 
     db_days = {
-        rec.record_date.strftime("%Y-%m-%d"): round(float(w or 0), 1)
-        for rec, w in db.execute(
-            select(ShopRecord, func.coalesce(func.sum(ShopRecord.weight), 0.0))
+        record_date.strftime("%Y-%m-%d"): round(float(w or 0), 1)
+        for record_date, w in db.execute(
+            select(ShopRecord.record_date, func.coalesce(func.sum(ShopRecord.weight), 0.0))
             .where(ShopRecord.source == "import")
             .group_by(ShopRecord.record_date)
         ).all()
