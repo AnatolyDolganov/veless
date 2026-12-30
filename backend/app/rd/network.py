@@ -239,6 +239,78 @@ def extract_so_rows(pdf) -> list[dict[str, Any]]:
     return out
 
 
+def select_so_materials(so_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Закупочные (листовые) материалы из .СО без задвоения иерархии «в том числе:» и песка/грунта.
+
+    - Родительские обёртки «... в том числе:» и группы одинаковых колодцев (за которыми идут строки `pos == '-'`
+      с точными высотами h=... и марками) пропускаются в пользу детальных экземпляров: одна и та же высота
+      колодца затем суммируется импортом по точному наименованию.
+    - У групп с дефисными подпунктами (например, «Песок карьерный» = основание + засыпка труб + засыпка колодцев)
+      берутся подпункты с дефисом с уточнением материала в наименовании, а не их сумма ещё раз.
+    - «Разработка грунта» и её подпункты — это объёмы земляных работ, а не закупочные материалы; позиции с единицей
+      «шт/м3» (бетонные упоры) в закупку материалов не включаются.
+    """
+    result: list[dict[str, Any]] = []
+    dash_parent = None
+    skip_dash = False
+    for i, row in enumerate(so_rows):
+        system = row.get("system")
+        name = re.sub(r"\s+", " ", str(row.get("name") or "")).strip()
+        unit = row.get("unit")
+        if not name:
+            continue
+        nxt = so_rows[i + 1] if i + 1 < len(so_rows) else None
+        same_sys_next = nxt if (nxt and nxt.get("system") == system) else None
+        next_is_dash = bool(same_sys_next and str(same_sys_next.get("name") or "").lstrip().startswith("-"))
+        is_dash = name.lstrip().startswith("-")
+
+        if not is_dash:
+            if next_is_dash:
+                dash_parent = name.rstrip(":")
+                skip_dash = ("грунт" in dash_parent.lower())
+            else:
+                dash_parent = None
+                skip_dash = False
+
+        if is_dash:
+            if dash_parent and not skip_dash and unit in ("м", "м2", "м3", "шт"):
+                tail = re.sub(r"^[-\s*]+", "", name).strip()
+                try:
+                    qty = float(row.get("qty") or 0)
+                except (TypeError, ValueError):
+                    qty = 0.0
+                if qty > 0:
+                    result.append({
+                        "system": system, "pos": row.get("pos"), "page": row.get("page"),
+                        "name": f"{dash_parent} — {tail}", "unit": unit, "quantity": qty,
+                        "note": "",
+                    })
+            continue
+
+        if unit not in ("м", "м2", "м3", "шт"):
+            continue
+        low = name.lower()
+        if "в том числе:" in low or low.startswith("разработка грунта"):
+            continue
+        # Группа однотипных колодцев перед перечнем конкретных колодцев (pos == '-') — берём экземпляры ниже
+        if same_sys_next and same_sys_next.get("pos") == "-" and re.fullmatch(r"\d+(?:\.\d+)*\.?", str(row.get("pos") or "")):
+            continue
+        try:
+            qty = float(row.get("qty") or 0)
+        except (TypeError, ValueError):
+            qty = 0.0
+        if qty <= 0:
+            continue
+        note = str(row.get("note") or "").strip()
+        if re.fullmatch(r"К\d+(?:\.\d+)*", note):
+            note = ""  # марка отдельного колодца не должна раздувать примечание общего материала
+        result.append({
+            "system": system, "pos": row.get("pos"), "page": row.get("page"),
+            "name": name, "unit": unit, "quantity": qty, "note": note,
+        })
+    return result
+
+
 def extract_wells_from_pdf(pdf) -> list[dict[str, Any]]:
     """Ведомость колодцев (лист с колонками DN диаметра и марками К1.x). Использует pdfplumber при наличии."""
     wells = []
@@ -655,6 +727,7 @@ def build_network_plan(pdf_path: str) -> dict[str, Any] | None:
         "version": 1,
         "systems": [systems_info[c] for c in systems_order],
         "wells": wells,
+        "materials": select_so_materials(so_rows),
         "segments": segments,
         "work_items": work_items,
         "warnings": warnings,

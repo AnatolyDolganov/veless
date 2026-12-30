@@ -290,7 +290,7 @@ def revision_for_import(revision_id):
     return record
 
 
-_NETWORK_CACHE_VERSION = 1
+_NETWORK_CACHE_VERSION = 2
 
 
 def network_plan_for_record(record):
@@ -1463,9 +1463,25 @@ def _ensure_network_locations(db, album, loc_specs):
 def prepare(db, album, record, source, options):
     publication = validate_target(db, album, record)
     network_plan = record.get("network_plan")
+    mat_source = source
     if network_plan:
-        # Строки спецификации .СО уже учтены в network_plan — исключаем их из материалов и автоподбора работ.
-        source = [entry for entry in source if entry[1] != TableKind.spec_network]
+        # Сырые строки спецификации .СО исключаем из подбора РАБОТ (иначе трубы и колодцы дублируют
+        # работы плана сетей). В МАТЕРИАЛЫ подаём проверенный закупочный список network_plan["materials"],
+        # где убраны родительские «в том числе:» и повторная сумма песка/грунта.
+        clean_source = [entry for entry in source if entry[1] != TableKind.spec_network]
+        mat_source = list(clean_source)
+        so_table = next((t for t in record.get("tables", []) if t.get("kind") == TableKind.spec_network), {})
+        so_table_id = so_table.get("id")
+        for idx, m in enumerate(network_plan.get("materials") or []):
+            row = {
+                "id": f"net-mat-{idx}", "table_id": so_table_id,
+                "pos": str(m.get("pos") or "-"), "parent_pos": None,
+                "name": m["name"], "unit": m["unit"], "qty": str(m["quantity"]),
+                "note": m.get("note") or "", "element_mark": m.get("system"),
+                "group": Group.none, "verified": True, "uncertain": False, "length_variable": False,
+            }
+            mat_source.append((so_table.get("sheet_no") or 0, TableKind.spec_network, row))
+        source = clean_source
     same_mapping = publication and all(publication.options.get(k) == getattr(options, k)
                                        for k in ("concrete_work_id", "rebar_work_id"))
     user_table = normalized_bindings(options, publication, record)
@@ -1473,7 +1489,7 @@ def prepare(db, album, record, source, options):
     manual = normalized_manual(options, publication, record)
     aux_rules = normalized_auxiliary_rules(options, publication, record)
     default_location = resolve_default_location(db, album, options, publication, record)
-    construction, proposals, excluded = source_rows(source)
+    construction, proposals, excluded = source_rows(mat_source)
     fabrication = shop_positions(source)
     shop_refresh = bool(fabrication and publication and not publication.options.get("shop_positions_synced"))
     specs = work_sources(record, source, proposals, construction)
