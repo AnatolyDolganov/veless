@@ -16,7 +16,8 @@ import { useApp, useLoad, useToast } from '../store';
 import { STATUS_KEYS, useI18n } from '../i18n';
 import { CatalogTranslations, catalogText, useCatalogPack, useCatalogText } from '../catalogTranslations';
 import { useRefs, useWorkerSearch } from '../data';
-import { constructionLabel, ConstructionSelect } from "../components/AlbumConstructions";
+import { constructionLabel, ConstructionCascader, ConstructionSelect } from "../components/AlbumConstructions";
+import LocationSelect from "../components/LocationSelect";
 import { CatalogReviewBadge, CatalogSelect } from "../components/Catalog";
 import { WorkLocation, ReportWorkLocation, placeValue, useWorkLocations } from '../components/WorkLocation';
 import { enqueue, listQueue } from '../offline/queue';
@@ -63,11 +64,12 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
   const format = (value, digits) => new Intl.NumberFormat(lang, { maximumFractionDigits: digits }).format(value);
   const workName = item?.manual_name || localize('work', item?.work_type_id, item?.work_type);
   const empty = {
-    work_type_id: '', mode: 'db', manual_name: '', manual_unit_id: '', construction_id: '', inherits_place: true, section_id: '', album_id: '', zone_id: '', volume: '',
+    work_type_id: '', mode: 'db', manual_name: '', manual_unit_id: '', construction_id: '', location_id: '', inherits_place: true, section_id: '', album_id: '', zone_id: '', volume: '',
     status: 'in_progress', is_hidden: false, hours: '',
     deviation_reason: '', description: '', workers: [], rebar_items: [],
   };
   const [f, setF] = useState(empty);
+  const [catFilter, setCatFilter] = useState('');
   const [pq, setPq] = useState('');
   const [pfound, setPfound] = useState([]);
   const [loadedRebar, setLoadedRebar] = useState(null);
@@ -78,6 +80,7 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
       setF({
         ...empty, inherits_place: item.inherits_place,
         construction_id: item.construction_id || '',
+        location_id: item.location_id || '',
         mode: item.manual_name && !item.work_type_id ? 'manual' : 'db',
         manual_name: item.manual_name || '', manual_unit_id: item.manual_unit_id || '',
         work_type_id: item.work_type_id || '', section_id: item.section_id || '',
@@ -94,15 +97,20 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
           ? [newRebarRow(selectedRebar)] : []),
       });
     } else setF(empty);
-    setPq(''); setPfound([]);
+    setPq(''); setPfound([]); setCatFilter('');
     // eslint-disable-next-line
   }, [open, item, selectedRebar]);
 
   const albumId = f.inherits_place ? reportAlbumId : f.album_id;
   const scopes = constructions.filter((r) => r.album_id === Number(albumId) && !r.is_group);
-  const scopeMissing = !f.construction_id && (!!item?.construction_id || (!item && scopes.length > 0));
   const manual = f.mode === 'manual';
   const wt = !manual && entries.find((w) => w.id === Number(f.work_type_id));
+  const reqConstruction = manual ? false
+    : (wt && wt.requires_construction != null ? !!wt.requires_construction : !!(item && item.construction_id));
+  const scopeMissing = reqConstruction && !f.construction_id;
+  const catChoices = Array.from(new Map(entries.filter((e) => e.category_id || e.category)
+    .map((e) => [String(e.category_id || e.category), e.category_name || e.category])).entries());
+  const visibleEntries = catFilter ? entries.filter((e) => String(e.category_id || e.category) === String(catFilter)) : entries;
   const rebarKg = f.rebar_items.reduce((sum, row) => sum + rebarWeight(row), 0);
   const rebarIncomplete = !manual && f.rebar_items.some((row) => row.position_id
     && !(Number(row.length) > 0 && Number(row.weight_per_meter) > 0));
@@ -147,6 +155,7 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
     const num = (v) => (v === '' || v === null || v === undefined ? null : Number(v));
     return {
       construction_id: Number(f.construction_id) || null,
+      location_id: f.location_id ? Number(f.location_id) : null,
       work_type_id: manual ? null : Number(f.work_type_id),
       manual_name: manual ? f.manual_name.trim() : null,
       manual_unit_id: manual ? Number(f.manual_unit_id) : null,
@@ -214,9 +223,19 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
         </Field>
         {!scrollForm && measures}
       </div>
-      {scopes.length > 0 && <ConstructionSelect label={t('daily.construction')} rows={scopes} value={f.construction_id}
-        onChange={(value) => set('construction_id', value)} allowEmpty={!!item && !item.construction_id} />}
-      {scopeMissing && !scopes.length && <Notice>{t('daily.chooseScope')}</Notice>}
+      <Field label={f.location_id ? 'Место выполнения работ (из справочника мест)' : 'Место выполнения работ (помещение, отметка, участок сети)'}>
+        <LocationSelect value={f.location_id} onChange={(id) => set('location_id', id || '')} />
+      </Field>
+      {(scopes.length > 0 || reqConstruction) && (
+        <ConstructionCascader label={t('daily.construction')} rows={scopes} value={f.construction_id}
+          required={reqConstruction} allowEmpty={!reqConstruction}
+          onChange={(id, row) => setF((p) => ({
+            ...p, construction_id: id || '',
+            location_id: row?.location_id ? row.location_id : p.location_id,
+            album_id: !p.inherits_place && row?.album_id ? row.album_id : p.album_id,
+          }))} />
+      )}
+      {scopeMissing && <Notice kind="warn">Для этого вида работ конструкция обязательна (категория с признаком «Требуется конструкция»). Выберите марку или измените место/вид работ.</Notice>}
       {!manual && catalogState && <CatalogAvailability state={catalogState} />}
       {manual ? <div className="grid cols-2" data-workflow-group>
         <Field label={t('daily.workName')}><Input maxLength={255} value={f.manual_name}
@@ -224,8 +243,17 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
         <Field label={t('daily.unit')}><Select value={f.manual_unit_id} placeholder={t('common.select')} options={refs.units.map((u) => ({ ...u, name: localize('unit', u.id, u.name) }))}
           titleKey="name" onChange={(e) => set('manual_unit_id', e.target.value)} /></Field>
         <Notice>{t('daily.reviewWork')}</Notice>
-      </div> : <CatalogSelect entries={entries} albumId={albumId} scopeId={f.construction_id}
-        value={f.work_type_id} currentLabel={workName} translationKind="work" onChange={(e) => set('work_type_id', e.target.value)} />}
+      </div> : <>
+        {catChoices.length > 1 && <div className="btn-row" style={{ flexWrap: 'wrap', marginBottom: 6 }}>
+          <Btn sm kind={!catFilter ? 'primary' : 'ghost'} type="button" onClick={() => setCatFilter('')}>Все категории</Btn>
+          {catChoices.map(([cid, cname]) => (
+            <Btn key={cid} sm kind={String(catFilter) === cid ? 'primary' : 'ghost'} type="button"
+              onClick={() => setCatFilter(String(catFilter) === cid ? '' : cid)}>{cname}</Btn>
+          ))}
+        </div>}
+        <CatalogSelect entries={visibleEntries} albumId={albumId} scopeId={f.construction_id}
+          value={f.work_type_id} currentLabel={workName} translationKind="work" onChange={(e) => set('work_type_id', e.target.value)} />
+      </>}
       {scrollForm && measures}
       <Field label={t('daily.volumeNote')}>
         <Area value={f.deviation_reason} onChange={(e) => set('deviation_reason', e.target.value)} />
@@ -417,7 +445,7 @@ function ConstructionRebarMaterials({ reportId, work, onOpenRebar }) {
 
 function MaterialModal({ open, onClose, onSave, saving, refs, items, entries, reportAlbumId, reportId, catalogState, constructions, onOpenRebar }) {
   const { t } = useI18n();
-  const empty = { material_id: '', construction_id: '', manual_name: '', mode: 'db', quantity: '', unit_id: '', work_item_id: '', note: '' };
+  const empty = { material_id: '', construction_id: '', location_id: '', manual_name: '', mode: 'db', quantity: '', unit_id: '', work_item_id: '', note: '' };
   const [f, setF] = useState(empty);
   const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
   useEffect(() => { if (open) setF(empty); /* eslint-disable-next-line */ }, [open]);
@@ -432,7 +460,8 @@ function MaterialModal({ open, onClose, onSave, saving, refs, items, entries, re
   const showSpecification = linkedWork?.construction_id && !linkedWork.is_auto && !linkedWork.is_shop
     && (linkedWork.is_rebar || /арматур/i.test(linkedWork.work_type || ''));
   const manualName = f.manual_name.trim();
-  const canSave = (!scopes.length || !!scope) && (f.mode === 'db' ? !!f.material_id : !!manualName && !!f.unit_id);
+  const canSave = (!scopes.length || !!scope || (linkedWork && !linkedWork.construction_id)) && (f.mode === 'db' ? !!f.material_id : !!manualName && !!f.unit_id);
+  const matLocationId = f.location_id || linkedWork?.location_id || '';
   return (
     <Modal mobileScroll open={open} onClose={onClose} title={t('material.shift')} narrow
       footer={(
@@ -441,6 +470,7 @@ function MaterialModal({ open, onClose, onSave, saving, refs, items, entries, re
           <Btn kind="primary" busy={saving} disabled={!canSave}
             onClick={() => onSave({
               construction_id: Number(scope) || null,
+              location_id: matLocationId ? Number(matLocationId) : null,
               material_id: f.mode === 'db' ? Number(f.material_id) : null,
               manual_name: f.mode === 'manual' ? manualName : null,
               quantity: Number(f.quantity || 0),
@@ -455,8 +485,11 @@ function MaterialModal({ open, onClose, onSave, saving, refs, items, entries, re
           {(items || []).map((it) => <option key={it.id} value={it.id}>№{it.no} {it.work_type}</option>)}
         </Select>
       </Field>
-      {scopes.length > 0 && <ConstructionSelect rows={scopes} value={scope}
-        onChange={(value) => setF((p) => ({ ...p, construction_id: value, material_id: '', unit_id: '' }))} />}
+      {scopes.length > 0 && <ConstructionSelect label={scope ? t('daily.construction') : 'Конструкция (необязательно)'} rows={scopes} value={scope}
+        onChange={(value) => setF((p) => ({ ...p, construction_id: value, material_id: '', unit_id: '' }))} allowEmpty={!!linkedWork && !linkedWork.construction_id} />}
+      <Field label="Место расхода материала (необязательно)">
+        <LocationSelect value={matLocationId} onChange={(id) => set('location_id', id || '')} />
+      </Field>
 
       {showSpecification && f.mode === 'db' && <ConstructionRebarMaterials key={linkedWork.id}
         reportId={reportId} work={linkedWork} onOpenRebar={onOpenRebar} />}

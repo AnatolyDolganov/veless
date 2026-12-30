@@ -4,7 +4,7 @@
  * Паспорт площадки и показатели структуры — компактно сверху.
  */
 import { Translate } from '../i18n';
-import React, { useEffect, useId, useState } from 'react';
+import React, { useEffect, useId, useMemo, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { del, download, get, nf, patch, post, put, errText, dmy } from '../api';
 import { useApp, useLoad, useToast } from '../store';
@@ -24,6 +24,9 @@ import AlbumProgressSettings from '../components/AlbumProgressSettings';
 import { albumTotals } from '../albumTotals';
 import { sourceValues, summaryColumns } from '../albumProgressView';
 import { ConstructionForm, ConstructionList, ConstructionSelect } from '../components/AlbumConstructions';
+import GroupedWorkTable from '../components/GroupedWorkTable';
+import LocationSelect, { flattenLocationTree, LOCATION_KIND_LABELS } from '../components/LocationSelect';
+import { groupTotals, normalizeWorkRows } from '../components/groupedWorkRows';
 import NotFound from './NotFound';
 
 const MATERIAL_TOTALS = { ref: 'material_id', name: 'name', plan: 'planned_quantity', actual: 'used_quantity' };
@@ -115,7 +118,7 @@ function MaterialHistory({ stats, compact = false, progress, onSettings, onAddRd
     </Notice>}
     <Table compact rows={pdf ? [...progress.work_rows, ...(history.rebar_shop_total != null ? [{
       id: 'rebar_shop', name: 'Арматура изготовлена (справочно)', unit: 'кг', history_reference: true,
-    }] : [])] : [...materials, ...(progress?.work_rows || [])]}
+    }] : [])] : (progress?.work_rows || [])}
       onRow={toggleRow} rowTriggerInCells renderExpanded={details}
       empty={pdf ? 'Работы ещё не назначены спецификациям РД' : 'Объёмы работ и факт по альбому ещё не внесены'}
       columns={[...columns, ...actions]} />
@@ -160,6 +163,10 @@ export default function Structure() {
   const [sectionForm, setSectionForm] = useState(null); // null | {section?, zone_id?}
   const [albumForm, setAlbumForm] = useState(null);    // null | {album?, section_id?}
   const [siteForm, setSiteForm] = useState(false);
+  const [viewMode, setViewMode] = useState('albums'); // 'albums' — прежнее дерево альбомов, 'places' — по местам
+  const [locationForm, setLocationForm] = useState(null);
+  const [locSearch, setLocSearch] = useState('');
+  const placesTree = useLoad(() => get('/api/work-locations/tree', { search: locSearch.trim() || undefined }), [locSearch], { skip: viewMode !== 'places' });
   const pdfOnly = app.role === 'foreman';
   const compactTree = pdfOnly && mobileScreen;
   const TreeSteps = compactTree ? React.Fragment : ActionSteps;
@@ -312,12 +319,15 @@ export default function Structure() {
     <div>
       <PageHeader title="Древо объекта"
         subtitle={site ? `${site.name} · ${site.code}` : ''}
-        right={canEdit && (
-          <>
+        right={<div className="btn-row">
+          <Btn kind={viewMode === 'places' ? 'primary' : 'ghost'} onClick={() => setViewMode('places')}>По местам</Btn>
+          <Btn kind={viewMode === 'albums' ? 'primary' : 'ghost'} onClick={() => setViewMode('albums')}>По альбомам РД</Btn>
+          {canEdit && viewMode === 'albums' && <>
             <Btn icon="+" onClick={() => setZoneForm({})}>Корневая зона</Btn>
             <Btn kind="primary" icon="+" onClick={() => setSectionForm({})}>Секция</Btn>
-          </>
-        )} />
+          </>}
+          {canEdit && viewMode === 'places' && <Btn kind="primary" icon="+" onClick={() => setLocationForm({ parent_id: null })}>Место</Btn>}
+        </div>} />
 
       <TreeSteps>
       {site && (
@@ -340,7 +350,28 @@ export default function Structure() {
           sub="конечные листики древа" />
       </div>}
 
-      <Card title="Древо объекта"
+      {viewMode === 'places' && <Card title="Места выполнения работ"
+        subtitle="Отметки, помещения, участки и участки сетей. Альбомы РД — документы-источники, отдельным списком ниже."
+        right={canEdit && <Btn sm kind="primary" icon="+" onClick={() => setLocationForm({ parent_id: null })}>Добавить место</Btn>}>
+        <Field label="Поиск по месту (номер помещения, отметка, колодец)">
+          <Input value={locSearch} onChange={(e) => setLocSearch(e.target.value)} placeholder="Например 101, -0.050, КОЛ-12" />
+        </Field>
+        {placesTree.loading ? <Loading /> : placesTree.error ? <Notice kind="err">{errText(placesTree.error)}</Notice> : (
+          (placesTree.data?.items || []).length
+            ? <ul className="object-tree">{(placesTree.data?.items || []).map((n) => renderPlaceNode(n, placesTree, canEdit, setLocationForm))}</ul>
+            : <Notice kind="info">Места пока не заведены.{canEdit ? ' Добавьте первое место кнопкой «Добавить место».' : ''}</Notice>
+        )}
+        <details style={{ marginTop: 12 }}>
+          <summary><b>Альбомы РД (документы-источники)</b> — перейти в карточку документа</summary>
+          <div className="pill-list" style={{ marginTop: 8 }}>
+            {collectAlbums(data.tree || []).map((a) => (
+              <Link key={a.id} className="chip" to={`/structure/albums/${a.id}`}>{a.code || a.name}</Link>
+            ))}
+          </div>
+        </details>
+      </Card>}
+
+      {viewMode === 'albums' && <Card title="Древо объекта"
         subtitle={compactTree ? 'Откройте ветку и выберите альбом.' : pdfOnly ? 'Выберите альбом и скачайте актуальный PDF.' : 'Объект → блоки/зоны → секции → альбомы РД. Альбом — конечный листик ветки: клик открывает ведомость объёмов работ.'}>
         {mobile && !compactTree ? (mobileNodes.length ? <RecordPages label="Древо объекта"
           items={mobileNodes}
@@ -358,7 +389,18 @@ export default function Structure() {
             <ul className="object-tree">{data.unattached.map((node) => renderNode(node))}</ul>
           </div>
         )}
-      </Card>
+      </Card>}
+
+      {locationForm && site && (
+        <LocationForm item={locationForm.item} parentId={locationForm.parent_id} siteId={site.id} sections={sections} zones={zones}
+          onClose={() => setLocationForm(null)}
+          onSave={async (body) => {
+            if (locationForm.item) await mutate(() => patch(`/api/work-locations/${locationForm.item.id}`, body), 'Место обновлено');
+            else await mutate(() => post('/api/work-locations', body), 'Место создано');
+            setLocationForm(null);
+            placesTree.reload();
+          }} />
+      )}
 
       </TreeSteps>
 
@@ -455,7 +497,25 @@ function AlbumContent({ albumId, section }) {
       requestAnimationFrame(() => document.getElementById(location.hash.slice(1))?.scrollIntoView({ block: 'start' }));
     }
   }, [d, overview, mobile, location.hash]);
-  const workTypes = useLoad(() => get('/api/refs/work-types', { active: true, limit: 300 }), [canEdit], { skip: !canEdit });
+  const workTypes = useLoad(() => get('/api/refs/work-types', { active: true, limit: 1000 }), []);
+  const allLocations = useLoad(() => get('/api/work-locations', { active: true }), []);
+  const [sourcesModal, setSourcesModal] = useState(null);
+  const [fWCategory, setFWCategory] = useState('');
+  const [fWType, setFWType] = useState('');
+  const [fWQ, setFWQ] = useState('');
+  const [overviewMaterialsOpen, setOverviewMaterialsOpen] = useState(false);
+  const categoryByWorkType = useMemo(() => {
+    const m = {};
+    (workTypes.data?.items || []).forEach((w) => {
+      m[w.id] = { category_name: w.category_name || w.category || 'Без категории', category_id: w.category_id };
+    });
+    return m;
+  }, [workTypes.data]);
+  const locationById = useMemo(() => {
+    const m = {};
+    (allLocations.data?.items || []).forEach((l) => { m[l.id] = l.label || l.name; });
+    return m;
+  }, [allLocations.data]);
 
   const mutate = async (fn, okText) => {
     try { await fn(); toast(okText, 'ok'); load(); }
@@ -500,6 +560,43 @@ function AlbumContent({ albumId, section }) {
     ref: 'work_type_id', name: 'work_type', plan: 'planned_volume', actual: 'fact_volume',
   }).map((r) => ({ ...r, percent: r.planned_volume > 0 ? r.fact_volume / r.planned_volume * 100 : null }));
   const constructions = d.constructions || [];
+  const openSources = async (workItemId, title) => {
+    if (!workItemId) return;
+    setSourcesModal({ title, loading: true, items: [] });
+    try {
+      const res = await get(`/api/work-items/${workItemId}/sources`);
+      setSourcesModal({ title, items: Array.isArray(res) ? res : (res?.items || []), loading: false });
+    } catch (e) {
+      setSourcesModal({ title, error: errText(e), items: [], loading: false });
+    }
+  };
+  const normWorks = normalizeWorkRows(workRows, categoryByWorkType);
+  const optUniq = (arr) => Array.from(new Map(arr.filter(([id]) => id != null && id !== '').map(([id, label]) => [String(id), label])).entries())
+    .map(([id, title]) => ({ id, title })).sort((a, b) => String(a.title).localeCompare(String(b.title), 'ru'));
+  const wCatOpts = optUniq(normWorks.map((r) => [r.categoryId || r.categoryName, r.categoryName]));
+  const wTypeOpts = optUniq(normWorks.map((r) => [r.typeId || r.typeName, r.typeName]));
+  const filteredWorkRows = workRows.filter((r, i) => {
+    const n = normWorks[i];
+    if (fWCategory && String(n.categoryId || n.categoryName) !== String(fWCategory)) return false;
+    if (fWType && String(n.typeId || n.typeName) !== String(fWType)) return false;
+    if (fWQ.trim()) {
+      const hay = `${r.work_type || ''} ${r.construction?.designation || ''} ${r.location_label || ''} ${n.categoryName}`.toLowerCase();
+      if (!hay.includes(fWQ.trim().toLowerCase())) return false;
+    }
+    return true;
+  });
+  const renderWorkActions = (r) => (
+    <span className="btn-row" style={{ flexWrap: 'wrap' }}>
+      {r.id && <Btn sm kind="ghost" onClick={() => openSources(r.id, `${r.work_type}${r.construction?.designation ? ` · ${r.construction.designation}` : ''}`)}>Источники</Btn>}
+      {canEdit && d.is_active && !r.read_only && (
+        <>
+          <Btn sm onClick={() => setItemForm({ item: r })}><Translate id="common.edit" /></Btn>
+          <Btn sm kind="ghost" onClick={() => window.confirm('Удалить позицию ведомости?')
+            && mutate(() => del(`/api/work-places/album-work-items/${r.id}`), 'Позиция удалена')}><Translate id="common.delete" /></Btn>
+        </>
+      )}
+    </span>
+  );
   const base = `/api/work-places/albums/${albumId}`;
   const scopeColumns = [
     { key: 'construction_name', title: 'Наименование конструкции',
@@ -541,6 +638,13 @@ function AlbumContent({ albumId, section }) {
         <Btn sm onClick={openImport}>Открыть импорт РД</Btn>
       </Notice>}
       {overview && <section id="album-progress" aria-label="Прогресс по альбому">
+        <div className="card flat" style={{ marginBottom: 10 }}>
+          <div className="spread" style={{ alignItems: 'center', flexWrap: 'wrap' }}>
+            <span className="small"><b>Источник проектных объёмов:</b> альбом {d.code}
+              {(d.progress?.pdf_revision || d.rd_pdf_revision) ? `, рев. ${d.progress?.pdf_revision || d.rd_pdf_revision}` : ''} · PDF</span>
+            {d.has_rd_pdf !== false && <Btn sm onClick={() => download(`/api/work-places/albums/${albumId}/rd-pdf`, undefined, `${d.code}.pdf`).catch((e) => toast(errText(e), 'err'))}>Скачать PDF</Btn>}
+          </div>
+        </div>
         <MaterialHistory stats={d.excel_history} progress={d.progress}
           onEditWork={canEdit && d.is_active ? editProgressWork : undefined}
           onOpenHistory={canEdit && d.is_active ? () => {
@@ -550,6 +654,27 @@ function AlbumContent({ albumId, section }) {
           onRemoveWork={canEdit && d.is_active ? removeProgressWork : undefined}
           onSettings={canEdit && d.is_active && d.progress ? () => setProgressOpen(true) : undefined}
           onAddRdWorks={canEdit && d.is_active ? () => setOpenRdWorks(true) : undefined} />
+        <div className="card" style={{ marginTop: 12 }}>
+          <h3 style={{ marginTop: 0 }}>Работы (проект / факт)</h3>
+          <GroupedWorkTable rows={d.progress?.work_rows?.length ? d.progress.work_rows : workRows}
+            categoryByWorkType={categoryByWorkType}
+            renderActions={renderWorkActions}
+            empty="Позиций работ пока нет" />
+        </div>
+        <div className="card" style={{ marginTop: 12 }}>
+          <div className="spread">
+            <button type="button" aria-expanded={overviewMaterialsOpen} onClick={() => setOverviewMaterialsOpen((v) => !v)}
+              style={{ background: 'none', border: 0, cursor: 'pointer', font: 'inherit', padding: 0 }}>
+              <h3 style={{ margin: 0, display: 'inline' }}>{overviewMaterialsOpen ? '▾' : '▸'} Материалы (потребность / расход)</h3>
+            </button>
+            <Link className="small" to={`${albumPath}/materials`}>Все материалы и правка →</Link>
+          </div>
+          {overviewMaterialsOpen && <Table compact rows={materialRows} empty="Материалов пока нет" columns={[
+            { key: 'name', title: 'Материал' }, { key: 'unit', title: 'Ед.' },
+            { key: 'planned_quantity', title: 'Потребность по РД', num: true, render: (r) => r.planned_quantity == null ? '—' : nf(r.planned_quantity, 3) },
+            { key: 'used_quantity', title: 'Расход', num: true, render: (r) => nf(r.used_quantity || 0, 3) },
+          ]} />}
+        </div>
       </section>}
       {overview && historyOpen && canEdit && <section id="album-excel-history" className="card" aria-label="Строки Excel">
         <div className="spread"><h2>Строки Excel по альбому</h2><Btn sm onClick={() => setHistoryOpen(false)}>Свернуть</Btn></div>
@@ -573,28 +698,20 @@ function AlbumContent({ albumId, section }) {
             <Btn sm onClick={() => setImportOpen(true)}>{hasPdfPlan ? 'Сверить ведомость Excel' : 'Импорт из Excel'}</Btn>
           </div>}
         </header>
+      <div className="filters" style={{ flexWrap: 'wrap', margin: '8px 0' }}>
+        <Field label="Категория работ"><Select value={fWCategory} placeholder="Все" options={wCatOpts} onChange={(e) => setFWCategory(e.target.value)} /></Field>
+        <Field label="Тип конструкции"><Select value={fWType} placeholder="Все" options={wTypeOpts} onChange={(e) => setFWType(e.target.value)} /></Field>
+        <Field label="Поиск" className="grow"><Input value={fWQ} onChange={(e) => setFWQ(e.target.value)} placeholder="Марка, работа, место…" /></Field>
+        {(fWCategory || fWType || fWQ) && <Btn sm kind="ghost" onClick={() => { setFWCategory(''); setFWType(''); setFWQ(''); }}>Сбросить</Btn>}
+      </div>
       <Btn sm onClick={() => setShowWorkDetails((prev) => !prev)}>
         {showWorkDetails ? 'Свод по видам работ' : 'Детализация работ по конструкциям'}
       </Btn>
-      <Table compact rows={boq} empty="Позиций пока нет — добавьте виды работ и объёмы." columns={[
-        { key: 'work_type', title: 'Вид работы', render: (r) => (<span>{r.work_type}{showWorkDetails && r.note ? <div className="tiny muted">{r.note}</div> : null}</span>) },
-        ...(showWorkDetails ? scopeColumns : []),
-        { key: 'unit', title: 'Ед.', render: (r) => r.unit || '—' },
-        { key: 'planned_volume', title: hasPdfPlan ? 'Объём работ по РД' : 'Объём по ведомости', num: true, render: (r) => r.planned_volume == null ? '—' : nf(r.planned_volume, 2) },
-        { key: 'fact_volume', title: 'Факт', num: true, render: (r) => nf(r.fact_volume, 2) },
-        { key: 'percent', title: '%', num: true, render: (r) => (r.percent == null ? '—'
-          : <Badge kind={r.percent >= 100 ? 'ok' : (r.percent >= 50 ? 'info' : 'warn')}>{nf(r.percent, 0)}%</Badge>) },
-        showWorkDetails && canEdit && d.is_active && { key: 'act', title: 'Действия', render: (r) => r.read_only ? null : (
-          <span className="btn-row">
-            <Btn sm onClick={() => setItemForm({ item: r })}><Translate id="common.edit" /></Btn>
-            <Btn sm kind="ghost" onClick={() => window.confirm('Удалить позицию ведомости?')
-              && mutate(() => del(`/api/work-places/album-work-items/${r.id}`), 'Позиция удалена')}><Translate id="common.delete" /></Btn>
-          </span>
-        ) },
-      ].filter(Boolean)} />
+      {showWorkDetails
+        ? <GroupedWorkTable rows={filteredWorkRows} categoryByWorkType={categoryByWorkType} renderActions={renderWorkActions} empty="Позиций пока нет — добавьте виды работ и объёмы." />
+        : <CategoryWorkSummary rows={filteredWorkRows} categoryByWorkType={categoryByWorkType} renderActions={renderWorkActions} />}
       <div className="small muted" style={{ marginTop: 6 }}>
-        Позиций: {boq.length}.
-        {showWorkDetails ? ' Факт показан по альбому, виду работ и конструкции.' : ' Суммы по видам работ и единицам для позиций ведомости.'}
+        Позиций в выборке: {filteredWorkRows.length}. Подытоги выводятся раздельно по единицам измерения.
       </div>
 
       </section>}
@@ -626,7 +743,7 @@ function AlbumContent({ albumId, section }) {
 
       {overview && <section id="album-constructions" className="card album-section" aria-labelledby="album-constructions-title">
         <header className="spread album-section-header">
-          <div><h2 id="album-constructions-title">Конструкции</h2><p>Материалы по конструкциям</p></div>
+          <div><h2 id="album-constructions-title">Конструкции</h2><p>Тип → семейство марки → марка: проект и факт работ, отдельно материалы</p></div>
           {canEdit && d.is_active && <div className="btn-row">
             <Btn sm kind="primary" icon="+" onClick={() => setConstructionForm({})}>Добавить конструкцию</Btn>
             <Btn sm icon="+" disabled={constructions.filter((r) => !r.is_group).length < 2}
@@ -634,7 +751,9 @@ function AlbumContent({ albumId, section }) {
             <Btn sm onClick={() => setImportOpen(true)}>{hasPdfPlan ? 'Сверить ведомость Excel' : 'Импорт из Excel'}</Btn>
           </div>}
         </header>
-        <ConstructionList rows={constructions} materialsFor={(r) => albumTotals(byConstruction.get(r.id) || [], MATERIAL_TOTALS)}
+        <ConstructionHierarchy rows={constructions} workRows={workRows}
+          materialsFor={(r) => albumTotals(byConstruction.get(r.id) || [], MATERIAL_TOTALS)}
+          locationById={locationById}
           canEdit={canEdit && d.is_active} onEdit={setConstructionForm} onDelete={(r) =>
             mutate(() => del(`${base}/constructions/${r.id}`), 'Конструкция удалена')} />
       </section>}
@@ -680,6 +799,7 @@ function AlbumContent({ albumId, section }) {
           toast('Сохранено', 'ok');
           load();
         }} />}
+      {sourcesModal && <SourcesModal state={sourcesModal} onClose={() => setSourcesModal(null)} />}
       {materialForm && <AlbumMaterialForm item={materialForm} constructions={constructions} onClose={() => setMaterialForm(null)}
         onSave={async (body) => {
           await put(`/api/work-places/albums/${albumId}/materials`, body);
@@ -798,6 +918,7 @@ function BoqItemForm({ open, onClose, onSave, fromRd, item, workTypes, construct
     note: (item && item.note) || '',
     sort_order: (item && item.sort_order) || 0,
     is_active: item ? item.is_active !== false : true,
+    location_id: item?.location_id || null,
   });
   const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
   const savedWork = item && !workTypes.some((w) => w.id === item.work_type_id)
@@ -809,14 +930,14 @@ function BoqItemForm({ open, onClose, onSave, fromRd, item, workTypes, construct
       footer={(
         <>
           <Btn kind="ghost" onClick={onClose}><Translate id="common.cancel" /></Btn>
-          <Btn kind="primary" busy={busy} disabled={!(createRef ? validReference(draft) : f.work_type_id)
-            || (!f.construction_id && (!item || !!item.construction_id))} onClick={async () => {
+          <Btn kind="primary" busy={busy} disabled={!(createRef ? validReference(draft) : f.work_type_id)} onClick={async () => {
               setBusy(true); setError('');
               try {
                 await onSave({
                   work_type_id: createRef ? null : Number(f.work_type_id),
                   ...(createRef ? { reference: referencePayload(draft) } : {}),
                   construction_id: Number(f.construction_id) || null,
+                  location_id: f.location_id ? Number(f.location_id) : null,
                   unit_id: createRef ? Number(draft.unit_id)
                     : item && String(item.work_type_id) === String(f.work_type_id) ? item.unit_id : wt?.unit_id || null,
                   planned_volume: Number(f.planned_volume || 0),
@@ -839,9 +960,11 @@ function BoqItemForm({ open, onClose, onSave, fromRd, item, workTypes, construct
           ))}
         </Select>
       </Field>}
-      <ConstructionSelect label="Конструкция" rows={constructions} value={f.construction_id}
-        onChange={(value) => set('construction_id', value)} allowEmpty={!!item && !item.construction_id} />
-      {!constructions.length && <Notice>Добавьте конструкцию во вкладке «Конструкции».</Notice>}
+      <ConstructionSelect rows={constructions} value={f.construction_id}
+        onChange={(value) => set('construction_id', value)} allowEmpty label="Конструкция (необязательно)" />
+      <Field label="Место выполнения работ">
+        <LocationSelect value={f.location_id} onChange={(id) => set('location_id', id)} />
+      </Field>
       <div className="grid cols-2">
         <Field label={fromRd ? "Объём работ по РД" : "Объём по ведомости"}><Num value={f.planned_volume} onChange={(e) => set('planned_volume', e.target.value)} /></Field>
         <Field label="Порядок"><Num value={f.sort_order} onChange={(e) => set('sort_order', e.target.value)} /></Field>
@@ -1025,5 +1148,208 @@ function SiteForm({ open, onClose, onSave, site }) {
       <Field label="Описание"><Area rows={3} value={f.description} onChange={(e) => set('description', e.target.value)} /></Field>
       <Check checked={f.is_active} onChange={(e) => set('is_active', e.target.checked)}>Объект активен</Check>
     </Modal>
+  );
+}
+
+/* ---------------- Вспомогательные компоненты Задачи 5 ---------------- */
+
+function collectAlbums(nodes) {
+  const out = [];
+  const walk = (list) => (list || []).forEach((n) => {
+    if (n.type === 'album') out.push(n);
+    walk(n.children);
+  });
+  walk(nodes);
+  return out;
+}
+
+function renderPlaceNode(n, placesTree, canEdit, setLocationForm) {
+  const kids = n.children || [];
+  const remove = async () => {
+    if (!window.confirm(`Удалить место «${n.label || n.name}»? Связанные факты не удаляются.`)) return;
+    try { await del(`/api/work-locations/${n.id}`); placesTree.reload(); }
+    catch (e) { window.alert(errText(e)); placesTree.reload(); }
+  };
+  return (
+    <li key={n.id}>
+      <div className="object-tree-node section">
+        <Badge kind="brand">{LOCATION_KIND_LABELS[n.kind] || n.kind}</Badge>
+        <b>{n.label || n.name}</b>
+        {n.code && <Badge>{n.code}</Badge>}
+        {n.elevation_label && <span className="tiny muted">отм. {n.elevation_label}</span>}
+        {(n.point_from || n.point_to) && <span className="tiny muted">{[n.point_from, n.point_to].filter(Boolean).join(' → ')}</span>}
+        {canEdit && (
+          <span className="btn-row" style={{ marginLeft: 'auto' }}>
+            <Btn sm onClick={() => setLocationForm({ parent_id: n.id })}>+ вложенное</Btn>
+            <Btn sm kind="ghost" onClick={() => setLocationForm({ item: n })}>✎</Btn>
+            <Btn sm kind="ghost" onClick={remove}>✕</Btn>
+          </span>
+        )}
+      </div>
+      {kids.length > 0 && <ul>{kids.map((c) => renderPlaceNode(c, placesTree, canEdit, setLocationForm))}</ul>}
+    </li>
+  );
+}
+
+function LocationForm({ item = {}, parentId = null, siteId, sections = [], onClose, onSave }) {
+  const [f, setF] = useState({
+    kind: item.kind || (item.parent_id || parentId ? 'room' : 'level'),
+    name: item.name || '', code: item.code || '', elevation_label: item.elevation_label || '',
+    axes: item.axes || '', section_id: item.section_id || '',
+    system_label: item.system_label || '', point_from: item.point_from || '', point_to: item.point_to || '',
+  });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
+  const save = async () => {
+    setBusy(true); setError('');
+    try {
+      await onSave({
+        kind: f.kind, name: f.name.trim(), site_id: Number(siteId),
+        code: f.code.trim() || null, elevation_label: f.elevation_label.trim() || null,
+        axes: f.axes.trim() || null, section_id: f.section_id ? Number(f.section_id) : (item.section_id || null),
+        parent_id: item ? item.parent_id : (parentId || null),
+        system_label: f.kind === 'network_segment' ? (f.system_label.trim() || null) : (f.system_label.trim() || null),
+        point_from: f.kind === 'network_segment' ? (f.point_from.trim() || null) : null,
+        point_to: f.kind === 'network_segment' ? (f.point_to.trim() || null) : null,
+      });
+    } catch (e) { setError(errText(e)); setBusy(false); }
+  };
+  return (
+    <Modal open onClose={busy ? undefined : onClose} title={item?.id ? 'Изменить место' : 'Новое место выполнения работ'}
+      footer={<><Btn kind="ghost" onClick={onClose}><Translate id="common.cancel" /></Btn>
+        <Btn kind="primary" busy={busy} disabled={!f.name.trim()} onClick={save}><Translate id="common.save" /></Btn></>}>
+      {error && <Notice kind="err">{error}</Notice>}
+      <Field label="Вид места">
+        <Select value={f.kind} onChange={(e) => set('kind', e.target.value)}>
+          {Object.entries(LOCATION_KIND_LABELS).map(([k, title]) => <option key={k} value={k}>{title}</option>)}
+        </Select>
+      </Field>
+      <Field label="Название *"><Input value={f.name} onChange={(e) => set('name', e.target.value)} placeholder={f.kind === 'network_segment' ? 'Участок сети К1' : 'Помещение 101 / отметка -0.050'} /></Field>
+      <div className="grid cols-2">
+        <Field label="Код (номер помещения)"><Input value={f.code} onChange={(e) => set('code', e.target.value)} /></Field>
+        <Field label="Отметка"><Input value={f.elevation_label} onChange={(e) => set('elevation_label', e.target.value)} placeholder="-0.050" /></Field>
+      </div>
+      <Field label="Оси / участок"><Input value={f.axes} onChange={(e) => set('axes', e.target.value)} placeholder="А–Д / 1–5" /></Field>
+      <Field label="Секция">
+        <Select value={f.section_id} placeholder="— без секции —" options={sections} titleKey="name" onChange={(e) => set('section_id', e.target.value)} />
+      </Field>
+      {f.kind === 'network_segment' && <>
+        <Field label="Система"><Input value={f.system_label} onChange={(e) => set('system_label', e.target.value)} placeholder="К1, В1, НВК" /></Field>
+        <div className="grid cols-2">
+          <Field label="От точки (колодца, ПК)"><Input value={f.point_from} onChange={(e) => set('point_from', e.target.value)} placeholder="КОЛ-12" /></Field>
+          <Field label="До точки"><Input value={f.point_to} onChange={(e) => set('point_to', e.target.value)} placeholder="КОЛ-13" /></Field>
+        </div>
+      </>}
+    </Modal>
+  );
+}
+
+function SourcesModal({ state, onClose }) {
+  return (
+    <Modal open onClose={onClose} title={`Источники объёмов: ${state.title || ''}`} wide
+      footer={<Btn kind="ghost" onClick={onClose}>Закрыть</Btn>}>
+      {state.loading && <Loading />}
+      {state.error && <Notice kind="err">{state.error}</Notice>}
+      {!state.loading && !state.error && (
+        <Table compact rows={state.items || []} empty="Источники не найдены" columns={[
+          { key: 'origin', title: 'Источник', render: (r) => <Badge kind={r.origin === 'pdf' ? 'ok' : r.origin === 'excel' ? 'info' : 'brand'}>{r.origin}</Badge> },
+          { key: 'amount', title: 'Вклад в объём', num: true, render: (r) => nf(r.amount, 3) },
+          { key: 'overlap', title: 'Статус', render: (r) => r.is_overlap ? <Badge kind="warn">пересечение, не суммируется</Badge> : 'учитывается' },
+          { key: 'src', title: 'Лист / строка / правило', render: (r) => [
+            r.album_id ? `альбом #${r.album_id}` : null,
+            r.sheet_no != null ? `лист ${r.sheet_no}` : null,
+            r.source_row_id ? `стр. ${r.source_row_id}` : null,
+            r.excel_row_id ? `Excel #${r.excel_row_id}` : null,
+            r.rule_id ? `правило #${r.rule_id}` : null,
+          ].filter(Boolean).join(' · ') || '—' },
+        ]} />
+      )}
+    </Modal>
+  );
+}
+
+function CategoryWorkSummary({ rows, categoryByWorkType, renderActions }) {
+  const norm = normalizeWorkRows(rows, categoryByWorkType);
+  const cats = new Map();
+  norm.forEach((r) => {
+    if (!cats.has(r.categoryName)) cats.set(r.categoryName, []);
+    cats.get(r.categoryName).push(r);
+  });
+  return (
+    <div className="table-wrap" style={{ marginTop: 8 }}>
+      <table className="data compact">
+        <thead><tr><th>Категория / Вид работ</th><th>Ед.</th><th className="num">План</th><th className="num">Факт</th><th className="num">Остаток</th><th /></tr></thead>
+        <tbody>
+          {Array.from(cats.entries()).sort(([a], [b]) => a.localeCompare(b, 'ru')).map(([cat, list]) => {
+            const wtMap = new Map();
+            list.forEach((r) => {
+              const k = `${r.workType}|${r.unit}`;
+              if (!wtMap.has(k)) wtMap.set(k, { ...r, plan: 0, fact: 0 });
+              const acc = wtMap.get(k); acc.plan += r.plan; acc.fact += r.fact;
+            });
+            const t = groupTotals(list);
+            return (
+              <React.Fragment key={cat}>
+                <tr style={{ background: 'rgba(31,59,87,.07)', fontWeight: 650 }}>
+                  <td>{cat}</td><td>{t.byUnit.map((u) => u.unit).filter(Boolean).join(', ')}</td>
+                  <td className="num">{t.planText}</td><td className="num">{t.factText}</td><td className="num">{t.remainingText}</td><td />
+                </tr>
+                {Array.from(wtMap.values()).sort((a, b) => a.workType.localeCompare(b.workType, 'ru')).map((w) => (
+                  <tr key={`${cat}-${w.workType}-${w.unit}`}>
+                    <td style={{ paddingLeft: 20 }}>{w.workType}</td><td>{w.unit}</td>
+                    <td className="num">{nf(w.plan, 3)}</td><td className="num">{nf(w.fact, 3)}</td><td className="num">{nf(w.plan - w.fact, 3)}</td>
+                    <td>{renderActions && renderActions({ ...w.raw, work_type: w.workType, unit: w.unit })}</td>
+                  </tr>
+                ))}
+              </React.Fragment>
+            );
+          })}
+          {!norm.length && <tr><td colSpan={6}>Позиций пока нет</td></tr>}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function ConstructionHierarchy({ rows, workRows, materialsFor, canEdit, onEdit, onDelete, locationById }) {
+  const leafRows = rows.filter((r) => !r.is_group);
+  const groupRows = rows.filter((r) => r.is_group);
+  const types = new Map();
+  leafRows.forEach((r) => {
+    const t = r.construction_type ? (typeof r.construction_type === 'object' ? r.construction_type.name : r.construction_type) : 'Без типа';
+    if (!types.has(t)) types.set(t, new Map());
+    const fams = types.get(t);
+    const f = r.family_key || r.designation;
+    if (!fams.has(f)) fams.set(f, []);
+    fams.get(f).push(r);
+  });
+  const worksFor = (c) => {
+    const ids = new Set(c.is_group ? (c.member_ids || []) : [c.id]);
+    return workRows.filter((w) => ids.has(w.construction_id));
+  };
+  return (
+    <div>
+      {!rows.length && <Notice>Конструкции ещё не добавлены.</Notice>}
+      {Array.from(types.entries()).sort(([a], [b]) => a.localeCompare(b, 'ru')).map(([typeName, fams]) => (
+        <details key={typeName} open className="album-extra" style={{ marginBottom: 8 }}>
+          <summary><b>{typeName}</b> <span className="tiny muted">(семейств: {fams.size}, марок: {Array.from(fams.values()).reduce((s, l) => s + l.length, 0)})</span></summary>
+          {Array.from(fams.entries()).sort(([a], [b]) => a.localeCompare(b, 'ru')).map(([famKey, famRows]) => (
+            <details key={famKey} open style={{ margin: '6px 0 6px 14px' }}>
+              <summary style={{ cursor: 'pointer' }}><b>Семейство {famKey}</b> <span className="tiny muted">(марок: {famRows.length})</span></summary>
+              <ConstructionList rows={famRows} materialsFor={materialsFor} worksFor={worksFor} locationById={locationById}
+                canEdit={canEdit} onEdit={onEdit} onDelete={onDelete} />
+            </details>
+          ))}
+        </details>
+      ))}
+      {groupRows.length > 0 && (
+        <div style={{ marginTop: 12 }}>
+          <div className="small muted" style={{ marginBottom: 6, fontWeight: 650 }}>Ручные группы конструкций</div>
+          <ConstructionList rows={groupRows} materialsFor={materialsFor} worksFor={worksFor} locationById={locationById}
+            canEdit={canEdit} onEdit={onEdit} onDelete={onDelete} />
+        </div>
+      )}
+    </div>
   );
 }

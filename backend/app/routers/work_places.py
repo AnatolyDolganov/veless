@@ -1137,7 +1137,8 @@ def add_boq_item(aid: int, payload: AlbumWorkCreate, request: Request, db: DbDep
     it = AlbumWorkItem(album_id=aid, work_type_id=wt.id, construction_id=payload.construction_id,
                        unit_id=payload.unit_id or wt.unit_id,
                        planned_volume=payload.planned_volume, note=payload.note,
-                       sort_order=payload.sort_order, is_active=payload.is_active)
+                       sort_order=payload.sort_order, is_active=payload.is_active,
+                       location_id=payload.location_id)
     db.add(it)
     db.flush()
     write_audit(db, action="album_boq_create", user=admin, request=request,
@@ -1181,6 +1182,8 @@ def update_boq_item(iid: int, payload: AlbumWorkItemIn, request: Request, db: Db
     it.note = payload.note
     it.sort_order = payload.sort_order
     it.is_active = payload.is_active
+    if "location_id" in payload.model_fields_set:
+        it.location_id = payload.location_id
     db.commit()
     db.refresh(it)
     write_audit(db, action="album_boq_update", user=admin, request=request,

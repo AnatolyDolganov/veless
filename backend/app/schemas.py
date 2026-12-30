@@ -197,6 +197,7 @@ class AlbumWorkItemIn(BaseModel):
     note: str | None = None
     sort_order: int = 0
     is_active: bool = True
+    location_id: int | None = None
 
 
 class AlbumReferenceIn(BaseModel):

@@ -18,6 +18,7 @@ const LABELS = {
   machinery_type_id: 'Тип техники', position_id: 'Должность', category_id: 'Категория вида работ',
   diameter: 'Диаметр', grade: 'Класс', weight_per_meter: 'кг/м',
   plate_number: 'Гос. номер', model: 'Марка', full_name: 'ФИО',
+  requires_construction: 'Требует конструкцию', sort_order: 'Порядок',
 };
 
 const STAFF_META = {
@@ -31,7 +32,7 @@ const META = {
   positions: { text: ['name', 'kind'], bool: ['is_active'] },
   specialities: { text: ['name', 'code'], bool: ['is_active'] },
   units: { text: ['name', 'code'], bool: ['is_active'] },
-  'work-type-categories': { text: ['name'], bool: ['is_active'] },
+  'work-type-categories': { text: ['name', 'code'], num: ['sort_order'], bool: ['is_active', 'requires_construction'] },
   'work-types': {
     text: ['name', 'code'], bool: ['is_hidden', 'is_active'],
     fk: { category_id: 'work-type-categories', unit_id: 'units' },
@@ -53,6 +54,10 @@ const DISPLAY = {
   machinery_type_id: 'type', position_id: 'position', category_id: 'category',
 };
 const PAGE = 100;
+const CUSTOM_SECTIONS = {
+  '__construction-types': { title: 'Типы конструкций', subtitle: 'Справочник типов (подготовка, фундамент, колонна, балка, стена, плита и т.д.) — основа связки «Конструкция = Тип + Марка»' },
+  '__rd-work-rules': { title: 'Правила переноса РД в работы', subtitle: 'Правила автоматического создания видов работ и привязок к типам конструкций при импорте альбомов РД (PDF / Excel)' },
+};
 
 export default function Refs() {
   const { toast } = useToast();
@@ -71,13 +76,14 @@ export default function Refs() {
   const [orgId, setOrgId] = useState('');
   const staff = resource === 'workers' || resource === 'itr';
   const meta = META[resource] || { text: [], bool: [] };
+  const custom = CUSTOM_SECTIONS[resource] || null;
 
   const list = useLoad(() => get(`/api/refs/${resource}`, {
     search, limit: PAGE, offset,
     active: active === '' ? undefined : active === 'true',
     staff_kind: resource === 'workers' ? 'worker' : undefined,
     organization_id: staff && orgId ? orgId : undefined,
-  }), [resource, search, active, offset, orgId]);
+  }), [resource, search, active, offset, orgId], { skip: !!custom });
 
   const lookup = resource === 'work-types' ? 'work-type-categories'
     : (resource === 'machinery' ? 'machinery-types' : null);
@@ -137,7 +143,7 @@ export default function Refs() {
   return (
     <div>
       <PageHeader title="Справочники" subtitle="Каталог нормативно-справочной информации объекта"
-        right={(
+        right={custom ? null : (
           <>
             <Btn kind="ghost" icon="⟳" onClick={() => { list.reload(); catalog.reload(); if (lookup) related.reload(); }}><Translate id="common.refresh" /></Btn>
             {canEdit && <Btn kind="primary" icon="+" onClick={() => setForm({})}>Добавить запись</Btn>}
@@ -145,9 +151,9 @@ export default function Refs() {
         )} />
 
       <div className="grid cols-4" style={{ marginBottom: 12 }}>
-        <Kpi label="Справочников" value={(catalog.data && catalog.data.items || []).length} />
-        <Kpi label="Текущий" value={(catalog.data && (catalog.data.items.find((c) => c.key === resource) || {}).title) || resource} />
-        <Kpi label="Записей" value={data ? nf(data.total, 0) : '—'} sub={`показано ${items.length}`} />
+        <Kpi label="Справочников" value={(catalog.data && catalog.data.items || []).length + 2} />
+        <Kpi label="Текущий" value={custom ? custom.title : ((catalog.data && (catalog.data.items.find((c) => c.key === resource) || {}).title) || resource)} />
+        <Kpi label="Записей" value={custom ? '—' : (data ? nf(data.total, 0) : '—')} sub={custom ? 'раздел ниже' : `показано ${items.length}`} />
         <Kpi label="Права" value={canEdit ? 'редактирование' : 'только просмотр'}
           kind={canEdit ? 'ok' : 'warn'} sub="инженер ПТО и администратор" />
       </div>
@@ -170,11 +176,26 @@ export default function Refs() {
                   </div>
                 </button>
               ))}
+              {Object.entries(CUSTOM_SECTIONS).map(([key, sec]) => (
+                <button type="button" key={key} className="queue-item"
+                  style={{
+                    cursor: 'pointer', textAlign: 'left', width: '100%',
+                    borderColor: key === resource ? 'var(--brand)' : undefined,
+                    background: key === resource ? 'rgba(31,59,87,.10)' : undefined,
+                  }}
+                  onClick={() => { setResource(key); setOffset(0); setSearch(''); setOrgId(''); }}>
+                  <div style={{ flex: 1 }}>
+                    <div className="small" style={{ fontWeight: 650 }}>{sec.title}</div>
+                    <div className="tiny muted">модель проекта · {key === '__construction-types' ? 'типы' : 'правила'}</div>
+                  </div>
+                </button>
+              ))}
             </div>
           )}
         </Card>
 
         <div className="stack">
+          {resource === '__construction-types' ? <ConstructionTypesPanel /> : resource === '__rd-work-rules' ? <RdWorkRulesPanel /> : (
           <Card title={(catalog.data && (catalog.data.items.find((c) => c.key === resource) || {}).title) || resource}
             subtitle={resource === 'workers'
               ? 'Сотрудники рабочих специальностей и сотрудники без назначенной должности'
@@ -221,6 +242,7 @@ export default function Refs() {
               </div>
             )}
           </Card>
+          )}
         </div>
       </div>
 
@@ -313,6 +335,197 @@ function RefForm({ open, onClose, onSaved, resource, meta, item, fkOptions, canA
         p.id === Number(f.position_id) && p.kind === 'itr') && (
         <Notice kind="info">После сохранения сотрудник появится во вкладке «Сотрудники ИТР».</Notice>
       )}
+    </Modal>
+  );
+}
+
+const RULE_SOURCE_LABELS = {
+  spec_concrete: 'Спецификация: бетон',
+  spec_rebar: 'Спецификация: арматура',
+  spec_aux: 'Спецификация: вспомогательные (щебень, гидроизоляция, подготовка)',
+  spec_network: 'Спецификация: сети',
+  work_quantities: 'Ведомость объёмов работ (ВОР)',
+  spec_coupler: 'Муфты',
+  spec_embedded: 'Закладные детали',
+  spec_anchor: 'Анкеры / выпуски',
+};
+
+function ConstructionTypesPanel() {
+  const { toast } = useToast();
+  const [q, setQ] = useState('');
+  const [modal, setModal] = useState(null);
+  const data = useLoad(() => get('/api/construction-types'), []);
+  const rows = (data.data?.items || []).filter((r) => !q || `${r.code} ${r.name}`.toLowerCase().includes(q.toLowerCase()));
+  const byId = Object.fromEntries((data.data?.items || []).map((r) => [r.id, r]));
+
+  const save = async (body) => {
+    try {
+      if (body.id) await patch(`/api/construction-types/${body.id}`, { data: body });
+      else await post('/api/construction-types', { data: body });
+      toast('Тип конструкции сохранён', 'ok');
+      setModal(null); data.reload();
+    } catch (e) { toast(errText(e), 'err', 8000); }
+  };
+  const remove = async (row) => {
+    if (!window.confirm(`Удалить тип конструкции «${row.name}»?`)) return;
+    try { await del(`/api/construction-types/${row.id}`); toast('Удалено', 'ok'); data.reload(); }
+    catch (e) { toast(errText(e), 'warn', 8000); }
+  };
+
+  return (
+    <Card title="Типы конструкций" subtitle="Справочник типов конструкций — первая ступень иерархии «Тип → Семейство → Марка». Права правки: инженер ПТО и администратор." flat
+      right={<Btn kind="primary" sm onClick={() => setModal({ is_active: true, sort_order: 0 })}>+ Тип конструкции</Btn>}>
+      <div className="filters" style={{ marginBottom: 10 }}>
+        <Field label="Поиск" className="grow"><Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Код или название…" /></Field>
+      </div>
+      {data.loading ? <Loading /> : (
+        <Table compact rows={rows} empty="Типы конструкций не найдены" columns={[
+          { key: 'code', title: 'Код' },
+          { key: 'name', title: 'Наименование' },
+          { key: 'parent_id', title: 'Родительский тип', render: (r) => (r.parent_id && byId[r.parent_id] ? byId[r.parent_id].name : '—') },
+          { key: 'sort_order', title: 'Порядок', num: true },
+          { key: 'is_active', title: 'Активен', render: (r) => <Badge kind={r.is_active ? 'ok' : 'muted'}>{r.is_active ? 'да' : 'нет'}</Badge> },
+          { key: 'act', title: '', render: (r) => (
+            <div className="btn-row">
+              <Btn sm kind="ghost" onClick={() => setModal(r)}>Изменить</Btn>
+              <Btn sm kind="ghost" onClick={() => remove(r)}>Удалить</Btn>
+            </div>
+          ) },
+        ]} />
+      )}
+      {modal && (
+        <SimpleModalForm title={modal.id ? 'Изменить тип конструкции' : 'Новый тип конструкции'} initial={modal}
+          onClose={() => setModal(null)} onSubmit={save}
+          render={(f, set) => (
+            <>
+              <Field label="Код *"><Input value={f.code || ''} onChange={(e) => set('code', e.target.value)} placeholder="column" /></Field>
+              <Field label="Наименование *"><Input value={f.name || ''} onChange={(e) => set('name', e.target.value)} placeholder="Колонна" /></Field>
+              <Field label="Родительский тип">
+                <Select value={f.parent_id || ''} onChange={(e) => set('parent_id', e.target.value ? Number(e.target.value) : null)} placeholder="— нет —"
+                  options={[{ id: '', title: '— нет —' }, ...(data.data?.items || []).filter((t) => t.id !== modal.id).map((t) => ({ id: t.id, title: `${t.code} — ${t.name}` }))]} />
+              </Field>
+              <Field label="Порядок сортировки"><Num value={f.sort_order ?? 0} onChange={(e) => set('sort_order', Number(e.target.value || 0))} /></Field>
+              <Check label="Активен" checked={!!f.is_active} onChange={(e) => set('is_active', e.target.checked)} />
+            </>
+          )} canSubmit={(f) => !!(f.code && String(f.code).trim() && f.name && String(f.name).trim())} />
+      )}
+    </Card>
+  );
+}
+
+function RdWorkRulesPanel() {
+  const { toast } = useToast();
+  const { refs } = useRefs();
+  const [modal, setModal] = useState(null);
+  const data = useLoad(() => get('/api/rd-work-rules'), []);
+  const cts = useLoad(() => get('/api/construction-types'), []);
+  const rows = data.data?.items || [];
+  const workTypes = (refs?.workTypes || []).filter((w) => w.is_active !== false);
+
+  const save = async (f) => {
+    const body = {
+      name: String(f.name || '').trim(),
+      source_kind: f.source_kind,
+      work_type_id: Number(f.work_type_id),
+      construction_type_id: f.construction_type_id ? Number(f.construction_type_id) : null,
+      quantity_factor: Number(f.quantity_factor || 1),
+      scope_mode: f.scope_mode || 'auto',
+      name_pattern: f.name_pattern ? String(f.name_pattern).trim() : null,
+      priority: Number(f.priority ?? 100),
+      is_active: !!f.is_active,
+    };
+    try {
+      if (f.id) await patch(`/api/rd-work-rules/${f.id}`, { data: body });
+      else await post('/api/rd-work-rules', { data: body });
+      toast('Правило сохранено', 'ok');
+      setModal(null); data.reload();
+    } catch (e) { toast(errText(e), 'err', 9000); }
+  };
+  const remove = async (row) => {
+    if (!window.confirm(`Удалить правило «${row.name}»?`)) return;
+    try { await del(`/api/rd-work-rules/${row.id}`); toast('Правило удалено', 'ok'); data.reload(); }
+    catch (e) { toast(errText(e), 'warn', 8000); }
+  };
+
+  return (
+    <Card title="Правила переноса РД в работы"
+      subtitle="По этим правилам при импорте PDF/Excel автоматически предзаполняются виды работ: бетон по классу → бетонирование, арматура → монтаж арматуры, spec_aux → подготовка/щебень/гидроизоляция. Коэффициенты вводятся осознанно, без выдуманных значений."
+      flat right={<Btn kind="primary" sm onClick={() => setModal({
+        is_active: true, priority: 100, source_kind: 'spec_concrete', quantity_factor: 1, scope_mode: 'auto', work_type_id: workTypes[0]?.id || '',
+      })}>+ Правило</Btn>}>
+      {data.loading ? <Loading /> : (
+        <Table compact rows={rows} empty="Правил нет" columns={[
+          { key: 'priority', title: 'Приор.', num: true },
+          { key: 'name', title: 'Название' },
+          { key: 'source_kind', title: 'Источник в РД', render: (r) => RULE_SOURCE_LABELS[r.source_kind] || r.source_kind },
+          { key: 'work_type_name', title: 'Вид работ' },
+          { key: 'construction_type', title: 'Тип конструкции', render: (r) => r.construction_type?.name || '—' },
+          { key: 'quantity_factor', title: 'Коэф.', num: true, render: (r) => nf(r.quantity_factor, 4) },
+          { key: 'scope_mode', title: 'Область', render: (r) => (r.scope_mode === 'none' ? 'без области' : 'авто') },
+          { key: 'is_active', title: 'Акт.', render: (r) => <Badge kind={r.is_active ? 'ok' : 'muted'}>{r.is_active ? 'да' : 'нет'}</Badge> },
+          { key: 'act', title: '', render: (r) => (
+            <div className="btn-row">
+              <Btn sm kind="ghost" onClick={() => setModal(r)}>Изменить</Btn>
+              <Btn sm kind="ghost" onClick={() => remove(r)}>Удалить</Btn>
+            </div>
+          ) },
+        ]} />
+      )}
+      {modal && (
+        <SimpleModalForm title={modal.id ? 'Изменить правило' : 'Новое правило'} initial={modal}
+          onClose={() => setModal(null)} onSubmit={save}
+          canSubmit={(f) => !!(f.name && String(f.name).trim() && f.work_type_id && f.source_kind && Number(f.quantity_factor) > 0)}
+          render={(f, set) => (
+            <>
+              <Field label="Название правила *"><Input value={f.name || ''} onChange={(e) => set('name', e.target.value)} /></Field>
+              <Field label="Тип источника в РД *">
+                <Select value={f.source_kind || 'spec_concrete'} onChange={(e) => set('source_kind', e.target.value)}
+                  options={Object.entries(RULE_SOURCE_LABELS).map(([id, title]) => ({ id, title }))} />
+              </Field>
+              <Field label="Вид работ *">
+                <Select value={f.work_type_id || ''} onChange={(e) => set('work_type_id', e.target.value)}
+                  options={workTypes.map((w) => ({ id: w.id, title: w.name }))} />
+              </Field>
+              <Field label="Тип конструкции (необязательно)">
+                <Select value={f.construction_type_id || ''} onChange={(e) => set('construction_type_id', e.target.value ? Number(e.target.value) : null)}
+                  options={[{ id: '', title: '— любой / без типа —' }, ...((cts.data?.items || []).map((t) => ({ id: t.id, title: `${t.code} — ${t.name}` })))]} />
+              </Field>
+              <Field label="Регулярное выражение по наименованию (name_pattern)">
+                <Input value={f.name_pattern || ''} onChange={(e) => set('name_pattern', e.target.value)} placeholder="необязательно" />
+              </Field>
+              <div className="grid cols-3">
+                <Field label="Коэффициент количества (>0)"><Num value={f.quantity_factor ?? 1} step="0.0001" min="0.0001" onChange={(e) => set('quantity_factor', e.target.value)} /></Field>
+                <Field label="Приоритет"><Num value={f.priority ?? 100} onChange={(e) => set('priority', e.target.value)} /></Field>
+                <Field label="Режим области">
+                  <Select value={f.scope_mode || 'auto'} onChange={(e) => set('scope_mode', e.target.value)}
+                    options={[{ id: 'auto', title: 'Авто (по месту/конструкции)' }, { id: 'none', title: 'Без области' }]} />
+                </Field>
+              </div>
+              <Check label="Правило активно" checked={!!f.is_active} onChange={(e) => set('is_active', e.target.checked)} />
+            </>
+          )} />
+      )}
+    </Card>
+  );
+}
+
+function SimpleModalForm({ title, initial, onClose, onSubmit, render, canSubmit }) {
+  const [f, setF] = useState(initial);
+  const [busy, setBusy] = useState(false);
+  const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
+  const ok = canSubmit ? canSubmit(f) : true;
+  return (
+    <Modal open title={title} onClose={onClose} narrow
+      footer={(
+        <>
+          <Btn kind="ghost" onClick={onClose}>Отмена</Btn>
+          <Btn kind="primary" disabled={!ok || busy} busy={busy} onClick={async () => {
+            setBusy(true);
+            try { await onSubmit(f); } finally { setBusy(false); }
+          }}>Сохранить</Btn>
+        </>
+      )}>
+      {render(f, set)}
     </Modal>
   );
 }
