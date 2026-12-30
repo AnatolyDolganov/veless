@@ -218,3 +218,48 @@ def make_signature(user) -> dict:
         "role": ROLE_TITLES.get(user.role, user.role),
         "signed_at": datetime.now(timezone.utc).isoformat(),
     }
+
+
+# --------------------------------------------------------------------------- #
+# защита логов/телеметрии от утечки паролей и токенов
+# --------------------------------------------------------------------------- #
+SENSITIVE_FIELDS = frozenset({
+    "password", "old_password", "new_password", "current_password",
+    "password_hash", "token", "access_token", "refresh_token", "authorization",
+    "cookie", "set-cookie", "secret_key",
+})
+_MASK = "***"
+
+
+def _scrub_mapping(obj: dict) -> dict:
+    return {k: (_MASK if str(k).lower() in SENSITIVE_FIELDS else _scrub_value(v))
+            for k, v in obj.items()}
+
+
+def _scrub_value(val):
+    if isinstance(val, dict):
+        return _scrub_mapping(val)
+    if isinstance(val, list):
+        return [_scrub_value(x) for x in val]
+    return val
+
+
+def scrub_sentry_event(event: dict, hint: dict | None = None) -> dict:
+    """before_send для Sentry: вычищает пароли, токены и cookie из события."""
+    if isinstance(event.get("request"), dict):
+        req = event["request"]
+        if isinstance(req.get("data"), dict):
+            req["data"] = _scrub_mapping(req["data"])
+        if isinstance(req.get("headers"), dict):
+            req["headers"] = _scrub_mapping(req["headers"])
+        if isinstance(req.get("cookies"), dict):
+            req["cookies"] = {k: _MASK for k in req["cookies"]}
+        if isinstance(req.get("query_string"), str):
+            import re as _re
+            req["query_string"] = _re.sub(
+                r"(?i)(token|access_token|password)=([^&]*)",
+                lambda m: f"{m.group(1)}={_MASK}", req["query_string"])
+    for key in ("extra", "tags"):
+        if isinstance(event.get(key), dict):
+            event[key] = _scrub_mapping(event[key])
+    return event

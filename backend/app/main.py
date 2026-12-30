@@ -203,6 +203,8 @@ async def security_headers_middleware(request: Request, call_next):
         response.headers.setdefault("X-API-Version", "v0")
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Strict-Transport-Security",
+                                "max-age=31536000; includeSubDomains")
     response.headers.setdefault("Referrer-Policy", "no-referrer")
     if not path.startswith("/api/") and response.headers.get("content-type", "").startswith("text/html"):
         response.headers.setdefault(
@@ -368,8 +370,11 @@ except Exception:  # noqa: BLE001 — метрики опциональны
 if settings.sentry_dsn:
     import sentry_sdk
 
+    from .security import scrub_sentry_event
+
     sentry_sdk.init(dsn=settings.sentry_dsn, environment=settings.environment,
-                    release=f"veles@{settings.app_version}", traces_sample_rate=0.1)
+                    release=f"veles@{settings.app_version}", traces_sample_rate=0.1,
+                    send_default_pii=False, before_send=scrub_sentry_event)
 
 
 # --------------------------------------------------------------------------- #
