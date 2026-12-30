@@ -12,10 +12,12 @@ from sqlalchemy.pool import StaticPool
 
 from app.database import Base, get_db
 from app.models import (
-    AlbumConstruction, AlbumMaterialItem, AlbumWorkItem, DrawingAlbum, ShiftReport,
+    AlbumConstruction, AlbumMaterialItem, AlbumWorkItem, DrawingAlbum, Material, ShiftReport,
     Site, Unit, User, WorkFact, WorkLocation, WorkType,
 )
-from app.rd.network import EXTERNAL_WORK_SPECS, build_network_plan, strip_watermark
+from app.rd.network import (
+    EXTERNAL_WORK_SPECS, build_network_plan, select_so_materials, strip_watermark,
+)
 from app.routers import reports as reports_router
 from app.security import current_user
 from app.services import rd_album_import as imp
@@ -174,7 +176,7 @@ def album_code(code):
 def test_import_creates_catalog_locations_and_is_idempotent(net_env):
     api, engine, record, _ = net_env
     with Session(engine) as db:
-        # Трубы .СО не должны попасть в материалы альбома.
+        # Сырые строки .СО (без явного списка materials в плане сетей) не попадают в материалы альбома.
         assert db.scalar(select(func.count(AlbumMaterialItem.id))) == 0
         cat, works = ensure_network_catalog(db)
         assert cat.name == "Наружные сети" and cat.code == "ext_network"
@@ -304,6 +306,74 @@ def test_network_overrides_edit_and_exclude_segments(net_env):
         assert wells[0]["planned_volume"] == 31.0
 
 
+def _so_row(pos, name, unit, qty, system="К1", note="", page=18):
+    return {"pos": pos, "name": name, "unit": unit, "qty": str(qty), "system": system,
+            "note": note, "page": page}
+
+
+def test_select_so_materials_leaf_only_no_double_count():
+    so_rows = [
+        _so_row("1.", "Колодец DN1000 (комплект) в том числе:", "шт", 20),
+        _so_row("1.1.", "Колодец DN1000 h=2,5 в том числе:", "шт", 4),
+        _so_row("-", "Колодец DN1000 h=2,5", "шт", 1, note="К1.1"),
+        _so_row("-", "Колодец DN1000 h=2,5", "шт", 1, note="К1.2"),
+        _so_row("2.", "Труба НПВХ DN/OD 110 SN8", "м", 60),
+        _so_row("22.", "Песок карьерный (фр. 1,6-2,4) в том числе:", "м3", 7721.49),
+        _so_row("-", "-для устройства основания под трубопровод", "м3", 522.44),
+        _so_row("-", "-для песчаной засыпки труб", "м3", 3489.93),
+        _so_row("30.", "Разработка грунта траншей", "м3", 5000),
+        _so_row("-", "-вручную", "м3", 400),
+        _so_row("31.", "Бетонные упоры", "шт/м3", "12/6"),
+    ]
+    mats = select_so_materials(so_rows)
+    names = [m["name"] for m in mats]
+    assert not any("в том числе:" in n.lower() for n in names)
+    assert not any("разработка грунта" in n.lower() or n.endswith("вручную") for n in names)
+    assert not any("упор" in n.lower() for n in names)
+    assert "Труба НПВХ DN/OD 110 SN8" in names
+    # Дефисные строки колодцев попадают отдельными позициями и суммируются импортом по имени
+    well_leaves = [m for m in mats if m["name"] == "Колодец DN1000 h=2,5"]
+    assert len(well_leaves) == 2 and sum(m["quantity"] for m in well_leaves) == 2
+    sand = [m for m in mats if "Песок" in m["name"]]
+    assert len(sand) == 2
+    assert not any(abs(m["quantity"] - 7721.49) < 0.01 for m in sand)
+    assert sorted(m["quantity"] for m in sand) == [522.44, 3489.93]
+
+
+def test_network_materials_imported_to_album_and_idempotent(net_env):
+    api, engine, record, _ = net_env
+    plan = dict(record["network_plan"])
+    plan["materials"] = [
+        {"system": "К1", "pos": "1.", "name": "Труба НПВХ DN/OD 110 SN8", "unit": "м", "quantity": 60.0, "note": ""},
+        {"system": "К3", "pos": "1.", "name": "Труба НПВХ DN/OD 110 SN8", "unit": "м", "quantity": 36.0, "note": ""},
+        {"system": "К1", "pos": "-", "name": "Песок карьерный — для устройства основания", "unit": "м3", "quantity": 522.44, "note": ""},
+    ]
+    with Session(engine) as db:
+        album = db.get(DrawingAlbum, 1)
+        rec = {**record, "network_plan": plan,
+               "tables": [{"id": "501", "sheet_no": 16, "kind": "spec_network", "title": "СО"}]}
+        opts = imp.ImportOptions()
+        # Передаём и сырую строку .СО — она НЕ должна дать дубль материала «Труба ПП DN/OD 160»
+        prev = imp.prepare(db, album, rec, [_spec_network_source_row()], opts)
+        assert prev["can_apply"], prev["issues"]
+        mrows = [r for r in prev["rows"] if r["kind"] == "materials" and r["action"] == "create"]
+        assert sorted(float(r["quantity"]) for r in mrows) == sorted([96.0, 522.44])
+        assert all(r["name"] != "Труба ПП DN/OD 160" for r in mrows)
+        imp.apply(db, album, rec, opts, prev)
+        db.commit()
+
+        mats = list(db.scalars(select(AlbumMaterialItem)))
+        assert len(mats) == 2
+        by_name = {it.material.name: it for it in mats}
+        assert by_name["Труба НПВХ DN/OD 110 SN8"].planned_quantity == 96.0
+        assert by_name["Песок карьерный — для устройства основания"].planned_quantity == 522.44
+        assert db.scalar(select(func.count(Material.id)).where(Material.name == "Труба ПП DN/OD 160")) == 0
+
+        # Повторный перенос не плодит дублей ни материалов справочника, ни позиций альбома
+        prev2 = imp.prepare(db, album, rec, [_spec_network_source_row()], opts)
+        imp.apply(db, album, rec, opts, prev2)
+        db.commit()
+        assert db.scalar(select(func.count(AlbumMaterialItem.id))) == 2
 def test_network_plan_endpoint_async_cache_and_review_availability(tmp_path, monkeypatch):
     """Эндпоинт доступен до публикации ревизии и не ждёт первичный парсинг синхронно (лимит 15 с фронта)."""
     import json as _json
