@@ -27,9 +27,7 @@ APScheduler==3.11.0
 
 # Служебное
 python-dateutil==2.9.0.post0
-email-validator==2.2.0
 httpx==0.28.1
-alembic>=1.13,<2.0
 celery>=5.4,<6.0
 redis>=5.0
 packaging>=21.0        # требуется kombu (redis-транспорт) для celery
@@ -41,6 +39,5 @@ python-telegram-bot>=21.0
 PyMuPDF==2.2
 numpy>=2.0,<3
 fonttools==4.69.1
-pdfplumber==0.11.11
 rapidfuzz==3.14.7
 Pillow==13.0.0

@@ -343,6 +343,23 @@ def headcount_export(db: DbDep, user=Depends(current_user), on_date: str | None 
                              f'attachment; filename="{filename("chislennost", day)}"'})
 
 
+def _headcount_html_fragments(data: dict) -> tuple[str, str]:
+    """HTML-строки и предупреждения печатной формы с обязательным экранированием."""
+    from html import escape
+
+    rows = []
+    for i, p in enumerate(data["places"], start=1):
+        names = ", ".join(escape(str(x["full_name"] or "")) for x in p["people"])
+        foremen = ", ".join(escape(str(f or "")) for f in p["foremen"])
+        place = escape(str(p["place"] or ""))
+        rows.append(f'<tr><td class="c">{i}</td><td><b>{place}</b>'
+                    f'<div class="small">{names}</div></td>'
+                    f'<td class="c">{int(p["count"])}</td><td class="n">{escape(str(p["hours"]))}</td>'
+                    f'<td class="small">{foremen}</td></tr>')
+    warn = "".join(f'<div class="warn">ВНИМАНИЕ: {escape(str(w))}</div>' for w in data["warnings"])
+    return "".join(rows), warn
+
+
 @router.get("/print", response_class=HTMLResponse)
 def headcount_print(db: DbDep, user=Depends(current_user), on_date: str | None = None,
                     shift: str | None = None):
@@ -352,14 +369,7 @@ def headcount_print(db: DbDep, user=Depends(current_user), on_date: str | None =
     data = _collect(db, day, shift)
     from ..services.print_html import CSS
 
-    rows = []
-    for i, p in enumerate(data["places"], start=1):
-        names = ", ".join(x["full_name"] for x in p["people"])
-        rows.append(f'<tr><td class="c">{i}</td><td><b>{p["place"]}</b>'
-                    f'<div class="small">{names}</div></td>'
-                    f'<td class="c">{p["count"]}</td><td class="n">{p["hours"]}</td>'
-                    f'<td class="small">{", ".join(p["foremen"])}</td></tr>')
-    warn = "".join(f'<div class="warn">ВНИМАНИЕ: {w}</div>' for w in data["warnings"])
+    rows_html, warn = _headcount_html_fragments(data)
     return HTMLResponse(f"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <title>Утренняя численность · {fmt_date(day)}</title><style>{CSS}</style></head><body>
 <div class="toolbar"><button onclick="window.print()">Печать (A4)</button></div>
@@ -372,7 +382,7 @@ def headcount_print(db: DbDep, user=Depends(current_user), on_date: str | None =
 <table><thead><tr><th style="width:5%">№</th><th>Место выполнения работ (секция / альбом РД) и люди</th>
 <th style="width:10%">Человек</th><th style="width:10%">Часов</th>
 <th style="width:20%">Прорабы</th></tr></thead><tbody>
-{''.join(rows) or '<tr><td colspan="5" class="small">Нет данных — перекличка не подана</td></tr>'}
+{rows_html or '<tr><td colspan="5" class="small">Нет данных — перекличка не подана</td></tr>'}
 <tr class="total"><td></td><td>ИТОГО</td><td class="c">{data['total_people']}</td>
 <td class="n">{data['total_hours']}</td><td></td></tr>
 </tbody></table>

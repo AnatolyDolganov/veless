@@ -59,6 +59,19 @@ def list_photos(db: DbDep, user=Depends(current_user), fact_id: int | None = Non
     }
 
 
+def _detect_image_signature(data: bytes) -> tuple[str, str] | None:
+    """Проверка магических байтов: возвращает (MIME, безопасное расширение)."""
+    if data[:3] == b"\xff\xd8\xff":
+        return ("image/jpeg", ".jpg")
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return ("image/png", ".png")
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return ("image/webp", ".webp")
+    if data[4:8] == b"ftyp" and data[8:12] in (b"heic", b"heix"):
+        return ("image/heic", ".heic")
+    return None
+
+
 @router.post("", status_code=status.HTTP_201_CREATED)
 async def upload_photo(request: Request, db: DbDep, user=Depends(current_user),
                        fact_id: int | None = None, report_id: int | None = None,
@@ -72,15 +85,19 @@ async def upload_photo(request: Request, db: DbDep, user=Depends(current_user),
     if file.content_type and file.content_type not in ALLOWED:
         raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
                             f"Недопустимый тип файла: {file.content_type}")
+    sig = _detect_image_signature(data)
+    if sig is None:
+        raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+                            "Файл не является изображением JPEG/PNG/WebP/HEIC")
+    verified_mime, safe_ext = sig
     fact = get_or_404(db, WorkFact, fact_id, "Факт") if fact_id else None
     if fact and fact.is_hidden and not is_hidden_work:
         is_hidden_work = True
     storage = get_storage()
-    ext = "." + (file.filename or "img").rsplit(".", 1)[-1].lower()
-    key = storage.put(data, ext=ext)
+    key = storage.put(data, ext=safe_ext)
     p = Photo(fact_id=fact.id if fact else None, report_id=report_id,
               filename=file.filename or key, storage_key=key, size_bytes=len(data),
-              mime=file.content_type, caption=caption, is_hidden_work=is_hidden_work,
+              mime=verified_mime, caption=caption, is_hidden_work=is_hidden_work,
               archived=True, created_by_id=user.id)
     db.add(p)
     db.commit()
