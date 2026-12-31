@@ -215,6 +215,13 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
   const [error, setError] = useState('');
   const resultSection = useRef(null);
   const [changed, setChanged] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiNotice, setAiNotice] = useState('');
+  const aiPollRef = useRef(null);
+
+  useEffect(() => () => {
+    if (aiPollRef.current) clearTimeout(aiPollRef.current);
+  }, []);
 
   useEffect(() => {
     if (preview || error) resultSection.current?.scrollIntoView({ block: 'start' });
@@ -308,12 +315,13 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
     setChanged(true);
   }
 
-  async function run(apply, networkOverride) {
+  async function run(apply, networkOverride, optionsOverride) {
     setBusy(true); setError('');
-    const nextNetOverride = networkOverride !== undefined ? networkOverride : (options.network_overrides || null);
-    const values = { ...options, concrete_work_id: options.concrete_work_id || null,
-      rebar_work_id: options.rebar_work_id || null, manual_quantities: manualValues(),
-      default_location_id: options.default_location_id ? Number(options.default_location_id) : null,
+    const base = optionsOverride || options;
+    const nextNetOverride = networkOverride !== undefined ? networkOverride : (base.network_overrides || null);
+    const values = { ...base, concrete_work_id: base.concrete_work_id || null,
+      rebar_work_id: base.rebar_work_id || null, manual_quantities: manualValues(),
+      default_location_id: base.default_location_id ? Number(base.default_location_id) : null,
       network_overrides: nextNetOverride };
     try {
       if (apply) {
@@ -338,6 +346,65 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
       setError(errText(e));
       setPreview(null);
     } finally { setBusy(false); }
+  }
+
+  async function requestAiProposal() {
+    if (aiBusy) return;
+    setAiBusy(true); setError(''); setAiNotice('');
+    const listUrl = `${endpoint.slice(0, endpoint.lastIndexOf('/'))}/ai-proposals`;
+    try {
+      const created = await post(`${endpoint}/ai-proposal`);
+      setAiNotice(created.summary || 'ИИ-агент анализирует альбом. Это может занять несколько минут — окно можно не закрывать.');
+      let attempts = 0;
+      const poll = async () => {
+        attempts += 1;
+        try {
+          const list = await get(listUrl);
+          const found = (list || []).find((item) => item.id === created.id);
+          if (found?.status === 'draft') {
+            const suggested = found.suggested_options || {};
+            const next = { ...options };
+            for (const key of ['concrete_work_id', 'rebar_work_id', 'default_location_id']) {
+              if (suggested[key] !== undefined && suggested[key] !== null) next[key] = suggested[key];
+            }
+            next.work_bindings = { ...(options.work_bindings || {}), ...(suggested.work_bindings || {}) };
+            setOptions(next);
+            setChanged(true);
+            const notes = Array.isArray(found.notes) && found.notes.length ? ` Примечания: ${found.notes.join(' ')}` : '';
+            setAiNotice(`${found.summary || 'Предложение ИИ применено в настройки (черновик).'}${notes}`);
+            aiPollRef.current = null;
+            setAiBusy(false);
+            await run(false, undefined, next);
+            return;
+          }
+          if (found?.status === 'failed') {
+            aiPollRef.current = null;
+            setAiBusy(false);
+            setError(found.summary || 'ИИ-агент не смог подготовить предложение.');
+            return;
+          }
+        } catch (e) {
+          // временная ошибка опроса — продолжаем до лимита попыток
+          if (attempts >= 100) {
+            aiPollRef.current = null;
+            setAiBusy(false);
+            setError(errText(e));
+            return;
+          }
+        }
+        if (attempts >= 100) {
+          aiPollRef.current = null;
+          setAiBusy(false);
+          setAiNotice('ИИ-агент всё ещё готовит предложение. Оно появится в черновиках — можно продолжить заполнение вручную.');
+          return;
+        }
+        aiPollRef.current = setTimeout(poll, 12000);
+      };
+      aiPollRef.current = setTimeout(poll, 10000);
+    } catch (e) {
+      setAiBusy(false);
+      setError(errText(e));
+    }
   }
 
   const rowText = (value, unit) => value == null ? '—' : `${Number(value).toLocaleString('ru-RU', { maximumFractionDigits: 3 })} ${unit || ''}`;
@@ -365,10 +432,16 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
             onChange={(e) => change('restore_removed_works', e.target.checked)} />
           Разрешить восстановление удалённых работ из РД
         </label>}
-        <button className="rd-primary" type="button" disabled={busy || !data || unfinishedManual} onClick={() => run(false)}>Проверить перенос</button>
+        <button className="rd-primary" type="button" disabled={busy || aiBusy || !data || unfinishedManual} onClick={() => run(false)}>Проверить перенос</button>
+        <button type="button" disabled={busy || aiBusy || !data} onClick={requestAiProposal}
+          title="ИИ-агент сам предложит виды работ и место выполнения работ по ведомостям альбома и пересчитает предпросмотр (черновик)">
+          {aiBusy ? 'ИИ подбирает работы и места…' : 'Заполнить с ИИ'}</button>
         {changed && <strong role="status">Изменения ещё не сохранены</strong>}
         {unfinishedManual && <span>Заполните объём и основание ручного ввода.</span>}
       </div>
+      {(aiBusy || aiNotice) && <div className="rd-panel" style={{ margin: '8px 0', padding: '10px 12px' }}>
+        <span role="status">{aiNotice}</span>
+      </div>}
 
       <div className="rd-fields" style={{ marginBottom: 10 }}>
         <label style={{ display: 'block' }}>

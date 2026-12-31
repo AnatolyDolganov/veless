@@ -61,9 +61,11 @@ def process_tree_import(payload: dict, job_id: str, *, config, runner) -> dict:
     works = payload.get("works") or []
     locations = payload.get("locations") or []
 
+    tables = payload.get("tables") or []
     input_data = {
         "album": payload.get("album") or {},
         "revision_id": payload.get("revision_id"),
+        "tables": tables[:500],
         "sources": sources[:500],
         "works": works[:3000],
         "current_options": payload.get("current_options") or {},
@@ -81,7 +83,10 @@ def process_tree_import(payload: dict, job_id: str, *, config, runner) -> dict:
 - В sources[] поле id — идентификатор источника (ведомости/таблицы), а work_ids — допустимые для него ID работ. В current_options может быть уже подтверждённый пользователем вариант options — учитывай его приоритетно.
 - Подбери для каждого полезного источника подходящие work_id ТОЛЬКО из его work_ids (не больше 30 на источник).
 - concrete_work_id и rebar_work_id выбирай ТОЛЬКО из works[].id (если подходящих нет — null).
-- default_location_id выбирай ТОЛЬКО из locations[].id (если непонятно — null).
+- default_location_id выбирай ТОЛЬКО из locations[].id (если непонятно — null). Чтобы определить место выполнения работ, смотри отметки и названия схем в tables[] (поля sheet_no, title, kind), названия источников sources[].title, notes и наименования в locations[].name: подбирай максимально близкий по смыслу/отметке раздел древа. Если подходящего раздела в locations[] нет — оставь null и отрази в notes.
+- work_bindings заполняй максимально полно для всех источников с осмысленными work_ids (сверяй названия работ works[].name с наименованием таблицы источника label/title и family: армирование/арматура — к rebar/спецификациям стержней, бетонирование — к бетонным спецификациям, монтаж металла/муфт/закладных — к соответствующим работам из work_ids). Не назначай работу, чей id не входит в work_ids конкретного источника.
+
+Время: не трать время на чтение чужих файлов, работай только с {input_file} и запиши {job_dir / 'result.json'} (это должно занять 2–5 минут).
 
 Формат result.json:
 {{

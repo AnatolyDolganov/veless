@@ -1,11 +1,24 @@
-"""Гибридный разбор PDF РД: детерминированный бейзлайн + коррекция агентом с проверкой review_document."""
+"""Гибридный разбор PDF РД: полный штатный парсер (baseline) + точечные проверенные патчи агента.
+
+Штатный parse_document извлекает ВСЕ таблицы, строки, ВРС, ведомости деталей (с эскизами),
+размещения и точные координаты bbox строк. Агент не перерисовывает документ с нуля, а:
+  1) проверяет сомнительные места по оригинальному PDF (input.pdf) через pdf_verify_tool.py;
+  2) присылает только патчи (stamp_updates / row_updates / new_rows);
+  3) подтверждает основание объёма бетона (volume_basis + volume_basis_reason).
+Неизменённые строки сохраняют prov.source = Source.rule и принимаются листом без покликового verify.
+"""
+from decimal import Decimal, InvalidOperation
 import hashlib
 import json
+import logging
 from pathlib import Path
+import sys
 
 import pymupdf
 
-from .openclaw_runner import BridgeAgentError
+VERIFY_TOOL_PATH = str(Path(__file__).resolve().with_name("pdf_verify_tool.py"))
+
+logger = logging.getLogger(__name__)
 
 
 class PdfTooLargeError(Exception):
@@ -16,34 +29,302 @@ class InvalidPdfError(Exception):
     pass
 
 
-def _clamp_box(bbox, width: float, height: float) -> list[float]:
-    try:
-        x0, y0, x1, y1 = (float(v) for v in bbox)
-    except (TypeError, ValueError):
-        return [0.0, 0.0, min(10.0, width), min(10.0, height)]
-    x0 = max(0.0, min(x0, width - 1))
-    y0 = max(0.0, min(y0, height - 1))
-    x1 = max(x0 + 0.5, min(x1, width))
-    y1 = max(y0 + 0.5, min(y1, height))
-    return [x0, y0, x1, y1]
-
-
 def _num(value):
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
         return value
     try:
-        return float(str(value).replace(",", ".").strip())
+        f = float(str(value).replace(",", ".").strip())
+        return f if f == f and abs(f) != float("inf") else None
     except ValueError:
         return None
 
 
+def _round_box(box):
+    if not box or len(box) != 4:
+        return None
+    return [round(float(v), 1) for v in box]
+
+
+def _clamp_box(bbox, width: float, height: float):
+    try:
+        x0, y0, x1, y1 = (float(v) for v in bbox)
+    except (TypeError, ValueError):
+        return (0.0, 0.0, min(10.0, width), min(10.0, height))
+    x0 = max(0.0, min(x0, max(0.0, width - 1)))
+    y0 = max(0.0, min(y0, max(0.0, height - 1)))
+    x1 = max(x0 + 0.5, min(x1, width))
+    y1 = max(y0 + 0.5, min(y1, height))
+    return (x0, y0, x1, y1)
+
+
+def _clean_str(value, limit: int = 500):
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if not cleaned or cleaned.lower() in ("null", "none"):
+        return None
+    return cleaned[:limit]
+
+
+def _clean_int(value, minimum: int = 0):
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, float) and not value.is_integer():
+        return None
+    try:
+        number = int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return number if number >= minimum else None
+
+
+def _clean_decimal(value, positive: bool = False):
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = Decimal(str(value).replace(",", ".").strip())
+    except (InvalidOperation, ValueError):
+        return None
+    if not number.is_finite():
+        return None
+    if positive and number <= 0:
+        return None
+    if not positive and number < 0:
+        return None
+    return number
+
+
+def _apply_row_set(row, changes: dict) -> bool:
+    """Применяет только валидные непустые значения к SpecRow. Возвращает True, если были изменения."""
+    from app.rd.normalize import canon_mark
+    from app.rd.schemas import Group
+
+    if not isinstance(changes, dict):
+        return False
+    changed = False
+    groups = {g.value for g in Group}
+
+    def assign(field, value):
+        nonlocal changed
+        if value is not None and getattr(row, field) != value:
+            setattr(row, field, value)
+            changed = True
+
+    if "pos" in changes:
+        canon = canon_mark(str(changes.get("pos") or ""))
+        if canon:
+            assign("pos", canon)
+    for field in ("name", "designation", "steel_class", "concrete_class", "concrete_grade",
+                  "unit", "element_mark"):
+        if field in changes:
+            assign(field, _clean_str(changes.get(field), 300))
+    if "note" in changes and isinstance(changes.get("note"), str):
+        note = changes["note"].strip()[:500]
+        assign("note", note or None)
+    if "group" in changes and changes.get("group") in groups:
+        assign("group", Group(changes["group"]))
+    if "diameter_mm" in changes:
+        assign("diameter_mm", _clean_int(changes.get("diameter_mm"), 1))
+    if "length_mm" in changes:
+        assign("length_mm", _clean_int(changes.get("length_mm"), 1))
+    if "qty" in changes:
+        assign("qty", _clean_decimal(changes.get("qty")))
+    for field in ("mass_unit_kg", "mass_total_kg"):
+        if field in changes:
+            assign(field, _clean_decimal(changes.get(field)))
+    if "volume_m3" in changes:
+        assign("volume_m3", _clean_decimal(changes.get("volume_m3"), positive=True))
+    for field in ("length_is_total", "length_variable"):
+        if field in changes and isinstance(changes[field], bool):
+            assign(field, changes[field])
+    if changes.get("volume_basis") in ("per_unit", "total"):
+        assign("volume_basis", changes["volume_basis"])
+    if "volume_basis_reason" in changes:
+        reason = _clean_str(changes.get("volume_basis_reason"), 280)
+        if reason:
+            assign("volume_basis_reason", reason)
+    return changed
+
+
+def _apply_stamp_set(stamp, changes: dict) -> None:
+    if not isinstance(changes, dict):
+        return
+    for field in ("title", "object_name", "section", "issued_date", "format_label"):
+        if field in changes:
+            value = _clean_str(changes.get(field), 300)
+            if value is not None:
+                setattr(stamp, field, value)
+    if changes.get("sheet_label") is not None:
+        value = _clean_str(changes.get("sheet_label"), 60)
+        if value:
+            stamp.sheet_label = value
+    if "sheets_total" in changes:
+        total = _clean_int(changes.get("sheets_total"), 1)
+        if total and total < 10000:
+            stamp.sheets_total = total
+    for field in ("elevation", "zero_abs"):
+        if field in changes:
+            value = _clean_decimal(changes.get(field))
+            if value is not None:
+                setattr(stamp, field, value)
+
+
+def _apply_volume_basis(row) -> None:
+    from app.rd.ai_parser import volume_basis_values
+
+    if row.volume_basis in ("per_unit", "total") and (row.volume_basis_reason or "").strip():
+        unit, total = volume_basis_values(row.volume_m3, row.qty, row.volume_basis)
+        if total is not None:
+            row.volume_unit_m3, row.volume_total_m3 = unit, total
+            row.volume_needs_basis = False
+
+
+def _assemble(baseline, patch: dict | None, file_sha256: str):
+    """Собирает AgentResult из полного baseline + точечных патчей агента."""
+    from app.rd.ai_parser import AgentResult
+    from app.rd.schemas import Group, Provenance, Source, SpecRow
+
+    patch = patch if isinstance(patch, dict) else {}
+    doc = baseline.model_copy(deep=True)
+
+    cipher = _clean_str(patch.get("cipher_norm"), 250)
+    revision = _clean_str(patch.get("revision"), 30)
+    if cipher:
+        doc.cipher_norm = cipher
+    if revision:
+        doc.revision = revision
+
+    stamp_updates: dict[int, list] = {}
+    for item in patch.get("stamp_updates") or []:
+        if isinstance(item, dict):
+            pidx = _clean_int(item.get("page_index"), 0)
+            if pidx is not None:
+                stamp_updates.setdefault(pidx, []).append(item.get("set"))
+
+    row_updates: dict[tuple[int, int, int], list] = {}
+    for item in patch.get("row_updates") or []:
+        if isinstance(item, dict):
+            key = (_clean_int(item.get("page_index"), 0),
+                   _clean_int(item.get("table_index"), 0),
+                   _clean_int(item.get("row_index"), 0))
+            if all(v is not None for v in key):
+                row_updates.setdefault(key, []).append(item.get("set"))
+
+    for sheet in doc.sheets:
+        stamp = sheet.stamp
+        for changes in stamp_updates.get(sheet.page_index, []):
+            _apply_stamp_set(stamp, changes)
+        if sheet.sheet_no == 0 and not (stamp.sheet_label or "").strip():
+            stamp.sheet_label = (stamp.title or "").strip() or "Титул"
+        if not (stamp.title or "").strip() and sheet.tables:
+            specs = [t for t in sheet.tables if t.kind.value not in ("vrs", "vrs_opening", "details")]
+            chosen = (specs or sheet.tables)[0]
+            stamp.title = chosen.title_raw[:200]
+
+        for table_index, table in enumerate(sheet.tables):
+            for row_index, row in enumerate(table.rows):
+                updates = row_updates.get((sheet.page_index, table_index, row_index))
+                if not updates:
+                    continue
+                for changes in updates:
+                    old_vol, old_qty = row.volume_m3, row.qty
+                    if _apply_row_set(row, changes):
+                        row.prov.source = Source.llm
+                        row.verified = False
+                        if (row.volume_m3 != old_vol or row.qty != old_qty) and "volume_basis" not in changes:
+                            row.volume_basis = None
+                        _apply_volume_basis(row)
+
+    for item in patch.get("new_rows") or []:
+        if not isinstance(item, dict) or not isinstance(item.get("set"), dict):
+            continue
+        pidx = _clean_int(item.get("page_index"), 0)
+        tidx = _clean_int(item.get("table_index"), 0)
+        if pidx is None or tidx is None or not (0 <= pidx < len(doc.sheets)):
+            continue
+        sheet = doc.sheets[pidx]
+        if not (0 <= tidx < len(sheet.tables)):
+            continue
+        table = sheet.tables[tidx]
+        name = _clean_str(item["set"].get("name"), 300)
+        if not name:
+            continue
+        from app.rd.normalize import canon_mark
+        pos = canon_mark(str(item["set"].get("pos") or "")) or "—"
+        page_w, page_h = max(sheet.width_pt, 1.0), max(sheet.height_pt, 1.0)
+        fallback_box = table.prov.bbox or (0.0, 0.0, min(10.0, page_w), min(10.0, page_h))
+        bbox = _clamp_box(item.get("bbox") or fallback_box, page_w, page_h)
+        dia = _clean_int(item["set"].get("diameter_mm"), 1)
+        qty_val = _clean_decimal(item["set"].get("qty"))
+        if any(r.pos == pos and r.diameter_mm == dia and r.qty == qty_val and r.name == name for r in table.rows):
+            continue
+        group_val = item["set"].get("group") if item["set"].get("group") in {g.value for g in Group} else ""
+        try:
+            new_row = SpecRow(pos=pos, name=name, group=Group(group_val),
+                              prov=Provenance(page=pidx, bbox=bbox, source=Source.llm, confidence=0.8),
+                              verified=False)
+        except Exception:
+            continue
+        _apply_row_set(new_row, item["set"])
+        new_row.prov.source = Source.llm
+        new_row.verified = False
+        _apply_volume_basis(new_row)
+        table.rows.append(new_row)
+
+    return AgentResult(file_sha256=file_sha256, cipher_norm=doc.cipher_norm,
+                       revision=doc.revision or "00", sheets=doc.sheets)
+
+
+def _brief_baseline(baseline) -> list[dict]:
+    out = []
+    for s in baseline.sheets:
+        tables_b = []
+        for ti, t in enumerate(s.tables):
+            rows_b = [{
+                "row_index": ri, "pos": r.pos, "name": r.name,
+                "steel_class": r.steel_class, "diameter_mm": r.diameter_mm,
+                "length_mm": r.length_mm, "length_is_total": r.length_is_total,
+                "length_variable": r.length_variable, "qty": _num(r.qty), "unit": r.unit,
+                "mass_unit_kg": _num(r.mass_unit_kg), "mass_total_kg": _num(r.mass_total_kg),
+                "concrete_class": r.concrete_class, "volume_m3": _num(r.volume_m3),
+                "note": r.note, "volume_needs_basis": r.volume_needs_basis,
+                "bbox": _round_box(r.prov.bbox),
+            } for ri, r in enumerate(t.rows)]
+            vrs_b = [{"element_mark": v.element_mark, "steel_class": v.steel_class,
+                      "diameter_mm": v.diameter_mm, "mass_kg": _num(v.mass_kg),
+                      "is_subtotal": v.is_subtotal} for v in t.vrs]
+            tables_b.append({
+                "table_index": ti, "kind": t.kind.value, "title_raw": t.title_raw,
+                "title_elevation": _num(t.title_elevation),
+                "bbox": _round_box(t.prov.bbox),
+                "rows_count": len(t.rows), "rows": rows_b,
+                "vrs_count": len(t.vrs), "vrs": vrs_b,
+                "details_count": len(t.details),
+                "sketches_count": sum(1 for d in t.details if d.sketch_bbox is not None),
+            })
+        out.append({
+            "page_index": s.page_index, "sheet_no": s.sheet_no,
+            "stamp": {"title": s.stamp.title, "cipher": s.stamp.cipher, "revision": s.stamp.revision,
+                      "stage": s.stamp.stage, "sheet_label": s.stamp.sheet_label,
+                      "bbox": _round_box(s.stamp.prov.bbox)},
+            "notes": list(s.notes)[:20],
+            "tables": tables_b,
+        })
+    return out
+
+
+def _finalize_review(result, pdf_path: Path, filename: str, file_sha256: str):
+    from app.rd.ai_parser import review_document
+
+    with pymupdf.open(pdf_path) as pdf:
+        return review_document(result, pdf, filename, file_sha256)
+
+
 def parse_pdf_bytes(content: bytes, filename: str, file_sha256: str, job_id: str, *, config, runner):
-    """Возвращает AgentResult (валидированный через review_document) или бросает исключение."""
-    from app.rd.ai_parser import AgentResult, review_document
+    """Возвращает Document (проверенный review_document) или бросает исключение по PDF."""
     from app.rd.pipeline import MAX_PAGES, parse_document, validate_pdf
-    from app.rd.schemas import Provenance, Sheet, Source, SpecRow, Stamp, Table, TableKind
 
     if len(content) > 100 * 1024 * 1024:
         raise PdfTooLargeError("PDF больше 100 МБ")
@@ -58,221 +339,156 @@ def parse_pdf_bytes(content: bytes, filename: str, file_sha256: str, job_id: str
     try:
         with pymupdf.open(pdf_path) as pdf:
             validate_pdf(pdf)
+            if pdf.page_count > MAX_PAGES:
+                raise InvalidPdfError(f"Слишком много страниц ({pdf.page_count} > {MAX_PAGES})")
+            pages_meta = [{"page_index": i, "width_pt": round(p.rect.width, 1), "height_pt": round(p.rect.height, 1)}
+                          for i, p in enumerate(pdf)]
         baseline = parse_document(pdf_path, filename=filename, file_sha256=file_sha256,
                                   progress=lambda done, total: None, render=lambda *a: None,
                                   ocr_stamps=False, ocr_tables=False)
+    except InvalidPdfError:
+        raise
     except Exception as exc:
         raise InvalidPdfError(f"Не удалось обработать PDF штатным парсером: {exc}") from exc
 
-    blocks = {}
-    block_rows = []
-    pages_meta = []
-    with pymupdf.open(pdf_path) as pdf:
-        if pdf.page_count > MAX_PAGES:
-            raise InvalidPdfError(f"Слишком много страниц ({pdf.page_count} > {MAX_PAGES})")
-        for idx, page in enumerate(pdf):
-            pages_meta.append({"page_index": idx, "width_pt": page.rect.width, "height_pt": page.rect.height})
-            for b in page.get_text("blocks"):
-                text = str(b[4]).strip()
-                if not text or len(b) < 5:
-                    continue
-                bid = f"b{idx}_{len(blocks)}"
-                bbox = _clamp_box(b[:4], page.rect.width, page.rect.height)
-                blocks[bid] = {"page_index": idx, "bbox": bbox, "text": text}
-                block_rows.append({"block_id": bid, "page_index": idx,
-                                   "bbox": [round(v, 1) for v in bbox], "text": text[:260]})
-
-    # Компактный контекст для агента (приоритет нижней части листа — штампы, затем табличные строки)
-    block_rows.sort(key=lambda item: (item["page_index"], -item["bbox"][1]))
-    compact_baseline = []
-    for s in baseline.sheets:
-        compact_baseline.append({
-            "page_index": s.page_index,
-            "sheet_no": s.sheet_no,
-            "stamp": {"cipher": s.stamp.cipher, "cipher_norm": s.stamp.cipher_norm,
-                      "revision": s.stamp.revision, "title": s.stamp.title, "stage": s.stamp.stage},
-            "tables": [{"kind": t.kind.value, "title_raw": t.title_raw,
-                        "row_count": len(t.rows),
-                        "rows": [{"pos": r.pos, "name": r.name, "diameter_mm": r.diameter_mm,
-                                  "length_mm": r.length_mm, "qty": r.qty, "unit": r.unit}
-                                 for r in t.rows[:12]]} for t in s.tables],
-        })
-
+    baseline_sheets_brief = _brief_baseline(baseline)
     input_data = {
         "filename": filename,
         "file_sha256": file_sha256,
         "cipher_norm": baseline.cipher_norm,
         "revision": baseline.revision,
+        "pdf_path": str(pdf_path.resolve()),
+        "verify_tool": VERIFY_TOOL_PATH,
+        "python_bin": sys.executable,
         "pages": pages_meta,
-        "baseline_sheets": compact_baseline,
-        "text_blocks": block_rows[:800],
+        "baseline_sheets": baseline_sheets_brief,
     }
     input_file = job_dir / "input.json"
     input_file.write_text(json.dumps(input_data, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+    result_file = job_dir / "result.json"
+    if result_file.exists():
+        result_file.unlink()
 
-    kinds = [k.value for k in TableKind if k.value.startswith("spec_") or k.value == "work_quantities"]
-    prompt = f"""Ты выполняешь разбор строительного альбома РД для приложения Veles. Ничего не отправляй наружу и не меняй файлы вне рабочей папки.
+    prompt = _build_prompt(input_file, result_file, pdf_path, config, baseline.cipher_norm, baseline.revision,
+                           baseline_sheets_brief)
 
-Входной файл: {input_file}
-Запиши итоговый JSON строго в файл: {job_dir / 'result.json'} (инструментом write). В финальном ответе напиши только OK.
-
-Во входном файле есть: cipher_norm, revision (документа по версии штатного парсера), pages (все страницы), baseline_sheets (результат штатного парсера с координатами), text_blocks (текстовые блоки PDF с полем block_id и page_index; файл может быть большим — читай его частями через read с offset/limit).
-
-Составь result.json со структурой:
-{{
-  "cipher_norm": "{baseline.cipher_norm}",
-  "revision": "{baseline.revision}",
-  "sheets": [
-    {{
-      "page_index": 0,
-      "sheet_no": 1,
-      "sheet_label": null,
-      "stamp": {{"cipher": "шифр альбома", "revision": "00", "title": "наименование листа", "stage": "РД"}},
-      "tables": [
-        {{"kind": "spec_rebar", "title_raw": "Спецификация арматуры",
-          "rows": [{{"pos": "1", "name": "Арматура A500C Ø12", "diameter_mm": 12, "length_mm": 6000, "qty": 10, "unit": "шт", "concrete_class": null, "volume_m3": null, "mass_total_kg": 106.6, "block_id": "b0_12"}}]}}
-      ]
-    }}
-  ]
-}}
-
-Жёсткие правила:
-- Должно быть ровно {len(baseline.sheets)} листов с page_index от 0 до {len(baseline.sheets) - 1} по одному разу.
-- sheet_no — целое положительное (номер листа в альбоме, например 1, 2, 3...), у всех листов РАЗНЫЕ; stamp.sheet_no указывай равным sheet_no.
-- stamp.cipher и stamp.revision ставь так, чтобы у большинства листов с таблицами они совпадали с верхними cipher_norm и revision (если уверен в шифре из штампа — используй его).
-- kind таблицы только из: {", ".join(kinds)}. Для листов без таблиц укажи tables: [] (бейзлайн дополнит пустые листы сам).
-- В строках обязательны непустые pos (строка, если нет — поставь порядковый номер) и name; diameter_mm, length_mm, qty, volume_m3, mass_total_kg — числа или null. block_id указывай из text_blocks этой же страницы, если строка взята из текста (если строка взята из бейзлайна без нового block_id — null).
-"""
     session_key = f"agent:{config.agent_id}:veles-bridge-{job_id}"
-    raw = runner.run_agent(job_dir, prompt, timeout=config.default_timeout, session_key=session_key)
-
-    try:
-        assembled = _assemble(raw, baseline, blocks, file_sha256)
-        with pymupdf.open(pdf_path) as pdf:
-            review_document(assembled, pdf, filename, file_sha256)
-        return assembled
-    except Exception:
-        fallback = AgentResult(file_sha256=baseline.file_sha256, cipher_norm=baseline.cipher_norm,
-                               revision=baseline.revision, sheets=[s.model_copy(deep=True) for s in baseline.sheets])
-        try:
-            with pymupdf.open(pdf_path) as pdf:
-                review_document(fallback, pdf, filename, file_sha256)
-            return fallback
-        except Exception as exc:
-            raise BridgeAgentError("Результат агента и штатный бейзлайн не прошли проверку схемы") from exc
-
-
-def _assemble(data: dict, baseline, blocks: dict, file_sha256: str):
-    from app.rd.ai_parser import AgentResult
-    from app.rd.schemas import Provenance, Sheet, Source, SpecRow, Stamp, Table, TableKind
-
-    if not isinstance(data, dict) or not isinstance(data.get("sheets"), list):
-        raise ValueError("Неверный формат result.json")
-    by_page = {s["page_index"]: s for s in data["sheets"] if isinstance(s, dict) and "page_index" in s}
-    base_by_page = {s.page_index: s for s in baseline.sheets}
-    pages = sorted(base_by_page)
-    if set(by_page) != set(pages):
-        raise ValueError("Агент покрыл не все страницы документа")
-
-    used_numbers = set()
-    resolved_numbers = {}
-    for p in pages:
-        base_s = base_by_page[p]
-        candidate = _as_int(by_page[p].get("sheet_no"))
-        if candidate is None or candidate <= 0 or candidate in used_numbers:
-            candidate = base_s.sheet_no if base_s.sheet_no not in used_numbers else None
-        if candidate is None:
-            candidate = p + 1
-            while candidate in used_numbers:
-                candidate += 1
-        used_numbers.add(candidate)
-        resolved_numbers[p] = candidate
-
-    doc_cipher = str(data.get("cipher_norm") or baseline.cipher_norm or "").strip()
-    doc_rev = str(data.get("revision") if data.get("revision") is not None else baseline.revision)
-    sheets = []
-    for p in pages:
-        base_s = base_by_page[p]
-        item = by_page[p]
-        page_w, page_h = base_s.width_pt or 595.0, base_s.height_pt or 842.0
-        fallback_prov = base_s.stamp.prov.model_copy(deep=True)
-        fallback_prov.page = p
-        stamp_data = item.get("stamp") if isinstance(item.get("stamp"), dict) else {}
-        sheet_no = resolved_numbers[p]
-        stamp = Stamp(
-            cipher=str(stamp_data.get("cipher") or base_s.stamp.cipher or doc_cipher),
-            cipher_norm=base_s.stamp.cipher_norm or "",
-            stage=stamp_data.get("stage") or base_s.stamp.stage or "РД",
-            sheet_no=sheet_no,
-            sheet_label=stamp_data.get("sheet_label") or item.get("sheet_label") or base_s.stamp.sheet_label,
-            sheets_total=base_s.stamp.sheets_total,
-            title=str(stamp_data.get("title") or base_s.stamp.title or "Лист РД")[:500],
-            object_name=base_s.stamp.object_name,
-            revision=str(stamp_data.get("revision") if stamp_data.get("revision") is not None else doc_rev),
-            prov=Provenance(page=p, bbox=list(fallback_prov.bbox) if fallback_prov.bbox else _clamp_box([20, page_h - 100, page_w - 20, page_h - 20], page_w, page_h),
-                            source=Source.llm, confidence=0.8, raw=base_s.stamp.prov.raw or "agent"),
-        )
-
-        tables = []
-        raw_tables = item.get("tables") if isinstance(item.get("tables"), list) else []
-        for t_idx, t_item in enumerate(raw_tables):
-            if not isinstance(t_item, dict):
-                continue
+    patch = None
+    prompts = [
+        prompt,
+        ("СТОП: в прошлом ходе ты не записал валидный result.json (ты написал текст-план вместо вызова инструментов "
+         "или неверный JSON). Это провал формата. НЕ пиши ни слова текста — СЕЙЧАС же вызови инструмент exec, "
+         f"проверь страницы через pdf_verify_tool.py (инструмент {VERIFY_TOOL_PATH}, PDF {pdf_path.resolve()}) "
+         f"и запиши итоговый JSON строго в {result_file} инструментом write. В ответе только OK."),
+    ]
+    for attempt, current_prompt in enumerate(prompts):
+        if result_file.exists():
             try:
-                kind = TableKind(str(t_item.get("kind") or "spec_rebar"))
-            except ValueError:
-                kind = TableKind.spec_rebar
-            base_table_prov = (base_s.tables[t_idx].prov.model_copy(deep=True)
-                               if t_idx < len(base_s.tables) else stamp.prov.model_copy(deep=True))
-            base_table_prov.page = p
-            if not base_table_prov.bbox:
-                base_table_prov.bbox = stamp.prov.bbox
-            rows = []
-            raw_rows = t_item.get("rows") if isinstance(t_item.get("rows"), list) else []
-            for r_item in raw_rows:
-                if not isinstance(r_item, dict):
-                    continue
-                name = str(r_item.get("name") or "").strip()
-                if not name:
-                    continue
-                block_id = r_item.get("block_id")
-                if block_id in blocks and blocks[block_id]["page_index"] == p:
-                    binfo = blocks[block_id]
-                    prov = Provenance(page=p, bbox=binfo["bbox"], source=Source.llm,
-                                      confidence=0.8, raw=binfo["text"][:200])
-                else:
-                    prov = base_table_prov.model_copy(deep=True)
-                qty = _num(r_item.get("qty"))
-                rows.append(SpecRow(
-                    pos=str(r_item.get("pos") if r_item.get("pos") is not None else "-")[:64] or "-",
-                    name=name[:500],
-                    diameter_mm=_num(r_item.get("diameter_mm")),
-                    length_mm=_num(r_item.get("length_mm")),
-                    qty=qty,
-                    unit=str(r_item.get("unit"))[:32] if r_item.get("unit") else None,
-                    mass_total_kg=_num(r_item.get("mass_total_kg")),
-                    concrete_class=str(r_item.get("concrete_class"))[:32] if r_item.get("concrete_class") else None,
-                    volume_m3=_num(r_item.get("volume_m3")),
-                    prov=prov,
-                ))
-            if rows:
-                tables.append(Table(kind=kind, title_raw=str(t_item.get("title_raw") or "Спецификация")[:500],
-                                    prov=base_table_prov, rows=rows))
-        if not any(t.rows for t in tables) and base_s.tables:
-            tables = [t.model_copy(deep=True) for t in base_s.tables]
-            for t in tables:
-                t.prov.page = p
-        sheets.append(Sheet(sheet_no=sheet_no, page_index=p, width_pt=page_w, height_pt=page_h,
-                            stamp=stamp, tables=tables))
+                result_file.unlink()
+            except OSError:
+                pass
+        try:
+            raw = runner.run_agent(job_dir, current_prompt, timeout=config.default_timeout, session_key=session_key)
+        except Exception as exc:
+            logger.warning("Job %s: агент моста не вернул результат на попытке %d (%s)", job_id, attempt + 1, exc)
+            raw = None
+        if isinstance(raw, dict) and any(k in raw for k in ("row_updates", "stamp_updates", "new_rows")):
+            patch = raw
+            break
+        if raw is not None and not isinstance(raw, dict):
+            logger.warning("Job %s: неожиданный тип ответа агента (%s)", job_id, type(raw).__name__)
+        # Если runner прочитал старый result.json или stdout не дал патча — пробуем толчок (до конца списка prompts)
+        if result_file.is_file():
+            try:
+                file_data = json.loads(result_file.read_text(encoding="utf-8"))
+                if isinstance(file_data, dict) and any(k in file_data for k in ("row_updates", "stamp_updates", "new_rows")):
+                    patch = file_data
+                    break
+            except (OSError, ValueError):
+                pass
 
-    cipher_norm = doc_cipher or baseline.cipher_norm
-    return AgentResult(file_sha256=file_sha256, cipher_norm=cipher_norm, revision=doc_rev, sheets=sheets)
+    from app.rd.ai_parser import AgentResult
+    if patch:
+        try:
+            assembled = _assemble(baseline, patch, file_sha256)
+            reviewed_doc = _finalize_review(assembled, pdf_path, filename, file_sha256)
+            (job_dir / "reviewed_document.json").write_text(reviewed_doc.model_dump_json(), encoding="utf-8")
+            return AgentResult(file_sha256=reviewed_doc.file_sha256, cipher_norm=reviewed_doc.cipher_norm,
+                               revision=reviewed_doc.revision, sheets=reviewed_doc.sheets)
+        except Exception as exc:
+            logger.warning("Job %s: патчи агента не прошли review_document (%s) — возвращаем чистый бейзлайн", job_id, exc)
+
+    fallback = _assemble(baseline, {}, file_sha256)
+    reviewed_doc = _finalize_review(fallback, pdf_path, filename, file_sha256)
+    (job_dir / "reviewed_document.json").write_text(reviewed_doc.model_dump_json(), encoding="utf-8")
+    return AgentResult(file_sha256=reviewed_doc.file_sha256, cipher_norm=reviewed_doc.cipher_norm,
+                       revision=reviewed_doc.revision, sheets=reviewed_doc.sheets)
 
 
-def _as_int(value):
-    if isinstance(value, bool):
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
+def _build_prompt(input_file: Path, result_file: Path, pdf_path: Path, config,
+                  cipher_norm: str, revision: str, baseline_sheets_brief: list | None = None) -> str:
+    py = sys.executable
+    tool = VERIFY_TOOL_PATH
+    pages_with_tables = [s["page_index"] for s in (baseline_sheets_brief or []) if s.get("tables")]
+    concrete_pages = [s["page_index"] for s in (baseline_sheets_brief or [])
+                      if any(t.get("kind") == "spec_concrete" for t in s.get("tables", []))]
+    start_pages = concrete_pages[:2] or pages_with_tables[:2] or [0]
+    volume_targets = []
+    for bs in (baseline_sheets_brief or []):
+        for bt in bs.get("tables", []):
+            if bt.get("kind") != "spec_concrete":
+                continue
+            for r in bt.get("rows", []):
+                if r.get("volume_m3") is not None and (r.get("volume_needs_basis") or (r.get("qty") and r.get("qty") > 1)):
+                    volume_targets.append(f"page_index={bs['page_index']}, table_index={bt['table_index']}, row_index={r['row_index']} "
+                                          f"(поз. {r['pos']}, кол-во {r.get('qty')}, объём в строке {r.get('volume_m3')} м³, примечание: {r.get('note') or '—'})")
+    volume_targets_text = "\n".join(f"  - {line}" for line in volume_targets) or "  (строк с обязательным выбором volume_basis нет)"
+    start_page_arg = ",".join(str(p) for p in start_pages)
+    first_cmd = f'"{py}" "{tool}" lines --pdf "{pdf_path}" --page {start_page_arg}'
+    return f"""СТРОГОЕ ПРАВИЛО №1: Вызывай инструменты ТОЛЬКО через штатный механизм вызова инструментов (tool/function calling). НИКОГДА не пиши вызов инструмента в виде текстовой строки в сообщении — если ты напечатал в ответе слова «exec», «write» или «command» — ты НЕ выполнил действие, а провалил задачу. Запрещены также текстовые обещания («Я сейчас проверю...»).
+Твой ПЕРВЫЙ ход должен состоять ИСКЛЮЧИТЕЛЬНО из настоящего вызова инструмента exec (поле command) со следующей командой оболочки (передай эту строку как значение параметра command вызова инструмента):
+{first_cmd}
+
+Ты проверяешь и точечно дополняешь разбор строительного альбома РД для системы Veles. Ничего не отправляй наружу и не меняй файлы вне рабочей папки.
+
+ГЛАВНОЕ: штатный детерминированный парсер УЖЕ извлёк ВСЕ таблицы, строки спецификаций, ведомости расхода стали (ВРС), ведомости деталей и эскизы с ТОЧНЫМИ координатами (bbox) строк. НЕ переписывай их заново и НЕ возвращай весь документ — ты присылаешь ТОЛЬКО точечные изменения (патчи). Все остальные строки автоматически остаются без изменений со своими точными bbox. Уложись в 4–8 минут: сделай не больше 8–12 вызовов инструментов.
+
+Файл со сводкой бейзлайна: {input_file}
+Обозначения внутри: baseline_sheets[] (page_index — 0-based индекс страницы, table_index — индекс таблицы в sheet.tables, row_index — индекс строки в table.rows). Все bbox указаны в координатах страницы PDF (pt).
+
+ОБЯЗАТЕЛЬНАЯ самопроверка сомнительных данных по оригинальному PDF:
+Оригинальный PDF, переданный приложением: {pdf_path}
+Ты ОБЯЗАН перед любым исправлением или подтверждением сомнительных данных проверить их в этом PDF самостоятельно через exec:
+- Текст строк с точными координатами (можно сразу несколько страниц через запятую — одним вызовом!):
+  "{py}" "{tool}" lines --pdf "{pdf_path}" --page 2,3
+  Чтобы не тянуть лишний текст, сужай по области штампа или строки: добавь --bbox x0 y0 x1 y1 (координаты есть в stamp.bbox и row.bbox в input.json).
+- Если на нужном фрагменте текстовый слой пуст или битый — отрендери область в PNG и прочитай её инструментом read (используй только при реальной необходимости, lines быстрее):
+  "{py}" "{tool}" render --pdf "{pdf_path}" --page 2 --bbox x0 y0 x1 y1 --dpi 150
+
+Что проверить и дополнить:
+1. Штампы (stamp_updates): где stamp.title пустой ("") — проверь текст штампа командой lines по stamp.bbox и передай title (точное наименование листа из штампа, например «Армирование стен», или название схемы с отметкой). Если title реально не напечатан, можно оставить пустым. Номера листов sheet_no НЕ меняй.
+Вот конкретный список строк бетона, для которых ОБЯЗАТЕЛЬНО нужно решить volume_basis:
+{volume_targets_text}
+
+2. Спецификация бетона (kind = "spec_concrete") — ОСНОВНАЯ ТВОЯ ЗАДАЧА. По каждой строке из списка выше верни отдельный элемент в row_updates с ОБОИМИ полями сразу: и "volume_basis" ("per_unit" или "total"), и непустой "volume_basis_reason". Если передать только "volume_basis_reason" без поля "volume_basis" — твоя проверка считается невыполненной!
+   - concrete_class: проверь по PDF, указан ли класс бетона у строк, где он null. Передавай ТОЛЬКО реально напечатанный в альбоме класс (проверив через lines), НЕ выдумывай. Если на листе его нет — не передавай поле.
+   - volume_basis для строк, где volume_m3 задан: "per_unit" (объём напечатан на ОДНО изделие) или "total" (объём на ВСЮ позицию). Проверь qty, примечание (note), а при сомнении габариты на чертеже через lines. ОБЯЗАТЕЛЬНО пиши непустой volume_basis_reason с конкретным основанием и числами (10–250 символов; если основание получено перекрёстным расчётом, а не прямой записью — честно укажи это и цифры расчёта). Для строк с qty=1 и объёмом за штуку укажи per_unit и объясни (1 шт.). Для конструкций с qty=null и объёмом в примечании проверь смысл по PDF (обычно это объём на всю позицию данной марки на этой отметке -> "total", если подтверждается).
+3. Спецификация арматуры и ВРС (kind = "spec_rebar" и "vrs"): проверь, нет ли ошибок разбора отдельных строк (пустой diameter_mm при указанном диаметре, явно потерянная длина), сверяясь с lines по bbox сомнительной строки. ВРС и спецификацию штатная система сверяет сама — не подгоняй количества и массы из проекта друг под друга. Передавай только реальные ошибки чтения PDF, подтверждённые текстом строки.
+4. НЕ меняй координаты bbox существующих строк. Значения null или "" в "set" игнорируются (не стирают существующее значение) — просто не включай их в "set".
+
+Формат result.json — запиши строго инструментом write в файл:
+{result_file}
+{{
+  "cipher_norm": "{cipher_norm}",
+  "revision": "{revision or '00'}",
+  "stamp_updates": [
+    {{"page_index": 2, "set": {{"title": "..."}}}}
+  ],
+  "row_updates": [
+    {{"page_index": 2, "table_index": 0, "row_index": 1, "set": {{"volume_basis": "per_unit", "volume_basis_reason": "..."}}}}
+  ],
+  "new_rows": []
+}}
+Включай в списки только реальные изменения/подтверждения. Если менять нечего — запиши {{"stamp_updates": [], "row_updates": [], "new_rows": []}}.
+В финальном ответе напиши ТОЛЬКО: OK.
+"""

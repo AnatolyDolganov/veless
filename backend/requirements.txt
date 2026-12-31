@@ -39,6 +39,7 @@ python-telegram-bot>=21.0
 
 # РД: отдельный воркер, векторные PDF и сканы
 PyMuPDF==2.2
+pdfplumber==0.11.11
 numpy>=2.0,<3
 fonttools==4.69.1
 rapidfuzz==3.14.7
