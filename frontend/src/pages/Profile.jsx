@@ -24,6 +24,14 @@ export default function Profile() {
     setF((current) => current.language === lang ? current : { ...current, language: lang });
   }, [lang]);
   const [pwd, setPwd] = useState({ current_password: '', new_password: '', repeat: '' });
+  const [tfSetup, setTfSetup] = useState(null);
+  const [tfCode, setTfCode] = useState('');
+  const [tfRecovery, setTfRecovery] = useState(null);
+  const [tfPwd, setTfPwd] = useState('');
+  const [tfDisableCode, setTfDisableCode] = useState('');
+  const [tfBusy, setTfBusy] = useState(false);
+  const [tfError, setTfError] = useState(null);
+  const [tfCopied, setTfCopied] = useState(false);
   const [queue, setQueue] = useState([]);
   const [installEvt, setInstallEvt] = useState(null);
   const [swState, setSwState] = useState('не зарегистрирован');
@@ -70,6 +78,61 @@ export default function Profile() {
       app.endSession();
       toast(t('password.changed'), 'ok');
     } catch (e) { toast(errText(e), 'err', 8000); }
+  };
+
+  const start2faSetup = async () => {
+    setTfBusy(true); setTfError(null);
+    try {
+      const s = await post('/api/auth/2fa/setup', {});
+      setTfSetup(s);
+      setTfCode('');
+      setTfRecovery(null);
+      setTfCopied(false);
+    } catch (e) { toast(errText(e), 'err', 8000); } finally { setTfBusy(false); }
+  };
+
+  const confirm2faEnable = async () => {
+    if (!tfCode.trim()) { setTfError('Введите код из приложения'); return; }
+    setTfBusy(true); setTfError(null);
+    try {
+      const r = await post('/api/auth/2fa/enable', { code: tfCode.trim() });
+      setTfRecovery(r.recovery_codes || []);
+      setTfSetup(null);
+      setTfCode('');
+      setTfCopied(false);
+      app.setUser((prev) => ({ ...(prev || {}), two_factor_enabled: true }));
+      try { await app.refreshMe(); } catch { /* локальное состояние уже обновлено */ }
+    } catch (e) { setTfError(errText(e)); } finally { setTfBusy(false); }
+  };
+
+  const disable2fa = async () => {
+    if (!tfPwd || !tfDisableCode.trim()) { setTfError('Укажите текущий пароль и код из приложения'); return; }
+    setTfBusy(true); setTfError(null);
+    try {
+      await post('/api/auth/2fa/disable', { password: tfPwd, code: tfDisableCode.trim() });
+      app.setUser((prev) => ({ ...(prev || {}), two_factor_enabled: false }));
+      setTfPwd(''); setTfDisableCode('');
+      toast('Двухфакторная аутентификация отключена', 'ok');
+      try { await app.refreshMe(); } catch { /* локальное состояние уже обновлено */ }
+    } catch (e) { toast(errText(e), 'err', 8000); } finally { setTfBusy(false); }
+  };
+
+  const copyRecovery = async () => {
+    const text = (tfRecovery || []).join('\n');
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand('copy'); } finally { ta.remove(); }
+      }
+      setTfCopied(true);
+    } catch { setTfCopied(false); }
   };
 
   const sync = async () => {
@@ -182,6 +245,75 @@ export default function Profile() {
           )}
         </Card>
       </div>
+
+      <Card title="Двухфакторная аутентификация (2FA)" right={(
+        <Badge kind={u.two_factor_enabled ? 'ok' : 'info'}>
+          {u.two_factor_enabled ? 'Включена' : 'Выключена'}
+        </Badge>
+      )}>
+        <div className="small muted" style={{ marginBottom: 10 }}>
+          Коды генерирует приложение-аутентификатор (Google Authenticator, Яндекс Ключ, Aegis и т.п.).
+          При включённой 2FA для входа нужен код из приложения или резервный код.
+        </div>
+        {tfError && <Notice kind="err">{tfError}</Notice>}
+
+        {tfRecovery ? (
+          <>
+            <Notice kind="warn">
+              Сохраните эти резервные коды в надёжном месте — каждый работает один раз.
+            </Notice>
+            <div style={{
+              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+              display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px 16px',
+              fontSize: 13, margin: '10px 0 12px',
+            }}>
+              {tfRecovery.map((c) => <div key={c}>{c}</div>)}
+            </div>
+            <div className="btn-row">
+              <Btn onClick={copyRecovery}>{tfCopied ? 'Коды скопированы ✓' : 'Скопировать коды'}</Btn>
+              <Btn kind="primary" onClick={() => { setTfRecovery(null); setTfCopied(false); }}>
+                Готово, коды сохранены
+              </Btn>
+            </div>
+          </>
+        ) : tfSetup ? (
+          <>
+            <div className="small" style={{ marginBottom: 8 }}>
+              Отсканируйте QR-код в приложении или введите ключ вручную, затем подтвердите кодом из приложения.
+            </div>
+            <div style={{ marginBottom: 10 }}>
+              <img src={tfSetup.qr_code} alt="QR" style={{ maxWidth: 220 }} />
+            </div>
+            <div className="tiny muted" style={{ marginBottom: 4 }}>Ключ для ручного ввода:</div>
+            <div style={{
+              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+              wordBreak: 'break-all', marginBottom: 12, fontSize: 13,
+            }}>{tfSetup.secret}</div>
+            <Field label="Код из приложения (6 цифр)">
+              <Input value={tfCode} onChange={(e) => setTfCode(e.target.value)}
+                autoComplete="one-time-code" placeholder="000000" />
+            </Field>
+            <div className="btn-row">
+              <Btn kind="primary" busy={tfBusy} onClick={confirm2faEnable}>Подтвердить и включить</Btn>
+              <Btn kind="ghost" disabled={tfBusy} onClick={() => { setTfSetup(null); setTfCode(''); setTfError(null); }}>Отмена</Btn>
+            </div>
+          </>
+        ) : u.two_factor_enabled ? (
+          <>
+            <Field label="Текущий пароль">
+              <Input type="password" value={tfPwd} onChange={(e) => setTfPwd(e.target.value)}
+                autoComplete="current-password" />
+            </Field>
+            <Field label="Код из приложения или резервный код">
+              <Input value={tfDisableCode} onChange={(e) => setTfDisableCode(e.target.value)}
+                autoComplete="one-time-code" placeholder="000000 или XXXXX-XXXXX" />
+            </Field>
+            <Btn kind="danger" busy={tfBusy} onClick={disable2fa}>Отключить 2FA</Btn>
+          </>
+        ) : (
+          <Btn kind="primary" busy={tfBusy} onClick={start2faSetup}>Включить 2FA</Btn>
+        )}
+      </Card>
 
       {app.hasActionRole && <Card title="Проактивные напоминания помощника">
         <Check checked={!!remind} onChange={(e) => {

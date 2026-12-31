@@ -39,6 +39,14 @@ class Settings(BaseSettings):
     secret_key: str = "veles-dev-secret-change-me"
     access_token_ttl_minutes: int = 480      # смена + запас (было 720)
     algorithm: str = "HS256"
+    # Двухфакторная аутентификация (TOTP): добровольна по умолчанию.
+    # require_2fa_roles — роли через запятую (например, "admin,manager"), для которых
+    # при входе требуется обязательная привязка 2FA перед выдачей полного токена.
+    totp_issuer: str = "VelesStroyMontazh"
+    totp_challenge_ttl_minutes: int = 5
+    totp_max_attempts: int = 5
+    totp_rate_window_seconds: int = 300
+    require_2fa_roles: str = ""
     # false — токен НЕ принимается из query-параметра ?token=.
     # Скачивание файлов (Excel/PDF) во фронтенде идёт через fetch + Blob,
     # заголовок Authorization не попадает в access-логи nginx и историю браузера.

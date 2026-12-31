@@ -196,6 +196,12 @@ class User(Base):
     must_change_password: Mapped[bool | None] = mapped_column(Boolean, default=False)
     # Nullable for databases upgraded through the legacy auto-migration path.
     token_version: Mapped[int | None] = mapped_column(Integer, default=0)
+    # TOTP 2FA: секрет привязки (до enable хранит неподтверждённый секрет),
+    # SHA-256 хеши одноразовых резервных кодов (JSON-список), последний использованный шаг.
+    totp_secret: Mapped[str | None] = mapped_column(String(64))
+    totp_enabled: Mapped[bool | None] = mapped_column(Boolean, default=False)
+    totp_recovery_codes: Mapped[str | None] = mapped_column(Text)
+    totp_last_step: Mapped[int | None] = mapped_column(Integer)
     assistant_reminders: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime)

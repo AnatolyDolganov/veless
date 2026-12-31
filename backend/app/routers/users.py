@@ -187,6 +187,21 @@ def reset_password(uid: int, payload: ResetPasswordIn, request: Request, db: DbD
     return {"ok": True, "user": _with_titles(db, u)}
 
 
+@router.post("/users/{uid}/reset-2fa")
+def reset_2fa(uid: int, request: Request, db: DbDep, admin: AdminDep):
+    """Административный сброс 2FA пользователя (с завершением его активных сессий)."""
+    lock_access(db, admin)
+    u = _account_or_404(db, uid)
+    u.totp_secret = None
+    u.totp_enabled = False
+    u.totp_recovery_codes = None
+    u.totp_last_step = None
+    revoke_user_tokens(db, u.id)
+    db.commit()
+    write_audit(db, action="2fa_admin_reset", user=admin, request=request, entity="user", entity_id=u.id)
+    return {"ok": True, "user": _with_titles(db, u)}
+
+
 @router.post("/users/{uid}/auto-code")
 def auto_code(uid: int, request: Request, db: DbDep, admin: AdminDep):
     """Авто-шифр прораба (для колонки «шифр прораба» в форме «Отчёт за смену»)."""

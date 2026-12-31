@@ -84,7 +84,7 @@ export async function request(path, { method = 'GET', body, params, raw = false,
     throw new ApiError(0, 'Нет связи с сервером — данные сохранятся в офлайн-очереди', null);
   }
 
-  if (res.status === 401 && !raw && path !== '/api/auth/login') {
+  if (res.status === 401 && !raw && path !== '/api/auth/login' && path !== '/api/auth/2fa/verify') {
     // A background request from a previous session must not log out a new login.
     if (token === auth.token) {
       auth.clear();

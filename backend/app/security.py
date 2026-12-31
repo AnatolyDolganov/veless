@@ -70,7 +70,7 @@ def verify_password(raw: str, hashed: str) -> bool:
 # JWT
 # --------------------------------------------------------------------------- #
 def create_token(user_id: int, username: str, role: str, token_version: int,
-                 ttl_minutes: int | None = None) -> str:
+                 ttl_minutes: int | None = None, scope: str | None = None) -> str:
     now = datetime.now(timezone.utc)
     payload = {
         "sub": str(user_id),
@@ -80,6 +80,8 @@ def create_token(user_id: int, username: str, role: str, token_version: int,
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(minutes=ttl_minutes or settings.access_token_ttl_minutes)).timestamp()),
     }
+    if scope:
+        payload["scope"] = scope
     return jwt.encode(payload, settings.secret_key, algorithm=settings.algorithm)
 
 
@@ -127,6 +129,10 @@ def current_user(
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Требуется авторизация",
                             headers={"WWW-Authenticate": "Bearer"})
     data = decode_token(token)
+    # Промежуточные токены 2FA (scope="2fa" / "2fa_setup") не дают доступа к API —
+    # они принимаются только эндпоинтами подтверждения/настройки второго фактора.
+    if data.get("scope"):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Требуется подтверждение второго фактора")
     try:
         user_id = int(data["sub"])
     except (KeyError, TypeError, ValueError):

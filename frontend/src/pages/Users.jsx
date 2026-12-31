@@ -327,11 +327,22 @@ export default function Users() {
               {!r.phone && !r.email ? '—' : null}
             </div>) },
           { key: 'last_login_at', title: 'Последний вход', cls: 'detailed', render: (r) => (r.last_login_at ? dt(r.last_login_at) : <span className="muted">не входил</span>) },
-          { key: 'is_active', title: 'Статус', render: (r) => (r.is_active ? <Badge kind="ok">активен</Badge> : <Badge kind="err">отключён</Badge>) },
+          { key: 'is_active', title: 'Статус', render: (r) => (
+            <span style={{ display: 'inline-flex', gap: 4, flexWrap: 'wrap' }}>
+              {r.is_active ? <Badge kind="ok">активен</Badge> : <Badge kind="err">отключён</Badge>}
+              {r.two_factor_enabled && <Badge kind="ok">2FA</Badge>}
+            </span>) },
           can.admin && { key: 'a', title: 'Действия', render: (r) => (
             <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
               <Btn sm kind="ghost" onClick={() => setEditing(r)}><Translate id="common.edit" /></Btn>
               <Btn sm kind="ghost" onClick={() => setPw(r)}>🔑 Пароль</Btn>
+              {can.admin && r.two_factor_enabled && (
+                <Btn sm kind="ghost" onClick={() => {
+                  if (window.confirm(`Сбросить двухфакторную аутентификацию для «${r.full_name}»? Пользователь выйдет из системы.`)) {
+                    act(() => post(`/api/users/${r.id}/reset-2fa`));
+                  }
+                }}>Сброс 2FA</Btn>
+              )}
               {!r.code && (
                 <Btn sm kind="ghost" onClick={() => act(() => post(`/api/users/${r.id}/auto-code`))}>Шифр</Btn>
               )}

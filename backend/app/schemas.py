@@ -61,6 +61,25 @@ class LoginIn(BaseModel):
     language: LANGS | None = None
 
 
+class TwoFactorChallengeIn(BaseModel):
+    challenge_token: str = Field(min_length=10, max_length=4096)
+    code: str = Field(min_length=4, max_length=32)
+
+
+class TwoFactorSetupIn(BaseModel):
+    challenge_token: str | None = Field(default=None, max_length=4096)
+
+
+class TwoFactorEnableIn(BaseModel):
+    code: str = Field(min_length=4, max_length=32)
+    challenge_token: str | None = Field(default=None, max_length=4096)
+
+
+class TwoFactorDisableIn(BaseModel):
+    password: str = Field(min_length=1, max_length=128)
+    code: str = Field(min_length=4, max_length=32)
+
+
 class ProfileIn(BaseModel):
     full_name: str | None = None
     language: LANGS | None = None
