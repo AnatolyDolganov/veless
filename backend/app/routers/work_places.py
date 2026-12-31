@@ -13,14 +13,14 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..audit import write_audit
-from ..database import get_db
+from ..database import get_db, SessionLocal
 from ..deps import find_work_site, get_or_404
 from ..models import (
     AlbumConstruction,
@@ -848,8 +848,62 @@ def _proposal_out(row: AiBridgeProposal) -> dict:
     }
 
 
-@router.post(RD_IMPORT + "/{revision_id}/ai-proposal")
-def album_rd_ai_proposal(aid: int, revision_id: int, request: Request, db: DbDep, user: AlbumEditor):
+def _run_tree_ai_proposal(proposal_id: int, aid: int, revision_id: int, settings_data: dict) -> None:
+    """Background job: asks the bridge for tree-import options and stores the draft or failure."""
+    from ..rd import bridge_client
+
+    bridge_settings = bridge_client.BridgeSettings.model_validate(settings_data)
+    db = SessionLocal()
+    try:
+        row = db.get(AiBridgeProposal, proposal_id)
+        if row is None:
+            return
+        try:
+            album = _active_album(db, aid)
+            record, source = rd_album_import.source_snapshot(revision_id)
+            work_opts = rd_album_import.work_options(db, album, record, source)
+            locations = list(db.scalars(select(WorkLocation).where(
+                WorkLocation.site_id == album.site_id, WorkLocation.is_active.is_(True)
+            ).order_by(WorkLocation.sort_order, WorkLocation.id)))
+            location_items = [{"id": loc.id, "name": loc.name, "code": loc.code} for loc in locations]
+            tables_context = [
+                {"id": t["id"], "sheet_no": t["sheet_no"], "kind": t["kind"], "title": t.get("title") or ""}
+                for t in record.get("tables", [])
+            ]
+            payload = jsonable_encoder({
+                "album": {"id": album.id, "code": album.code, "name": getattr(album, "name", None)},
+                "revision_id": revision_id,
+                "tables": tables_context,
+                "sources": work_opts["sources"],
+                "works": work_opts["works"],
+                "current_options": work_opts["options"],
+                "locations": location_items,
+            })
+            answer = bridge_client.propose_tree_import(bridge_settings, payload)
+            raw_notes = answer.get("notes") if isinstance(answer.get("notes"), list) else []
+            stored_payload = {
+                "summary": str(answer.get("summary") or "Предложение ИИ сформировано")[:4000],
+                "suggested_options": sanitize_bridge_options(
+                    answer.get("suggested_options") or {}, work_opts, {loc.id for loc in locations}
+                ),
+                "notes": [note[:1000] for note in raw_notes if isinstance(note, str)][:50],
+            }
+            row.status = "draft"
+            row.payload = stored_payload
+            row.summary = stored_payload["summary"]
+        except Exception as exc:
+            message = f"ИИ-агент не смог подготовить предложение: {exc}"
+            row.status = "failed"
+            row.summary = message[:1000]
+            row.payload = {"summary": row.summary, "suggested_options": {}, "notes": []}
+        db.commit()
+    finally:
+        db.close()
+
+
+@router.post(RD_IMPORT + "/{revision_id}/ai-proposal", status_code=status.HTTP_202_ACCEPTED)
+def album_rd_ai_proposal(aid: int, revision_id: int, request: Request, background: BackgroundTasks,
+                         db: DbDep, user: AlbumEditor):
     from ..rd import bridge_client, repository as rd_repo
 
     album = _active_album(db, aid)
@@ -859,40 +913,19 @@ def album_rd_ai_proposal(aid: int, revision_id: int, request: Request, db: DbDep
         bridge_settings = bridge_client.BridgeSettings.model_validate(rd_repo.bridge_settings(store))
     if not bridge_settings.enabled or not bridge_settings.complete:
         raise HTTPException(503, "ИИ-мост отключён или не настроен администратором.")
+    rd_album_import.source_snapshot(revision_id)  # проверяет существование и готовность ревизии (404/409)
 
-    record, source = rd_album_import.source_snapshot(revision_id)
-    work_opts = rd_album_import.work_options(db, album, record, source)
-    locations = list(db.scalars(select(WorkLocation).where(
-        WorkLocation.site_id == album.site_id, WorkLocation.is_active.is_(True)
-    ).order_by(WorkLocation.sort_order, WorkLocation.id)))
-    location_items = [{"id": loc.id, "name": loc.name, "code": loc.code} for loc in locations]
-    payload = jsonable_encoder({
-        "album": {"id": album.id, "code": album.code, "name": getattr(album, "name", None)},
-        "revision_id": revision_id,
-        "sources": work_opts["sources"],
-        "works": work_opts["works"],
-        "current_options": work_opts["options"],
-        "locations": location_items,
-    })
-    try:
-        answer = bridge_client.propose_tree_import(bridge_settings, payload)
-    except bridge_client.BridgeClientError as exc:
-        raise HTTPException(502, f"ИИ-мост недоступен: {exc}") from exc
-
-    raw_notes = answer.get("notes") if isinstance(answer.get("notes"), list) else []
-    stored_payload = {
-        "summary": str(answer.get("summary") or "")[:4000],
-        "suggested_options": sanitize_bridge_options(answer["suggested_options"], work_opts, {loc.id for loc in locations}),
-        "notes": [note[:1000] for note in raw_notes if isinstance(note, str)][:50],
-    }
-    row = AiBridgeProposal(kind="tree_import", album_id=aid, revision_id=revision_id, status="draft",
-                           payload=stored_payload, summary=stored_payload["summary"], source_tag="ИИ-агент")
+    row = AiBridgeProposal(kind="tree_import", album_id=aid, revision_id=revision_id, status="pending",
+                           payload={"summary": "ИИ-агент анализирует ведомости альбома...", "suggested_options": {}, "notes": []},
+                           summary="ИИ-агент формирует предложение (обычно 2–10 минут). Можно продолжать работу.",
+                           source_tag="ИИ-агент")
     db.add(row)
     db.flush()
     write_audit(db, action="ai_bridge_proposal", user=user, request=request, entity="album",
                 entity_id=aid, detail={"proposal_id": row.id, "revision_id": revision_id}, commit=False)
     db.commit()
     db.refresh(row)
+    background.add_task(_run_tree_ai_proposal, row.id, album.id, revision_id, bridge_settings.model_dump(mode="json"))
     return _proposal_out(row)
 
 

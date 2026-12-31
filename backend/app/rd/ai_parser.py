@@ -1,5 +1,6 @@
 """Server-to-server client for the optional RD extraction agent."""
 import asyncio
+from decimal import Decimal, ROUND_HALF_UP
 from itertools import chain
 import logging
 
@@ -34,6 +35,39 @@ def checked_box(box, page):
 def check_sql_ints(*values):
     if any(value is not None and not -(2**63) <= value < 2**63 for value in values):
         raise ValueError("Integer does not fit the RD store")
+
+
+def _plain_decimal(amount: Decimal) -> Decimal:
+    text = format(amount, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return Decimal(text or "0")
+
+
+def volume_basis_values(volume_m3, qty, basis):
+    """Согласованные unit/total объёмы для подтверждённого основания, иначе None."""
+    if basis not in ("per_unit", "total") or volume_m3 is None:
+        return None, None
+    try:
+        volume = Decimal(str(volume_m3))
+        count = Decimal(str(qty)) if qty is not None else None
+    except (ArithmeticError, ValueError):
+        return None, None
+    if not volume.is_finite() or volume <= 0 or (count is not None and not count.is_finite()):
+        return None, None
+    if basis == "per_unit":
+        unit = volume
+        total = volume * count if count is not None else volume
+    else:
+        total = volume
+        unit = volume / count if count is not None and count > 0 else volume
+    return (_plain_decimal(unit.quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)),
+            _plain_decimal(total.quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)))
+
+
+def confirmed_volume_basis(row):
+    return (row.volume_basis in ("per_unit", "total") and row.volume_m3 is not None
+            and bool((row.volume_basis_reason or "").strip()))
 
 
 def review_document(result, pdf, filename, digest):
@@ -73,8 +107,20 @@ def review_document(result, pdf, filename, digest):
             provenance.extend(entry.prov for entry in chain(table.rows, table.vrs, table.details))
             for row in table.rows:
                 check_sql_ints(row.diameter_mm, row.length_mm)
-                row.verified = False
+                if row.prov.source in (Source.llm, Source.ocr):
+                    # Rows produced by the AI/OCR path always need a reviewer; deterministic
+                    # baseline rows keep the provenance and verification flags they arrived with.
+                    row.verified = False
                 row.uncertain = row.uncertain or not has_identity
+                if confirmed_volume_basis(row):
+                    unit, total = volume_basis_values(row.volume_m3, row.qty, row.volume_basis)
+                    if total is not None:
+                        row.volume_unit_m3, row.volume_total_m3 = unit, total
+                        row.volume_basis_reason = row.volume_basis_reason.strip()[:300]
+                        row.volume_needs_basis = False
+                        if has_identity:
+                            row.uncertain = False
+                        continue
                 # An inferred basis for a concrete volume needs the reviewer's confirmation.
                 row.volume_basis = row.volume_total_m3 = row.volume_unit_m3 = row.volume_basis_reason = None
                 row.volume_needs_basis = (table.kind == TableKind.spec_concrete and row.volume_m3 is not None
@@ -89,7 +135,7 @@ def review_document(result, pdf, filename, digest):
             if prov.page != sheet.page_index:
                 raise ValueError("Invalid provenance page")
             checked_box(prov.bbox, page)
-            prov.source = Source.llm
+            # Keep the real provenance (rule/ocr/llm/manual); only AI-produced entries stay AI.
 
     if not usable:
         raise ValueError("No extracted entries on an identified sheet")

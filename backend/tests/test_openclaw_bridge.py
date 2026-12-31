@@ -219,11 +219,12 @@ def test_sanitize_bridge_options_pure():
     assert "replace_existing" not in out
 
 
-def test_ai_proposal_endpoints_and_sanitization(env, monkeypatch):
+def test_ai_proposal_endpoints_async_and_sanitization(env, monkeypatch):
     client, engine, tmp_path = env
-    url = "/api/work-places/albums/1/rd-import/123/ai-proposal"
+    from app.routers import work_places as wp_mod
+    monkeypatch.setattr(wp_mod, "SessionLocal", lambda: Session(engine))
 
-    # Мост выключен -> 503
+    url = "/api/work-places/albums/1/rd-import/123/ai-proposal"
     assert client.post(url, headers=headers("engineer")).status_code == 503
 
     enable_bridge_in_db(tmp_path)
@@ -233,7 +234,7 @@ def test_ai_proposal_endpoints_and_sanitization(env, monkeypatch):
         "options": {}, "same_file": False,
     }
     monkeypatch.setattr("app.routers.work_places.rd_album_import.source_snapshot",
-                        lambda rev: ({"id": rev, "cipher_norm": "КЖ-1", "revision": "00"}, []))
+                        lambda rev: ({"id": rev, "cipher_norm": "КЖ-1", "revision": "00", "tables": []}, []))
     monkeypatch.setattr("app.routers.work_places.rd_album_import.work_options",
                         lambda db, album, record, source: work_opts)
 
@@ -252,32 +253,94 @@ def test_ai_proposal_endpoints_and_sanitization(env, monkeypatch):
 
     monkeypatch.setattr(bridge_client, "propose_tree_import", fake_propose)
     r = client.post(url, headers=headers("engineer"))
-    assert r.status_code == 200, r.text
+    assert r.status_code == 202, r.text
     data = r.json()
-    assert data["status"] == "draft" and data["source_tag"] == "ИИ-агент"
-    assert data["suggested_options"]["concrete_work_id"] is None
-    assert data["suggested_options"]["rebar_work_id"] == 12
-    assert data["suggested_options"]["default_location_id"] == 7
-    assert data["suggested_options"]["work_bindings"] == {"101": [11]}
-    assert data["notes"] == ["Проверьте привязку"]
-    assert [loc["id"] for loc in seen_payload["locations"]] == [7]  # только активная локация
-
+    assert data["status"] == "pending"
+    # TestClient дожидается фоновой задачи: черновик уже сохранён и санитизирован
     list_url = "/api/work-places/albums/1/rd-import/ai-proposals"
     items = client.get(list_url, headers=headers("engineer")).json()
     assert len(items) == 1 and items[0]["id"] == data["id"]
+    draft = items[0]
+    assert draft["status"] == "draft"
+    assert draft["suggested_options"]["concrete_work_id"] is None
+    assert draft["suggested_options"]["rebar_work_id"] == 12
+    assert draft["suggested_options"]["default_location_id"] == 7
+    assert draft["suggested_options"]["work_bindings"] == {"101": [11]}
+    assert draft["notes"] == ["Проверьте привязку"]
+    assert [loc["id"] for loc in seen_payload["locations"]] == [7]
+
     r = client.post(f"/api/work-places/ai-proposals/{data['id']}/dismiss", headers=headers("engineer"))
     assert r.status_code == 200 and r.json()["status"] == "dismissed"
     with Session(engine) as db:
         assert db.scalar(select(AiBridgeProposal).where(AiBridgeProposal.id == data["id"])).status == "dismissed"
 
-    # Ошибка моста -> 502, запись в БД не создаётся
+    # Ошибка моста в фоне переводит запись в failed, не роняя HTTP-запрос (без 502/504 для UI)
     def fail_propose(settings, payload):
         raise bridge_client.BridgeClientError("HTTP 504")
     monkeypatch.setattr(bridge_client, "propose_tree_import", fail_propose)
     r = client.post(url, headers=headers("engineer"))
-    assert r.status_code == 502
+    assert r.status_code == 202
     items = client.get(list_url, headers=headers("engineer")).json()
-    assert len(items) == 1
+    assert len(items) == 2
+    failed = [it for it in items if it["status"] == "failed"]
+    assert len(failed) == 1 and "не смог подготовить предложение" in failed[0]["summary"]
+
+
+def test_review_document_preserves_rule_source_and_confirmed_basis(tmp_path):
+    _path, content, digest = make_pdf(tmp_path, pages=2)
+    payload = valid_agent_payload(digest, pages=2)
+    row0 = payload["sheets"][0]["tables"][0]["rows"][0]
+    row1 = payload["sheets"][1]["tables"][0]["rows"][0]
+    payload["sheets"][0]["tables"][0]["kind"] = "spec_concrete"
+    payload["sheets"][1]["tables"][0]["kind"] = "spec_concrete"
+    row0["prov"]["source"] = "rule"
+    row0["volume_m3"] = "4.23"
+    row0["qty"] = "5"
+    row0["volume_basis"] = "per_unit"
+    row0["volume_basis_reason"] = "Проверено по PDF: объём на 1 шт."
+    # У строки 1 база без причины — должна быть сброшена, а source=llm требует проверки
+    row1["prov"]["source"] = "llm"
+    row1["volume_m3"] = "2.67"
+    row1["qty"] = "3"
+    row1["volume_basis"] = "per_unit"
+
+    with pymupdf.open(stream=content, filetype="pdf") as pdf:
+        doc = ai_parser.review_document(ai_parser.AgentResult.model_validate(payload), pdf, "sample.pdf", digest)
+    r0 = doc.sheets[0].tables[0].rows[0]
+    r1 = doc.sheets[1].tables[0].rows[0]
+    assert r0.prov.source == Source.rule
+    assert r0.volume_basis == "per_unit" and r0.volume_needs_basis is False
+    assert float(r0.volume_unit_m3) == pytest.approx(4.23)
+    assert float(r0.volume_total_m3) == pytest.approx(21.15)
+    assert r0.uncertain is False
+    assert r1.prov.source == Source.llm and r1.verified is False
+    assert r1.volume_basis is None and r1.volume_needs_basis is True
+
+
+def test_verify_sheet_items_batch_endpoint(env):
+    client, _engine, tmp_path = env
+    path = rd_repo.root()
+    rd_repo.initialize(path)
+    prov = Provenance(page=0, bbox=[20, 100, 400, 120], source=Source.llm)
+    with rd_repo.connection(path, write=True) as db:
+        db.execute("INSERT INTO rd_revision (id, filename, file_sha256, status, pages, pages_done) VALUES (1, 'a.pdf', ?, 'review', 1, 1)",
+                   (sha256(b"pdf").hexdigest(),))
+        db.execute("INSERT INTO rd_sheet (id, revision_id, sheet_no, page_index, stamp_json, notes_json) VALUES (10, 1, 1, 0, '{}', '[]')")
+        db.execute("INSERT INTO rd_table (id, sheet_id, kind, title_raw, ord) VALUES (100, 10, 'spec_rebar', 'Спецификация', 0)")
+        for row_no in (0, 1):
+            item = SpecRow(pos=str(row_no + 1), name="Арматура A500C", diameter_mm=12, qty=2,
+                           prov=prov, verified=False)
+            rd_repo.save_item(db, 100, row_no, item)
+
+    r = client.post("/api/rd/sheets/10/verify-items", headers=headers("engineer"))
+    assert r.status_code == 200, r.text
+    assert r.json() == {"verified": 2}
+    with rd_repo.connection(path) as db:
+        rows = db.execute("SELECT verified, source, payload_json FROM rd_item WHERE table_id=100 ORDER BY row_no").fetchall()
+        assert all(row["verified"] == 1 for row in rows)
+        assert all(SpecRow.model_validate_json(row["payload_json"]).verified is True for row in rows)
+        assert all(row["source"] == "llm" for row in rows)
+    assert client.post("/api/rd/sheets/10/verify-items", headers=headers("engineer")).json() == {"verified": 0}
 
 
 def test_ai_note_notifications_and_column_migration(tmp_path, monkeypatch):

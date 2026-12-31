@@ -8,8 +8,10 @@
 """
 from __future__ import annotations
 
+import os
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 from uuid import uuid4
 
 import httpx
@@ -88,7 +90,7 @@ def main() -> int:
               r.text[:200])
 
         print("== ежедневный отчёт прораба ==")
-        today = date.today()
+        today = datetime.now(ZoneInfo(os.environ.get('ROLLCALL_TIMEZONE', 'Asia/Barnaul'))).date()
         r = c.get(f"{BASE}/api/daily-report")
         check("daily-report 200", r.status_code == 200, r.text[:200])
         rep = r.json()

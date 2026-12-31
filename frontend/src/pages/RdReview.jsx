@@ -635,9 +635,15 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
               if (result.materials_added) setNotice(`Новых записей в справочнике материалов: ${result.materials_added}.`);
             })}>{sheet.accepted ? 'Лист принят ✓' : 'Принять лист'}</button>}
           </header>
-          {reviewing && pendingRows.length > 0 && <p className="rd-empty">
-            Сверьте и примите строки {aiParsed ? 'ИИ' : 'OCR'} во всех таблицах листа. Осталось: {pendingRows.length}.
-          </p>}
+          {reviewing && pendingRows.length > 0 && <div className="rd-actions" style={{ alignItems: 'center' }}>
+            <span className="rd-empty" style={{ margin: 0 }}>
+              Сверьте и примите строки {aiParsed ? 'ИИ' : 'OCR'} во всех таблицах листа. Осталось: {pendingRows.length}.
+            </span>
+            {!sheet.accepted && <button type="button" disabled={busy} onClick={() => task(async () => {
+              await post(`${BASE}/sheets/${sheet.id}/verify-items`);
+              await refresh();
+            })}>Принять все позиции листа ({pendingRows.length})</button>}
+          </div>}
           {!table && <p className="rd-empty">{data ? 'На этом листе нет таблиц.' : 'Загрузка позиций…'}</p>}
           {!!table?.rows.length && <div className="rd-table-scroll"><table className="rd-table">
             <thead><tr><th>Марка / группа</th><th>Наименование</th><th>Ø</th><th>Количество</th>

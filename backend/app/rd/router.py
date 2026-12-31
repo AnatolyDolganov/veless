@@ -781,6 +781,24 @@ def verify_item(item_id: int, path: DBPath, actor: Reviewer):
         return {"verified": True}
 
 
+@router.post("/sheets/{sheet_id}/verify-items")
+def verify_sheet_items(sheet_id: int, path: DBPath, actor: Reviewer):
+    """Batch-confirm all pending positions on a sheet (e.g. AI/OCR rows verified by reviewer)."""
+    with rd.connection(path, write=True) as db:
+        sheet = sheet_context(db, sheet_id)
+        review(sheet)
+        verified = 0
+        for row in db.execute("""SELECT i.* FROM rd_item i JOIN rd_table t ON i.table_id=t.id
+                                 WHERE t.sheet_id=? AND i.verified=0""", (sheet_id,)).fetchall():
+            item = SpecRow.model_validate_json(row["payload_json"])
+            item.verified = True
+            rd.save_item(db, row["table_id"], row["row_no"], item, row["id"])
+            verified += 1
+        if verified:
+            rd.audit(db, sheet["revision_id"], actor.id, "verify_sheet_items", sheet_id, 0, verified)
+        return {"verified": verified}
+
+
 @router.post("/sheets/{sheet_id}/accept")
 def accept_sheet(sheet_id: int, request: Request, path: DBPath, actor: Reviewer, catalog: Annotated[Session, Depends(get_db)]):
     with rd.connection(path, write=True) as db:

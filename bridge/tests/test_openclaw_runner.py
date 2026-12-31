@@ -83,3 +83,20 @@ def test_cleanup_old_jobs_only_removes_old_job_dirs(cfg):
     runner = OpenClawRunner(cfg)
     assert runner.cleanup_old_jobs() == 1
     assert not old_job.exists() and keep.exists()
+
+
+def test_runner_harvests_stale_hanging_agent_after_result_written(cfg, tmp_path):
+    entry = write_fake_entry(tmp_path, """
+setTimeout(() => {
+  fs.writeFileSync('result.json', JSON.stringify({row_updates: [], stamp_updates: [], new_rows: []}));
+}, 300);
+setTimeout(() => {}, 60000);
+""")
+    cfg.openclaw_entry = str(entry)
+    runner = OpenClawRunner(cfg)
+    runner.result_grace_seconds = 1.5
+    t0 = time.time()
+    out = runner.run_agent(cfg.workdir / "job_harvest", "промпт", timeout=30)
+    elapsed = time.time() - t0
+    assert out == {"row_updates": [], "stamp_updates": [], "new_rows": []}
+    assert elapsed < 15, f"Ожидали ранний выход по result.json (<15 с), получили {elapsed:.1f} с"

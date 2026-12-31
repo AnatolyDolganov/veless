@@ -18,6 +18,9 @@ class BridgeAgentError(Exception):
 
 
 class OpenClawRunner:
+    # Пауза ожидания стабильного result.json, после которой зависший агентский CLI завершается принудительно
+    result_grace_seconds: float = 15.0
+
     def __init__(self, config):
         self.config = config
         self._lock = threading.Lock()
@@ -94,28 +97,71 @@ class OpenClawRunner:
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             start_new_session=True,
         )
-        try:
-            stdout_b, stderr_b = proc.communicate(timeout=timeout_s)
-        except subprocess.TimeoutExpired as exc:
+        result_file = job_dir / "result.json"
+        start_ts = time.time()
+        buf: dict = {}
+
+        def _communicate():
+            buf["out"], buf["err"] = proc.communicate()
+
+        worker = threading.Thread(target=_communicate, daemon=True)
+        worker.start()
+        deadline = start_ts + timeout_s
+        ready_since = None
+        last_mtime = None
+        harvested = False
+
+        while worker.is_alive():
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    proc.kill()
+                worker.join(timeout=10)
+                self._write_logs(job_dir, buf.get("out", b""), buf.get("err", b""))
+                raise BridgeTimeoutError(f"Превышено время ожидания агента ({timeout_s} с)")
+            worker.join(timeout=min(2.0, max(0.1, remaining)))
+            if not worker.is_alive():
+                break
+            # Ранний сбор: агент записал свежий валидный result.json, но продолжает крутить ход
+            try:
+                if result_file.is_file():
+                    stat = result_file.stat()
+                    if stat.st_size > 2 and stat.st_mtime >= start_ts - 2:
+                        if last_mtime is None or stat.st_mtime != last_mtime:
+                            last_mtime = stat.st_mtime
+                            ready_since = time.time()
+                        elif ready_since is not None and time.time() - ready_since >= self.result_grace_seconds:
+                            json.loads(result_file.read_text(encoding="utf-8"))
+                            harvested = True
+                            break
+            except (OSError, ValueError):
+                ready_since = None
+
+        if harvested:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
             except OSError:
-                proc.kill()
-            stdout_b, stderr_b = proc.communicate()
-            self._write_logs(job_dir, stdout_b, stderr_b)
-            raise BridgeTimeoutError(f"Превышено время ожидания агента ({timeout_s} с)") from exc
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            worker.join(timeout=10)
 
+        stdout_b = buf.get("out", b"")
+        stderr_b = buf.get("err", b"")
         self._write_logs(job_dir, stdout_b, stderr_b)
-        if proc.returncode != 0:
+        if not harvested and proc.returncode not in (0, None):
             tail = stderr_b.decode("utf-8", errors="replace")[-1500:]
             raise BridgeAgentError(f"OpenClaw завершился с кодом {proc.returncode}: {tail[-400:]}")
 
-        result_file = job_dir / "result.json"
         if result_file.is_file():
             try:
-                data = json.loads(result_file.read_text(encoding="utf-8"))
-                if isinstance(data, dict):
-                    return data
+                if result_file.stat().st_mtime >= start_ts - 2:
+                    data = json.loads(result_file.read_text(encoding="utf-8"))
+                    if isinstance(data, dict):
+                        return data
             except (ValueError, OSError):
                 pass
 
