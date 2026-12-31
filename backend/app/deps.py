@@ -82,6 +82,7 @@ def full_user(u: User) -> dict:
         "phone": u.phone,
         "email": u.email,
         "must_change_password": bool(getattr(u, "must_change_password", False)),
+        "two_factor_enabled": bool(getattr(u, "totp_enabled", False)),
         "created_at": _v(u.created_at),
         "last_login_at": _v(u.last_login_at),
         "worker": brief_worker(u.worker) if u.worker else None,

@@ -99,9 +99,7 @@ export function AppProvider({ children }) {
   }, [refreshQueue]);
 
   /* --- сессия --- */
-  const login = useCallback(async (username, password) => {
-    const data = await post('/api/auth/login', { username, password, language: loginLanguage.current || undefined });
-    loginLanguage.current = null;
+  const completeLogin = useCallback((data) => {
     const signedIn = { ...data.user, role_title: data.role_title, landing: data.landing };
     auth.save(data.access_token, signedIn);
     setToken(data.access_token);
@@ -112,6 +110,13 @@ export function AppProvider({ children }) {
     setBooting(false);
     return data;
   }, []);
+
+  const login = useCallback(async (username, password) => {
+    const data = await post('/api/auth/login', { username, password, language: loginLanguage.current || undefined });
+    loginLanguage.current = null;
+    if (data && (data.requires_2fa || data.requires_2fa_setup)) return data;
+    return completeLogin(data);
+  }, [completeLogin]);
 
   const endSession = useCallback(() => {
     auth.clear();
@@ -212,7 +217,7 @@ export function AppProvider({ children }) {
   const accessLoading = !!(token && user && !user.must_change_password && accessState?.token !== token);
   const session = useMemo(() => ({
     user, token, booting: booting || accessLoading, ping, meta, branding, applyBranding, access, refreshAccess, hasActionRole, actionRole, role: (user && user.role) || null,
-    login, logout, endSession, setUser, refreshMe: async () => {
+    login, completeLogin, logout, endSession, setUser, refreshMe: async () => {
       try { const u = await get('/api/auth/me'); auth.setUser(u); setUser(u); return u; } catch { return null; }
     },
     lang, setLang, theme, setTheme, toggleTheme, uiMode, setUiMode,
@@ -223,7 +228,7 @@ export function AppProvider({ children }) {
       admin: actionRole === 'admin',
       foreman,
     },
-  }), [user, token, booting, accessLoading, access, refreshAccess, hasActionRole, actionRole, foreman, ping, meta, branding, applyBranding, login, logout, endSession, lang, setLang, theme, setTheme, toggleTheme,
+  }), [user, token, booting, accessLoading, access, refreshAccess, hasActionRole, actionRole, foreman, ping, meta, branding, applyBranding, login, completeLogin, logout, endSession, lang, setLang, theme, setTheme, toggleTheme,
     uiMode, setUiMode, queue, refreshQueue]);
 
   const toastApi = useMemo(() => ({ toast, drop: dropToast, items: toasts }), [toast, dropToast, toasts]);
