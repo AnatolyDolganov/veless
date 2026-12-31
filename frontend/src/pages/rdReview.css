@@ -85,3 +85,27 @@
 .rd-progress-works { gap: 0; }
 .rd-progress-works > .rd-album { margin: 0 12px 12px; }
 .rd-transfer-result { scroll-margin-top: 76px; }
+
+.rd-ai-note {
+  margin: 0.4rem 0 0;
+  padding: 0.45rem 0.65rem;
+  border-radius: 6px;
+  background: rgba(46, 134, 222, 0.1);
+  border-left: 3px solid #2e86de;
+}
+.rd-ai-note.is-active {
+  font-weight: 600;
+}
+.rd-ai-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #2e86de;
+  margin-right: 0.45rem;
+  animation: rdAiPulse 1.4s ease-in-out infinite;
+}
+@keyframes rdAiPulse {
+  0%, 100% { opacity: 0.3; }
+  50% { opacity: 1; }
+}

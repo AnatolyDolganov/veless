@@ -1,0 +1,19 @@
+# Секреты и локальные настройки
+token.txt
+.env
+
+# Рабочие каталоги задач и логи
+jobs/
+*.log
+
+# Python / тесты
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# IDE / ОС
+.idea/
+.vscode/
+.DS_Store

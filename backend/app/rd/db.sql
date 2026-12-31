@@ -11,7 +11,8 @@ CREATE TABLE IF NOT EXISTS rd_revision (
     reparse_of INTEGER CHECK(reparse_of IS NULL OR reparse_of <> id),
     pages INTEGER, pages_done INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN ('queued','parsing','review','committed','failed')),
-    uploaded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, parsed_at TEXT, committed_at TEXT, failure TEXT
+    uploaded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, parsed_at TEXT, committed_at TEXT, failure TEXT,
+    ai_note TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ix_rd_revision_original_pdf ON rd_revision(file_sha256)
     WHERE reparse_of IS NULL;
@@ -130,6 +131,15 @@ CREATE TABLE IF NOT EXISTS rd_comparison (
     status TEXT NOT NULL CHECK(status IN ('queued','parsing','ready','failed')),
     report_json TEXT,
     failure TEXT
+);
+
+CREATE TABLE IF NOT EXISTS rd_ai_bridge_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    enabled INTEGER NOT NULL DEFAULT 0,
+    url TEXT NOT NULL DEFAULT '',
+    token TEXT NOT NULL DEFAULT '',
+    timeout_seconds INTEGER NOT NULL DEFAULT 1500,
+    proposal_timeout_seconds INTEGER NOT NULL DEFAULT 900
 );
 
 CREATE TABLE IF NOT EXISTS rd_ai_ssh_settings (

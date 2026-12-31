@@ -14,6 +14,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -29,6 +30,7 @@ from ..models import (
     AlbumRdPublication,
     AlbumWorkItem,
     AccessRole,
+    AiBridgeProposal,
     ConcreteStructure,
     DrawingAlbum,
     ExcelHistoryRow,
@@ -784,6 +786,134 @@ def album_rd_preview(aid: int, revision_id: int, options: rd_album_import.Import
     album = _active_album(db, aid)
     record, source = rd_album_import.source_snapshot(revision_id)
     return rd_album_import.prepare(db, album, record, source, options)
+
+
+def sanitize_bridge_options(suggested: dict, work_opts: dict, valid_location_ids: set[int]) -> dict:
+    """Оставляет в предложении ИИ только реальные ID работ, локаций и источников из снимка альбома."""
+    work_ids = {w["id"] for w in work_opts.get("works", []) if isinstance(w, dict) and isinstance(w.get("id"), int)}
+    allowed_by_source = {}
+    for item in work_opts.get("sources", []):
+        if isinstance(item, dict) and isinstance(item.get("id"), int) and item["id"] > 0:
+            allowed_by_source[item["id"]] = {wid for wid in item.get("work_ids", [])
+                                             if isinstance(wid, int) and not isinstance(wid, bool)}
+
+    def pick_work(value):
+        return value if isinstance(value, int) and not isinstance(value, bool) and value in work_ids else None
+
+    location = suggested.get("default_location_id")
+    if not (isinstance(location, int) and not isinstance(location, bool) and location in valid_location_ids):
+        location = None
+    bindings = {}
+    raw_bindings = suggested.get("work_bindings")
+    if isinstance(raw_bindings, dict):
+        for key, values in raw_bindings.items():
+            if not isinstance(values, list):
+                continue
+            try:
+                source_id = int(key)
+            except (TypeError, ValueError):
+                continue
+            if source_id not in allowed_by_source or str(source_id) in bindings:
+                continue
+            clean = []
+            for value in values:
+                if isinstance(value, int) and not isinstance(value, bool) and value in allowed_by_source[source_id] and value not in clean:
+                    clean.append(value)
+            if clean:
+                bindings[str(source_id)] = clean[:30]
+
+    cleaned = {
+        "concrete_work_id": pick_work(suggested.get("concrete_work_id")),
+        "rebar_work_id": pick_work(suggested.get("rebar_work_id")),
+        "default_location_id": location,
+        "work_bindings": bindings,
+    }
+    validated = rd_album_import.ImportOptions.model_validate(cleaned)
+    dumped = validated.model_dump(mode="json")
+    return {key: dumped[key] for key in cleaned}
+
+
+def _proposal_out(row: AiBridgeProposal) -> dict:
+    payload = row.payload or {}
+    return {
+        "id": row.id,
+        "status": row.status,
+        "album_id": row.album_id,
+        "revision_id": row.revision_id,
+        "summary": row.summary or payload.get("summary") or "",
+        "suggested_options": payload.get("suggested_options") or {},
+        "notes": payload.get("notes") or [],
+        "source_tag": row.source_tag,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+    }
+
+
+@router.post(RD_IMPORT + "/{revision_id}/ai-proposal")
+def album_rd_ai_proposal(aid: int, revision_id: int, request: Request, db: DbDep, user: AlbumEditor):
+    from ..rd import bridge_client, repository as rd_repo
+
+    album = _active_album(db, aid)
+    path = rd_repo.root()
+    rd_repo.initialize(path)
+    with rd_repo.connection(path) as store:
+        bridge_settings = bridge_client.BridgeSettings.model_validate(rd_repo.bridge_settings(store))
+    if not bridge_settings.enabled or not bridge_settings.complete:
+        raise HTTPException(503, "ИИ-мост отключён или не настроен администратором.")
+
+    record, source = rd_album_import.source_snapshot(revision_id)
+    work_opts = rd_album_import.work_options(db, album, record, source)
+    locations = list(db.scalars(select(WorkLocation).where(
+        WorkLocation.site_id == album.site_id, WorkLocation.is_active.is_(True)
+    ).order_by(WorkLocation.sort_order, WorkLocation.id)))
+    location_items = [{"id": loc.id, "name": loc.name, "code": loc.code} for loc in locations]
+    payload = jsonable_encoder({
+        "album": {"id": album.id, "code": album.code, "name": getattr(album, "name", None)},
+        "revision_id": revision_id,
+        "sources": work_opts["sources"],
+        "works": work_opts["works"],
+        "current_options": work_opts["options"],
+        "locations": location_items,
+    })
+    try:
+        answer = bridge_client.propose_tree_import(bridge_settings, payload)
+    except bridge_client.BridgeClientError as exc:
+        raise HTTPException(502, f"ИИ-мост недоступен: {exc}") from exc
+
+    raw_notes = answer.get("notes") if isinstance(answer.get("notes"), list) else []
+    stored_payload = {
+        "summary": str(answer.get("summary") or "")[:4000],
+        "suggested_options": sanitize_bridge_options(answer["suggested_options"], work_opts, {loc.id for loc in locations}),
+        "notes": [note[:1000] for note in raw_notes if isinstance(note, str)][:50],
+    }
+    row = AiBridgeProposal(kind="tree_import", album_id=aid, revision_id=revision_id, status="draft",
+                           payload=stored_payload, summary=stored_payload["summary"], source_tag="ИИ-агент")
+    db.add(row)
+    db.flush()
+    write_audit(db, action="ai_bridge_proposal", user=user, request=request, entity="album",
+                entity_id=aid, detail={"proposal_id": row.id, "revision_id": revision_id}, commit=False)
+    db.commit()
+    db.refresh(row)
+    return _proposal_out(row)
+
+
+@router.get(RD_IMPORT + "/ai-proposals")
+def album_rd_ai_proposals(aid: int, db: DbDep, user: AlbumEditor):
+    _active_album(db, aid)
+    rows = db.scalars(select(AiBridgeProposal).where(AiBridgeProposal.album_id == aid)
+                      .order_by(AiBridgeProposal.id.desc()).limit(50))
+    return [_proposal_out(row) for row in rows]
+
+
+@router.post("/work-places/ai-proposals/{proposal_id}/dismiss")
+def dismiss_ai_proposal(proposal_id: int, request: Request, db: DbDep, user: AlbumEditor):
+    row = get_or_404(db, AiBridgeProposal, proposal_id, "Предложение ИИ")
+    _active_album(db, row.album_id)
+    row.status = "dismissed"
+    write_audit(db, action="ai_bridge_proposal_dismiss", user=user, request=request, entity="album",
+                entity_id=row.album_id, detail={"proposal_id": row.id}, commit=False)
+    db.commit()
+    db.refresh(row)
+    return _proposal_out(row)
 
 
 @router.post(RD_IMPORT + "/{revision_id}/apply")

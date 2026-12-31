@@ -1,0 +1,45 @@
+# Systemd unit template for the external AI bridge service.
+# Copy to /etc/systemd/system/veles-openclaw-bridge.service and adjust paths/user
+# for the host where the bridge runs. The service is intended to listen only on
+# a loopback (or otherwise private) address.
+
+[Unit]
+Description=Veles external AI bridge
+After=network.target
+
+[Service]
+Type=simple
+# Dedicated OS user (or another user that has access to its agent runtime config).
+# If the agent CLI needs a specific user profile/home, set that user here and HOME below.
+User=veles-bridge
+WorkingDirectory=/opt/veles-bridge
+
+# Veles backend schemas (app.rd.*) and the bridge package itself.
+Environment=PYTHONPATH=/opt/veles/backend:/opt/veles-bridge
+Environment=BRIDGE_HOST=127.0.0.1
+Environment=BRIDGE_PORT=18791
+Environment=BRIDGE_TOKEN_FILE=/etc/veles-bridge/token
+Environment=BRIDGE_WORKDIR=/var/lib/veles-bridge/jobs
+
+# Agent runtime invocation (adjust to the installed CLI entry point and model policy).
+Environment=BRIDGE_NODE_BIN=node
+Environment=BRIDGE_OPENCLAW_ENTRY=/opt/agent-cli/dist/index.js
+Environment=BRIDGE_MODEL=zai/glm-4.5-flash
+Environment=BRIDGE_AGENT_ID=doc-analyzer
+Environment=BRIDGE_DEFAULT_TIMEOUT=1500
+
+# Optional explicit home if the service user profile lives elsewhere:
+# Environment=HOME=/home/veles-bridge
+
+ExecStart=/opt/veles/backend/.venv/bin/python -m uvicorn bridge_service.main:create_app --factory --host 127.0.0.1 --port 18791
+Restart=on-failure
+RestartSec=5
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/veles-bridge
+
+[Install]
+WantedBy=multi-user.target

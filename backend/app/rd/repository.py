@@ -26,6 +26,9 @@ def initialize(path):
     with connection(path) as db:
         migrate_reparse_drafts(db, schema)
         db.executescript(schema)
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(rd_revision)")}
+        if columns and "ai_note" not in columns:
+            db.execute("ALTER TABLE rd_revision ADD COLUMN ai_note TEXT")
 
 
 def migrate_reparse_drafts(db, schema):
@@ -317,3 +320,21 @@ def diff(db, current, previous):
             result.append({"key": key, "before": a, "after": b,
                            "change": "added" if not a else "removed" if not b else "changed"})
     return result
+
+
+def bridge_settings(db):
+    row = db.execute("SELECT enabled,url,token,timeout_seconds,proposal_timeout_seconds "
+                     "FROM rd_ai_bridge_settings WHERE id=1").fetchone()
+    if row is None:
+        return {"enabled": False, "url": "", "token": "", "timeout_seconds": 1500, "proposal_timeout_seconds": 900}
+    return {"enabled": bool(row["enabled"]), "url": row["url"] or "", "token": row["token"] or "",
+            "timeout_seconds": row["timeout_seconds"], "proposal_timeout_seconds": row["proposal_timeout_seconds"]}
+
+
+def save_bridge_settings(db, values):
+    db.execute("""INSERT INTO rd_ai_bridge_settings(id,enabled,url,token,timeout_seconds,proposal_timeout_seconds)
+                VALUES(1,:enabled,:url,:token,:timeout_seconds,:proposal_timeout_seconds)
+                ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled,url=excluded.url,
+                    token=excluded.token,timeout_seconds=excluded.timeout_seconds,
+                    proposal_timeout_seconds=excluded.proposal_timeout_seconds""",
+               {**values, "enabled": int(values["enabled"])})

@@ -1,0 +1,319 @@
+from hashlib import sha256
+
+import httpx
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+import pymupdf
+import pytest
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
+
+from app.database import Base, get_db
+from app.models import AccessRole, AiBridgeProposal, DrawingAlbum, Site, User, WorkLocation
+from app.rd import ai_parser, bridge_client, repository as rd_repo
+from app.rd.normalize import canon_cipher
+from app.rd.schemas import Provenance, Sheet, Source, SpecRow, Stamp, Table, TableKind
+from app.rd.router import router as rd_router
+from app.routers.work_places import router as wp_router, sanitize_bridge_options
+from app.security import create_token
+
+
+def make_pdf(tmp_path, pages=2):
+    path = tmp_path / "sample.pdf"
+    pdf = pymupdf.open()
+    for i in range(pages):
+        page = pdf.new_page(width=595, height=842)
+        page.insert_text((50, 60), f"Тестовый лист {i + 1}")
+    pdf.save(path)
+    pdf.close()
+    content = path.read_bytes()
+    return path, content, sha256(content).hexdigest()
+
+
+def valid_agent_payload(digest, pages=2):
+    sheets = []
+    for i in range(pages):
+        prov = Provenance(page=i, bbox=[20, 700, 300, 790], source=Source.llm, confidence=0.8, raw="stamp")
+        row_prov = Provenance(page=i, bbox=[30, 100, 400, 120], source=Source.llm, confidence=0.85, raw="row")
+        table = Table(kind=TableKind.spec_rebar, title_raw="Спецификация", prov=row_prov, rows=[
+            SpecRow(pos="1", name="Арматура A500C", diameter_mm=12, length_mm=6000, qty=4, prov=row_prov)
+        ])
+        sheets.append(Sheet(
+            sheet_no=i + 1, page_index=i, width_pt=595, height_pt=842,
+            stamp=Stamp(cipher="АГА-ТЕСТ-КЖ", cipher_norm=canon_cipher("АГА-ТЕСТ-КЖ"),
+                        sheet_no=i + 1, title="Тестовый альбом", revision="00", prov=prov),
+            tables=[table],
+        ))
+    return {"file_sha256": digest, "cipher_norm": canon_cipher("АГА-ТЕСТ-КЖ"), "revision": "00",
+            "sheets": [s.model_dump(mode="json") for s in sheets]}
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    monkeypatch.setenv("RD_DATA_DIR", str(tmp_path))
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        db.add(Site(id=1, name="Тестовая площадка"))
+        db.add(DrawingAlbum(id=1, site_id=1, code="КЖ-1", name="Тестовый альбом"))
+        db.add(WorkLocation(id=7, site_id=1, name="Ось 1-4", code="L7", is_active=True))
+        db.add(WorkLocation(id=8, site_id=1, name="Неактивная", code="L8", is_active=False))
+        for i, role in enumerate(("engineer", "admin", "observer"), 1):
+            db.add(AccessRole(code=role, title=role, permissions=[], page_modes={}, base_role=None))
+            db.add(User(id=i, username=role, full_name=role, password_hash="unused", role=role))
+        db.commit()
+
+    app = FastAPI()
+    app.include_router(rd_router, prefix="/api")
+    app.include_router(wp_router, prefix="/api")
+
+    def local_db():
+        with Session(engine) as db:
+            yield db
+
+    app.dependency_overrides[get_db] = local_db
+    with TestClient(app) as client:
+        yield client, engine, tmp_path
+    engine.dispose()
+
+
+def headers(role="admin"):
+    uid = {"engineer": 1, "admin": 2, "observer": 3}[role]
+    return {"Authorization": f"Bearer {create_token(uid, role, role, 0)}"}
+
+
+def enable_bridge_in_db(tmp_path, token="secret-token-1"):
+    path = tmp_path
+    rd_repo.initialize(path)
+    with rd_repo.connection(path, write=True) as db:
+        rd_repo.save_bridge_settings(db, {
+            "enabled": True, "url": "https://bridge.example.test", "token": token,
+            "timeout_seconds": 1200, "proposal_timeout_seconds": 600,
+        })
+
+
+def test_bridge_settings_url_validator():
+    assert bridge_client.BridgeSettings(url="https://bridge.example.test:8443/").url == "https://bridge.example.test:8443"
+    assert bridge_client.BridgeSettings(url="http://127.0.0.1:9999").url == "http://127.0.0.1:9999"
+    assert bridge_client.BridgeSettings().url == ""
+    for bad in ("https://u:p@bridge.example.test", "http://bridge.test?x=1", "http://bridge.test/#a",
+                "ftp://bridge.test", "http://bridge.test/api", "not-a-url"):
+        with pytest.raises(ValueError):
+            bridge_client.BridgeSettings(url=bad)
+    assert bridge_client.BridgeSettings(url="https://bridge.test", token="t").complete
+    assert not bridge_client.BridgeSettings(url="https://bridge.test").complete
+
+
+def test_bridge_settings_admin_endpoints_and_token_masking(env):
+    client, engine, tmp_path = env
+    url = "/api/rd/ai-bridge/settings"
+    assert client.get(url).status_code in (401, 403)
+    assert client.get(url, headers=headers("engineer")).status_code in (401, 403)
+
+    r = client.get(url, headers=headers("admin"))
+    assert r.status_code == 200
+    assert r.json()["enabled"] is False and r.json()["has_token"] is False and "token" not in r.json()
+
+    r = client.put(url, headers=headers("admin"), json={"enabled": True, "url": "", "token": "x"})
+    assert r.status_code == 422
+    r = client.put(url, headers=headers("admin"), json={"url": "https://user:pw@bridge.test", "token": "x"})
+    assert r.status_code == 422
+
+    r = client.put(url, headers=headers("admin"), json={
+        "enabled": True, "url": "https://bridge.example.test:8443/", "token": "secret-token-1",
+        "timeout_seconds": 1400, "proposal_timeout_seconds": 800,
+    })
+    assert r.status_code == 200
+    body = r.json()
+    assert body["url"] == "https://bridge.example.test:8443" and body["has_token"] is True
+    assert "secret-token-1" not in r.text and "token" not in body
+
+    # token=None сохраняет ранее заданный токен
+    r = client.put(url, headers=headers("admin"), json={
+        "enabled": True, "url": "https://bridge.example.test:8443", "token": None, "timeout_seconds": 1300,
+    })
+    assert r.status_code == 200 and r.json()["timeout_seconds"] == 1300
+    rd_repo.initialize(tmp_path)
+    with rd_repo.connection(tmp_path) as db:
+        saved = rd_repo.bridge_settings(db)
+    assert saved["token"] == "secret-token-1" and saved["timeout_seconds"] == 1300
+
+    # проверка соединения без утечки токена в ошибках
+    monkey_target = bridge_client.check_health
+    original = monkey_target
+    try:
+        bridge_client.check_health = lambda settings, timeout=5.0: (_ for _ in ()).throw(bridge_client.BridgeClientError("Мост недоступен по сети"))
+        r = client.post(url + "/check", headers=headers("admin"))
+        assert r.status_code == 200 and r.json()["ready"] is False and "secret-token-1" not in r.text
+        bridge_client.check_health = lambda settings, timeout=5.0: {"status": "ready"}
+        r = client.post(url + "/check", headers=headers("admin"))
+        assert r.status_code == 200 and r.json()["ready"] is True
+    finally:
+        bridge_client.check_health = original
+
+
+def test_bridge_client_parse_pdf_contract():
+    captured = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["token"] = request.headers.get("x-bridge-token")
+        captured["ctype"] = request.headers.get("content-type")
+        return httpx.Response(200, json={"file_sha256": "a" * 64, "cipher_norm": "X", "revision": "00", "sheets": []})
+
+    settings = bridge_client.BridgeSettings(enabled=True, url="https://bridge.test", token="secret-token-1", timeout_seconds=60)
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        out = bridge_client.parse_pdf(settings, source_path=__file__, filename="a.pdf", digest="a" * 64, client=http)
+    assert '"sheets":[]' in out.replace(" ", "")
+    assert captured["url"] == "https://bridge.test/v1/parse"
+    assert captured["token"] == "secret-token-1"
+    assert captured["ctype"].startswith("multipart/form-data")
+
+    with httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(502, json={"detail": "bad"}))) as http:
+        with pytest.raises(bridge_client.BridgeClientError):
+            bridge_client.parse_pdf(settings, source_path=__file__, filename="a.pdf", digest="a" * 64, client=http)
+
+
+def test_try_parse_bridge_success_and_fallback(tmp_path, monkeypatch):
+    path, content, digest = make_pdf(tmp_path, pages=2)
+    payload = valid_agent_payload(digest, pages=2)
+    bs = bridge_client.BridgeSettings(enabled=True, url="https://bridge.test", token="secret-token-1")
+    rendered = []
+
+    monkeypatch.setattr(bridge_client, "parse_pdf", lambda *a, **k: __import__("json").dumps(payload))
+    doc = ai_parser.try_parse(path, filename="sample.pdf", digest=digest,
+                              settings={"enabled": False}, progress=lambda d, t: None,
+                              render=lambda page, idx, sh: rendered.append(idx), bridge_settings=bs)
+    assert doc is not None and len(doc.sheets) == 2 and rendered == [0, 1]
+
+    # При ошибке сети/моста -> None (фолбэк штатного парсера в worker)
+    def fail(*a, **k):
+        raise bridge_client.BridgeClientError("HTTP 502")
+    monkeypatch.setattr(bridge_client, "parse_pdf", fail)
+    assert ai_parser.try_parse(path, filename="sample.pdf", digest=digest,
+                               settings={"enabled": False}, progress=lambda d, t: None,
+                               render=lambda *a: None, bridge_settings=bs) is None
+
+    # Битый JSON / нарушение review_document -> None
+    monkeypatch.setattr(bridge_client, "parse_pdf", lambda *a, **k: '{"broken": true}')
+    assert ai_parser.try_parse(path, filename="sample.pdf", digest=digest,
+                               settings={"enabled": False}, progress=lambda d, t: None,
+                               render=lambda *a: None, bridge_settings=bs) is None
+
+
+def test_sanitize_bridge_options_pure():
+    work_opts = {
+        "works": [{"id": 11}, {"id": 12}],
+        "sources": [{"id": 101, "work_ids": [11, 12]}, {"id": 102, "work_ids": [12]}],
+    }
+    suggested = {
+        "concrete_work_id": 999, "rebar_work_id": 11, "default_location_id": 555,
+        "work_bindings": {"101": [11, 999, 11], "999": [11], "102": "bad"},
+        "replace_existing": True,
+    }
+    out = sanitize_bridge_options(suggested, work_opts, {7})
+    assert out["concrete_work_id"] is None and out["rebar_work_id"] == 11
+    assert out["default_location_id"] is None
+    assert out["work_bindings"] == {"101": [11]}
+    assert "replace_existing" not in out
+
+
+def test_ai_proposal_endpoints_and_sanitization(env, monkeypatch):
+    client, engine, tmp_path = env
+    url = "/api/work-places/albums/1/rd-import/123/ai-proposal"
+
+    # Мост выключен -> 503
+    assert client.post(url, headers=headers("engineer")).status_code == 503
+
+    enable_bridge_in_db(tmp_path)
+    work_opts = {
+        "sources": [{"id": 101, "work_ids": [11, 12]}],
+        "works": [{"id": 11, "name": "Бетон", "unit": "м3"}, {"id": 12, "name": "Арматура", "unit": "т"}],
+        "options": {}, "same_file": False,
+    }
+    monkeypatch.setattr("app.routers.work_places.rd_album_import.source_snapshot",
+                        lambda rev: ({"id": rev, "cipher_norm": "КЖ-1", "revision": "00"}, []))
+    monkeypatch.setattr("app.routers.work_places.rd_album_import.work_options",
+                        lambda db, album, record, source: work_opts)
+
+    seen_payload = {}
+
+    def fake_propose(settings, payload):
+        seen_payload.update(payload)
+        return {
+            "summary": "Предложены привязки",
+            "suggested_options": {
+                "concrete_work_id": 999, "rebar_work_id": 12, "default_location_id": 7,
+                "work_bindings": {"101": [11, 888], "404": [12]},
+            },
+            "notes": ["Проверьте привязку", 123],
+        }
+
+    monkeypatch.setattr(bridge_client, "propose_tree_import", fake_propose)
+    r = client.post(url, headers=headers("engineer"))
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["status"] == "draft" and data["source_tag"] == "ИИ-агент"
+    assert data["suggested_options"]["concrete_work_id"] is None
+    assert data["suggested_options"]["rebar_work_id"] == 12
+    assert data["suggested_options"]["default_location_id"] == 7
+    assert data["suggested_options"]["work_bindings"] == {"101": [11]}
+    assert data["notes"] == ["Проверьте привязку"]
+    assert [loc["id"] for loc in seen_payload["locations"]] == [7]  # только активная локация
+
+    list_url = "/api/work-places/albums/1/rd-import/ai-proposals"
+    items = client.get(list_url, headers=headers("engineer")).json()
+    assert len(items) == 1 and items[0]["id"] == data["id"]
+    r = client.post(f"/api/work-places/ai-proposals/{data['id']}/dismiss", headers=headers("engineer"))
+    assert r.status_code == 200 and r.json()["status"] == "dismissed"
+    with Session(engine) as db:
+        assert db.scalar(select(AiBridgeProposal).where(AiBridgeProposal.id == data["id"])).status == "dismissed"
+
+    # Ошибка моста -> 502, запись в БД не создаётся
+    def fail_propose(settings, payload):
+        raise bridge_client.BridgeClientError("HTTP 504")
+    monkeypatch.setattr(bridge_client, "propose_tree_import", fail_propose)
+    r = client.post(url, headers=headers("engineer"))
+    assert r.status_code == 502
+    items = client.get(list_url, headers=headers("engineer")).json()
+    assert len(items) == 1
+
+
+def test_ai_note_notifications_and_column_migration(tmp_path, monkeypatch):
+    path, content, digest = make_pdf(tmp_path, pages=2)
+    payload = valid_agent_payload(digest, pages=2)
+    bs = bridge_client.BridgeSettings(enabled=True, url="https://bridge.test", token="secret-token-1")
+
+    rd_repo.initialize(tmp_path)
+    with rd_repo.connection(tmp_path, write=True) as db:
+        cols = {r["name"] for r in db.execute("PRAGMA table_info(rd_revision)")}
+        assert "ai_note" in cols
+
+    # Симулируем старую БД без колонки — initialize должен досоздать её идемпотентно
+    with rd_repo.connection(tmp_path, write=True) as db:
+        db.execute("ALTER TABLE rd_revision DROP COLUMN ai_note")
+    rd_repo.initialize.cache_clear()
+    rd_repo.initialize(tmp_path)
+    with rd_repo.connection(tmp_path) as db:
+        cols = {r["name"] for r in db.execute("PRAGMA table_info(rd_revision)")}
+    assert "ai_note" in cols
+
+    notes = []
+    monkeypatch.setattr(bridge_client, "parse_pdf", lambda *a, **k: __import__("json").dumps(payload))
+    doc = ai_parser.try_parse(path, filename="sample.pdf", digest=digest,
+                              settings={"enabled": False}, progress=lambda d, t: None,
+                              render=lambda *a: None, bridge_settings=bs, notify=notes.append)
+    assert doc is not None
+    assert len(notes) == 2 and notes[0].startswith("ИИ-агент анализирует документ")
+    assert "обработан ИИ-агентом" in notes[-1]
+
+    notes.clear()
+
+    def fail(*a, **k):
+        raise bridge_client.BridgeClientError("HTTP 502")
+    monkeypatch.setattr(bridge_client, "parse_pdf", fail)
+    assert ai_parser.try_parse(path, filename="sample.pdf", digest=digest,
+                               settings={"enabled": False}, progress=lambda d, t: None,
+                               render=lambda *a: None, bridge_settings=bs, notify=notes.append) is None
+    assert len(notes) == 2 and "штатный разбор PDF без ИИ" in notes[-1]
