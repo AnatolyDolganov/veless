@@ -6,7 +6,7 @@ import logging
 import pymupdf
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import ai_ssh, repository
+from . import ai_ssh, bridge_client, repository
 from .normalize import canon_cipher
 from .pipeline import MAX_PAGES, validate_pdf
 from .schemas import Document, Sheet, Source, TableKind
@@ -97,7 +97,21 @@ def review_document(result, pdf, filename, digest):
     return doc
 
 
-def try_parse(source, *, filename, digest, settings, progress, render):
+def try_parse(source, *, filename, digest, settings, progress, render, bridge_settings=None):
+    if bridge_settings is not None and bridge_settings.enabled:
+        try:
+            payload = bridge_client.parse_pdf(bridge_settings, source_path=source, filename=filename, digest=digest)
+            with pymupdf.open(source) as pdf:
+                doc = review_document(AgentResult.model_validate_json(payload), pdf, filename, digest)
+        except (bridge_client.BridgeClientError, OSError, ValueError, ArithmeticError, RecursionError) as exc:
+            log.warning("Bridge AI result unavailable (%s); using the standard parser", type(exc).__name__)
+            return None
+        with pymupdf.open(source) as pdf:
+            for sheet in doc.sheets:
+                render(pdf[sheet.page_index], sheet.page_index, sheet)
+                progress(sheet.page_index + 1, pdf.page_count)
+        return doc
+
     if not settings["enabled"]:
         return None
 

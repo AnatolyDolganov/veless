@@ -1719,3 +1719,20 @@ class CustomPageVersion(Base):
     content: Mapped[dict] = mapped_column(JSON)
     author_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class AiBridgeProposal(Base):
+    """Черновик предложения ИИ-моста для импорта РД. Применяется только человеком через preview/apply."""
+
+    __tablename__ = "ai_bridge_proposals"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(32), default="tree_import", nullable=False)
+    album_id: Mapped[int] = mapped_column(ForeignKey("drawing_albums.id", ondelete="CASCADE"), index=True, nullable=False)
+    revision_id: Mapped[int | None] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(20), default="draft", nullable=False)
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+    summary: Mapped[str | None] = mapped_column(Text)
+    source_tag: Mapped[str] = mapped_column(String(64), default="ИИ-агент", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)

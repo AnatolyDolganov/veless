@@ -3,6 +3,102 @@ import { errText, get, post, put } from '../api';
 import { Btn, Card, Field, Input, Notice, PageHeader } from '../components/ui';
 
 const SETTINGS = '/api/rd/ai-parser-settings';
+const BRIDGE_SETTINGS = '/api/rd/ai-bridge/settings';
+
+function BridgeSettingsCard() {
+  const [bridge, setBridge] = useState(null);
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    get(BRIDGE_SETTINGS).then((data) => {
+      if (active) setBridge({ ...data, token: '' });
+    }).catch((err) => {
+      if (active) setError(errText(err));
+    });
+    return () => { active = false; };
+  }, []);
+
+  function change(values) {
+    setBridge({ ...bridge, ...values });
+    setNotice('');
+    setError('');
+  }
+
+  function payload() {
+    return {
+      enabled: bridge.enabled,
+      url: (bridge.url || '').trim(),
+      token: bridge.token ? bridge.token : null,
+      timeout_seconds: Number(bridge.timeout_seconds),
+      proposal_timeout_seconds: Number(bridge.proposal_timeout_seconds),
+    };
+  }
+
+  async function run(action, fn) {
+    setBusy(action);
+    setError('');
+    setNotice('');
+    try {
+      await fn();
+    } catch (err) {
+      setError(errText(err));
+    } finally {
+      setBusy('');
+    }
+  }
+
+  if (!bridge && !error) return <Card title="Внешний ИИ-мост"><Notice kind="info">Загрузка настроек моста…</Notice></Card>;
+  if (!bridge) return null;
+
+  return <Card title="Внешний ИИ-мост">
+    <p>PDF альбомов передаётся на адрес настроенного ИИ-сервиса. Если мост недоступен, не отвечает вовремя или вернул
+      некорректный результат, альбом автоматически обрабатывается штатным парсером.</p>
+    {error && <Notice kind="err">{error}</Notice>}
+    <form onSubmit={(event) => {
+      event.preventDefault();
+      return run('save', async () => {
+        const saved = await put(BRIDGE_SETTINGS, payload());
+        setBridge({ ...saved, token: '' });
+        setNotice('Настройки моста сохранены.');
+      });
+    }}>
+      <Field label="Базовый адрес моста" hint="Адрес http:// или https:// без пути. Заполняется администратором системы.">
+        <Input value={bridge.url || ''} placeholder="https://bridge.example.com" disabled={!!busy} required={bridge.enabled}
+          onChange={(e) => change({ url: e.target.value })} />
+      </Field>
+      <Field label="Токен доступа"
+        hint={bridge.has_token ? 'Токен уже сохранён. Оставьте поле пустым, чтобы не менять его.' : 'Секретный токен для обращения к мосту.'}>
+        <Input type="password" autoComplete="new-password" value={bridge.token || ''} disabled={!!busy} required={bridge.enabled && !bridge.has_token}
+          onChange={(e) => change({ token: e.target.value })} />
+      </Field>
+      <div className="grid cols-2">
+        <Field label="Лимит времени разбора PDF, секунды" hint="От 30 до 3600 секунд.">
+          <Input type="number" min={30} max={3600} required value={bridge.timeout_seconds} disabled={!!busy}
+            onChange={(e) => change({ timeout_seconds: e.target.value })} />
+        </Field>
+        <Field label="Лимит времени предложений, секунды" hint="От 30 до 3600 секунд.">
+          <Input type="number" min={30} max={3600} required value={bridge.proposal_timeout_seconds} disabled={!!busy}
+            onChange={(e) => change({ proposal_timeout_seconds: e.target.value })} />
+        </Field>
+      </div>
+      <p><label><input type="checkbox" checked={bridge.enabled} disabled={!!busy}
+        onChange={(e) => change({ enabled: e.target.checked })} /> Использовать внешний ИИ-мост при разборе альбомов</label></p>
+      <div className="btn-row">
+        <Btn type="button" busy={busy === 'check'} disabled={!!busy || !bridge.url}
+          onClick={() => run('check', async () => {
+            const result = await post(`${BRIDGE_SETTINGS}/check`, payload());
+            if (result.ready) setNotice('Связь с мостом подтверждена.');
+            else setError(result.detail || 'Мост недоступен. Проверьте адрес и токен.');
+          })}>Проверить соединение</Btn>
+        <Btn type="submit" kind="primary" busy={busy === 'save'} disabled={!!busy}>Сохранить настройки моста</Btn>
+      </div>
+      {notice && <p role="status">{notice}</p>}
+    </form>
+  </Card>;
+}
 
 export default function RdAiParserSettings() {
   const [form, setForm] = useState(null);
@@ -59,7 +155,8 @@ export default function RdAiParserSettings() {
   }
 
   return <div>
-    <PageHeader title="ИИ-парсер РД" subtitle="Подключение агента по SSH" />
+    <PageHeader title="ИИ-парсер РД" subtitle="Подключение ИИ-агента (внешний мост или SSH)" />
+    <BridgeSettingsCard />
     {error && <Notice kind="err">{error}</Notice>}
     {!form && !error && <Notice kind="info">Загрузка настроек…</Notice>}
     {form && <Card title="Обработка альбомов">

@@ -19,7 +19,7 @@ from ..database import get_db
 from ..security import require_roles
 from ..services.rd_album_import import add_accepted_sheet_materials
 from ..services.site_catalog import lock_catalog
-from . import ai_ssh, repository as rd
+from . import ai_ssh, bridge_client, repository as rd
 from .concrete_volume import candidates as volume_candidates, reconciliation, revision_source
 from .export import workbook
 from .normalize import canon_class, canon_mark
@@ -869,3 +869,71 @@ def export(revision_id: int, path: DBPath, order_only: bool = False):
     return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}",
                              "Cache-Control": "private, no-store"})
+
+
+def _bridge_from_db(path: Path) -> bridge_client.BridgeSettings:
+    with rd.connection(path) as db:
+        values = rd.bridge_settings(db)
+    return bridge_client.BridgeSettings.model_validate(values)
+
+
+def _resolve_bridge_input(payload: bridge_client.BridgeSettingsIn, current: bridge_client.BridgeSettings) -> bridge_client.BridgeSettings:
+    # token=None -> оставить сохранённый токен; строка -> заменить (пустая строка очищает)
+    token = current.token if payload.token is None else payload.token
+    return bridge_client.BridgeSettings(
+        enabled=payload.enabled,
+        url=payload.url,
+        token=token,
+        timeout_seconds=payload.timeout_seconds,
+        proposal_timeout_seconds=payload.proposal_timeout_seconds,
+    )
+
+
+@router.get("/ai-bridge/settings", dependencies=[Depends(admin_only)])
+def get_ai_bridge_settings(path: DBPath, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return _bridge_from_db(path).public_dict()
+
+
+@router.put("/ai-bridge/settings", dependencies=[Depends(admin_only)])
+def put_ai_bridge_settings(payload: bridge_client.BridgeSettingsIn, path: DBPath, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    current = _bridge_from_db(path)
+    try:
+        settings = _resolve_bridge_input(payload, current)
+    except ValidationError as exc:
+        raise HTTPException(422, "Некорректные параметры моста: проверьте URL и таймауты.") from exc
+    if settings.enabled and not settings.complete:
+        raise HTTPException(422, "Для включения моста укажите его URL и токен.")
+    with rd.connection(path, write=True) as db:
+        rd.save_bridge_settings(db, settings.model_dump())
+    return settings.public_dict()
+
+
+@router.post("/ai-bridge/settings/check", dependencies=[Depends(admin_only)])
+def check_ai_bridge_settings(path: DBPath, payload: bridge_client.BridgeSettingsIn | None = None):
+    current = _bridge_from_db(path)
+    try:
+        settings = _resolve_bridge_input(payload, current) if payload is not None else current
+    except ValidationError:
+        raise HTTPException(422, "Некорректные параметры подключения моста.")
+    try:
+        health = bridge_client.check_health(settings)
+    except bridge_client.BridgeClientError as exc:
+        return {"ready": False, "detail": str(exc)}
+    return {"ready": True, "detail": "Мост доступен", "health": health}
+
+
+@router.get("/ai-bridge/status", dependencies=[Depends(admin_only)])
+def get_ai_bridge_status(path: DBPath, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    settings = _bridge_from_db(path)
+    health = None
+    reachable = False
+    if settings.enabled and settings.complete:
+        try:
+            health = bridge_client.check_health(settings)
+            reachable = True
+        except bridge_client.BridgeClientError:
+            pass
+    return {"enabled": settings.enabled, "url": settings.url, "reachable": reachable, "health": health}

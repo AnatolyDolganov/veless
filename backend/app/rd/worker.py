@@ -14,10 +14,10 @@ from PIL import Image
 import pymupdf
 
 from .pipeline import parse_document
-from . import ai_parser, comparison
+from . import ai_parser, bridge_client, comparison
 from .extract import page_words, read_tables
 from .pdf_text import repair_text_layer
-from .repository import ai_parser_settings, clear_reparsed_data, connection, dumps, initialize, link_sketch, pdf_path, persist, preview_path, revision, root
+from .repository import ai_parser_settings, bridge_settings as load_bridge_settings, clear_reparsed_data, connection, dumps, initialize, link_sketch, pdf_path, persist, preview_path, revision, root
 
 log = logging.getLogger(__name__)
 DPI = 150
@@ -65,6 +65,7 @@ def run_next():
             return False
         revision_id, digest = row["id"], row["file_sha256"]
         agent_settings = ai_parser_settings(db)
+        bridge_settings = bridge_client.BridgeSettings.model_validate(load_bridge_settings(db))
         reparse = bool(db.execute("SELECT 1 FROM rd_reparse_job WHERE revision_id=?", (revision_id,)).fetchone())
         db.execute("UPDATE rd_revision SET status='parsing',pages_done=0 WHERE id=?", (revision_id,))
 
@@ -91,7 +92,7 @@ def run_next():
                     if file_digest(pdf, "sha256").hexdigest() != digest:
                         raise ValueError("Сохранённый PDF не совпадает с исходным файлом ревизии.")
             doc = ai_parser.try_parse(source, filename=row["filename"], digest=digest, settings=agent_settings,
-                                      progress=progress, render=render)
+                                      progress=progress, render=render, bridge_settings=bridge_settings)
             if doc is None:
                 doc = parse_document(source, filename=row["filename"], file_sha256=digest,
                                      progress=progress, render=render, ocr_stamps=stamp_ocr_enabled(),

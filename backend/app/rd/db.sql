@@ -132,6 +132,15 @@ CREATE TABLE IF NOT EXISTS rd_comparison (
     failure TEXT
 );
 
+CREATE TABLE IF NOT EXISTS rd_ai_bridge_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    enabled INTEGER NOT NULL DEFAULT 0,
+    url TEXT NOT NULL DEFAULT '',
+    token TEXT NOT NULL DEFAULT '',
+    timeout_seconds INTEGER NOT NULL DEFAULT 1500,
+    proposal_timeout_seconds INTEGER NOT NULL DEFAULT 900
+);
+
 CREATE TABLE IF NOT EXISTS rd_ai_ssh_settings (
     id INTEGER PRIMARY KEY CHECK(id=1),
     enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
