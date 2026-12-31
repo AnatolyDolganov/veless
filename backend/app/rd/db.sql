@@ -11,7 +11,8 @@ CREATE TABLE IF NOT EXISTS rd_revision (
     reparse_of INTEGER CHECK(reparse_of IS NULL OR reparse_of <> id),
     pages INTEGER, pages_done INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN ('queued','parsing','review','committed','failed')),
-    uploaded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, parsed_at TEXT, committed_at TEXT, failure TEXT
+    uploaded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, parsed_at TEXT, committed_at TEXT, failure TEXT,
+    ai_note TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ix_rd_revision_original_pdf ON rd_revision(file_sha256)
     WHERE reparse_of IS NULL;

@@ -494,6 +494,10 @@ export default function RdReview({ album, workTypes = [], onApplied }) {
         <small>{meta.reparse_of != null && `Повторный разбор №${meta.id} · `}{meta.revision && `Ревизия ${meta.revision} · `}{meta.archived ? 'В архиве' : STATUS[meta.status]}
           {meta.pages > 0 && ` · ${meta.pages_done}/${meta.pages} страниц`}
           {aiParsed && ' · ИИ-парсер'}</small></div>
+      {meta.ai_note && <p className={`rd-ai-note${meta.status === 'parsing' ? ' is-active' : ''}`} role="status">
+        {meta.status === 'parsing' && <span className="rd-ai-dot" aria-hidden="true" />}
+        {meta.ai_note}
+      </p>}
       {meta.failure && <p>{meta.failure}</p>}
       {meta.status !== 'committed' && <button disabled={busy || !['review', 'failed'].includes(meta.status)
         || ['queued', 'parsing'].includes(meta.comparison?.status)} onClick={() => {

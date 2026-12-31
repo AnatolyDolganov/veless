@@ -26,6 +26,9 @@ def initialize(path):
     with connection(path) as db:
         migrate_reparse_drafts(db, schema)
         db.executescript(schema)
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(rd_revision)")}
+        if columns and "ai_note" not in columns:
+            db.execute("ALTER TABLE rd_revision ADD COLUMN ai_note TEXT")
 
 
 def migrate_reparse_drafts(db, schema):

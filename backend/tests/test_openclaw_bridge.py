@@ -278,3 +278,42 @@ def test_ai_proposal_endpoints_and_sanitization(env, monkeypatch):
     assert r.status_code == 502
     items = client.get(list_url, headers=headers("engineer")).json()
     assert len(items) == 1
+
+
+def test_ai_note_notifications_and_column_migration(tmp_path, monkeypatch):
+    path, content, digest = make_pdf(tmp_path, pages=2)
+    payload = valid_agent_payload(digest, pages=2)
+    bs = bridge_client.BridgeSettings(enabled=True, url="https://bridge.test", token="secret-token-1")
+
+    rd_repo.initialize(tmp_path)
+    with rd_repo.connection(tmp_path, write=True) as db:
+        cols = {r["name"] for r in db.execute("PRAGMA table_info(rd_revision)")}
+        assert "ai_note" in cols
+
+    # Симулируем старую БД без колонки — initialize должен досоздать её идемпотентно
+    with rd_repo.connection(tmp_path, write=True) as db:
+        db.execute("ALTER TABLE rd_revision DROP COLUMN ai_note")
+    rd_repo.initialize.cache_clear()
+    rd_repo.initialize(tmp_path)
+    with rd_repo.connection(tmp_path) as db:
+        cols = {r["name"] for r in db.execute("PRAGMA table_info(rd_revision)")}
+    assert "ai_note" in cols
+
+    notes = []
+    monkeypatch.setattr(bridge_client, "parse_pdf", lambda *a, **k: __import__("json").dumps(payload))
+    doc = ai_parser.try_parse(path, filename="sample.pdf", digest=digest,
+                              settings={"enabled": False}, progress=lambda d, t: None,
+                              render=lambda *a: None, bridge_settings=bs, notify=notes.append)
+    assert doc is not None
+    assert len(notes) == 2 and notes[0].startswith("ИИ-агент анализирует документ")
+    assert "обработан ИИ-агентом" in notes[-1]
+
+    notes.clear()
+
+    def fail(*a, **k):
+        raise bridge_client.BridgeClientError("HTTP 502")
+    monkeypatch.setattr(bridge_client, "parse_pdf", fail)
+    assert ai_parser.try_parse(path, filename="sample.pdf", digest=digest,
+                               settings={"enabled": False}, progress=lambda d, t: None,
+                               render=lambda *a: None, bridge_settings=bs, notify=notes.append) is None
+    assert len(notes) == 2 and "штатный разбор PDF без ИИ" in notes[-1]

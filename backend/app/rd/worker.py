@@ -67,7 +67,11 @@ def run_next():
         agent_settings = ai_parser_settings(db)
         bridge_settings = bridge_client.BridgeSettings.model_validate(load_bridge_settings(db))
         reparse = bool(db.execute("SELECT 1 FROM rd_reparse_job WHERE revision_id=?", (revision_id,)).fetchone())
-        db.execute("UPDATE rd_revision SET status='parsing',pages_done=0 WHERE id=?", (revision_id,))
+        db.execute("UPDATE rd_revision SET status='parsing',pages_done=0,ai_note=NULL WHERE id=?", (revision_id,))
+
+    def notify(note):
+        with connection(write=True) as db:
+            db.execute("UPDATE rd_revision SET ai_note=? WHERE id=?", (note, revision_id))
 
     def progress(done, total):
         with connection(write=True) as db:
@@ -92,7 +96,8 @@ def run_next():
                     if file_digest(pdf, "sha256").hexdigest() != digest:
                         raise ValueError("Сохранённый PDF не совпадает с исходным файлом ревизии.")
             doc = ai_parser.try_parse(source, filename=row["filename"], digest=digest, settings=agent_settings,
-                                      progress=progress, render=render, bridge_settings=bridge_settings)
+                                      progress=progress, render=render, bridge_settings=bridge_settings,
+                                      notify=notify)
             if doc is None:
                 doc = parse_document(source, filename=row["filename"], file_sha256=digest,
                                      progress=progress, render=render, ocr_stamps=stamp_ocr_enabled(),
