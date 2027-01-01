@@ -149,7 +149,6 @@ function PagePreview({ sheet, marks, focus, hovered, onFocus, onHover }) {
 
 export function EditRow({ kind, row, onSave, onCancel, busy }) {
   const [form, setForm] = useState(row || {});
-  const [volumeChecked, setVolumeChecked] = useState(false);
   const { primary, additional, concreteSummary } = rowFields(kind, row);
   function submit(event) {
     event.preventDefault();
@@ -160,7 +159,14 @@ export function EditRow({ kind, row, onSave, onCancel, busy }) {
           ['qty', 'mass_unit_kg', 'mass_total_kg', 'volume_m3'].includes(key) ? form[key].replace(',', '.') : form[key];
       }
     }
-    if (volumeChecked) changes.uncertain = false;
+    if (kind === 'spec_concrete') {
+      const basis = form.volume_basis || (form.volume_m3 !== null && form.volume_m3 !== '' && form.volume_m3 !== undefined ? 'per_unit' : '');
+      if (basis) {
+        changes.volume_basis = basis;
+        if (!(form.volume_basis_reason || '').trim()) changes.volume_basis_reason = 'Объём указан по спецификации';
+        changes.uncertain = false;
+      }
+    }
     if (Object.keys(changes).length) onSave(changes);
     else onCancel();
   }
@@ -180,22 +186,16 @@ export function EditRow({ kind, row, onSave, onCancel, busy }) {
   return <form className="rd-editor" onSubmit={submit}>
     <strong>{row ? `Правка позиции ${row.pos}` : 'Добавить позицию вручную'} · {concreteSummary ? 'Бетон · свод материалов' : KIND[kind] || 'Спецификация'}</strong>
     <div className="rd-fields">{primary.map(renderField)}</div>
-    {kind === 'spec_concrete' && <fieldset><legend>Подтверждение объёма</legend>
-      <label>Исходный объём указан
-        <select value={form.volume_basis || ''} onChange={(e) => setForm((current) => ({ ...current, volume_basis: e.target.value }))}>
-          <option value="">Не определено</option><option value="per_unit">На одно изделие</option>
+    {kind === 'spec_concrete' && <fieldset><legend>Объём бетона</legend>
+      <label>Объём в спецификации указан
+        <select value={form.volume_basis || 'per_unit'} onChange={(e) => setForm((current) => ({ ...current, volume_basis: e.target.value }))}>
+          <option value="per_unit">На одно изделие</option>
           <option value="total">На всю позицию</option>
         </select>
       </label>
-      {form.volume_basis && <>
-        <label>Источник подтверждения<input required maxLength={300} value={form.volume_basis_reason || ''}
-          onChange={(e) => setForm((current) => ({ ...current, volume_basis_reason: e.target.value }))} /></label>
-        <p>{form.volume_basis === 'per_unit' ? `${form.qty || '—'} шт. × ${form.volume_m3 || '—'} м³` : `${form.volume_m3 || '—'} м³ за позицию`}
-          {' '}= {form.volume_basis === 'per_unit' ? concreteVolumeProduct(form.qty, form.volume_m3) ?? '—' : form.volume_m3 || '—'} м³</p>
-        <label><input type="checkbox" checked={volumeChecked} required={!!form.uncertain}
-          onChange={(e) => setVolumeChecked(e.target.checked)} /> Подтверждаю количество, объём и остальные замечания по позиции</label>
-      </>}
-      <small>При подтверждении позиция считается проверенной. Материал без класса бетона потребуется уточнить отдельно.</small>
+      <p>{(form.volume_basis || 'per_unit') === 'per_unit' ? `${form.qty || '—'} шт. × ${form.volume_m3 || '—'} м³` : `${form.volume_m3 || '—'} м³ за позицию`}
+        {' '}= {(form.volume_basis || 'per_unit') === 'per_unit' ? concreteVolumeProduct(form.qty, form.volume_m3) ?? '—' : form.volume_m3 || '—'} м³</p>
+      <small>Общий объём пересчитывается автоматически при сохранении.</small>
     </fieldset>}
     {!!additional.length && <details open={row?.assembly_count_required || undefined}><summary>Другие сохранённые параметры</summary>
       <div className="rd-fields">{additional.map(renderField)}</div>

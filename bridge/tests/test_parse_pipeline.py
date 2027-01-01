@@ -261,3 +261,27 @@ def test_parse_endpoint_contract_and_errors(cfg, monkeypatch):
                         files={"file": ("test.pdf", content)},
                         data={"filename": "test.pdf", "file_sha256": digest})
         assert r.status_code == 413
+
+
+
+def test_assemble_autoconfirms_concrete_basis_for_baseline_rows():
+    from decimal import Decimal
+    from app.rd.schemas import Provenance, Sheet, SpecRow, Stamp, Source, Table, TableKind
+    from app.rd.ai_parser import AgentResult
+    from bridge_service.parse_pipeline import _assemble
+
+    prov = Provenance(page=0, bbox=[1, 2, 30, 10], source=Source.rule)
+    row = SpecRow(pos="К5", name="Колонна круглая Ø1100", unit="шт", qty=Decimal("5"),
+                  volume_m3=Decimal("4.23"), volume_needs_basis=True, uncertain=True, prov=prov, verified=False)
+    table = Table(kind=TableKind.spec_concrete, title_raw="Спецификация к схеме", ord=0, rows=[row], prov=prov)
+    stamp = Stamp(sheet_no=1, cipher="АБВ-1-КЖ-1", cipher_norm="АБВ-1-КЖ-1", revision="00", title="Схема", prov=prov)
+    sheet = Sheet(sheet_no=1, page_index=0, width_pt=1000.0, height_pt=1000.0, stamp=stamp, tables=[table], prov=prov)
+    base = AgentResult(file_sha256="a" * 64, cipher_norm="АБВ-1-КЖ-1", revision="00", sheets=[sheet])
+
+    out = _assemble(base, {}, "a" * 64)
+    r = out.sheets[0].tables[0].rows[0]
+    assert r.volume_basis == "per_unit" and r.volume_basis_reason
+    assert r.volume_needs_basis is False and r.verified is True
+    assert float(r.volume_total_m3) == pytest.approx(21.15)
+    # Исходный бейзлайн не мутировал
+    assert base.sheets[0].tables[0].rows[0].volume_basis is None

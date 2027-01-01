@@ -49,10 +49,6 @@ export default function RdAlbumSketches({ albumId }) {
         </option>)}
       </select>
     </label>
-    <p>Ревизия {current.revision} · {current.title}</p>
-    {Object.entries(current.params || {}).length > 0 && <dl>
-      {Object.entries(current.params).map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}
-    </dl>}
     {current.has_image ? <RdSketchImage key={current.id} id={current.id} pos={current.pos} /> : <>
       <p>Отдельное изображение эскиза не сохранено. Позицию можно посмотреть на листе.</p>
       {showSheet === current.id

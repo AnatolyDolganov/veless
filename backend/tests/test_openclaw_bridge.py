@@ -343,6 +343,37 @@ def test_verify_sheet_items_batch_endpoint(env):
     assert client.post("/api/rd/sheets/10/verify-items", headers=headers("engineer")).json() == {"verified": 0}
 
 
+def test_concrete_edit_without_reason_clears_uncertainty(env):
+    from decimal import Decimal
+    client, _engine, tmp_path = env
+    path = rd_repo.root()
+    rd_repo.initialize(path)
+    prov = Provenance(page=2, bbox=[20, 100, 400, 120], source=Source.rule)
+    with rd_repo.connection(path, write=True) as db:
+        db.execute("INSERT INTO rd_document (id, cipher_norm, cipher_raw) VALUES (1, 'АБВ-1-КЖ-1', 'АБВ-1-КЖ-1')")
+        db.execute("INSERT INTO rd_revision (id, document_id, filename, revision, file_sha256, status, pages, pages_done) VALUES (1, 1, 'b.pdf', '00', ?, 'review', 1, 1)",
+                   (sha256(b"pdf2").hexdigest(),))
+        import json as _json
+        stamp = Stamp(sheet_no=2, cipher="АБВ-1-КЖ-1", cipher_norm="АБВ-1-КЖ-1", revision="00", title="Схема", prov=prov)
+        db.execute("INSERT INTO rd_sheet (id, revision_id, sheet_no, page_index, width_pt, height_pt, stamp_json, notes_json) VALUES (10, 1, 2, 1, 1000, 1000, ?, '[]')",
+                   (_json.dumps(stamp.model_dump(mode="json")),))
+        db.execute("INSERT INTO rd_table (id, sheet_id, kind, title_raw, bbox, ord) VALUES (100, 10, 'spec_concrete', 'Бетон', '[20,50,600,400]', 0)")
+        item = SpecRow(pos="К5", name="Колонна круглая Ø1100", unit="шт", qty=Decimal("5"),
+                       volume_m3=Decimal("4.23"), volume_needs_basis=True, uncertain=True,
+                       prov=prov, verified=True)
+        rd_repo.save_item(db, 100, 0, item)
+        row_id = db.execute("SELECT id FROM rd_item WHERE table_id=100").fetchone()["id"]
+
+    # Правка только количества без ручного «источника подтверждения» и без чекбокса
+    r = client.patch(f"/api/rd/items/{row_id}", json={"qty": "5"}, headers=headers("engineer"))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["volume_basis"] == "per_unit"
+    assert float(body["volume_total_m3"]) == pytest.approx(21.15)
+    assert body["volume_needs_basis"] is False and body["uncertain"] is False
+
+
+
 def test_ai_note_notifications_and_column_migration(tmp_path, monkeypatch):
     path, content, digest = make_pdf(tmp_path, pages=2)
     payload = valid_agent_payload(digest, pages=2)

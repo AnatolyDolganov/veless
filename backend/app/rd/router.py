@@ -505,8 +505,7 @@ def edited(data, changes, prov):
                 merged["steel_class"] = canon_class(steel)
         item = SpecRow.model_validate(dict(merged, prov=prov, verified=True))
         if item.volume_basis:
-            if not item.volume_basis_reason or not item.volume_basis_reason.strip():
-                raise HTTPException(422, "Укажите основание расчёта объёма.")
+            item.volume_basis_reason = (item.volume_basis_reason or "").strip() or "Указано проверяющим"
             if item.volume_m3 is None or not item.volume_m3.is_finite() or not 0 < item.volume_m3 <= 1_000_000_000:
                 raise HTTPException(422, "Укажите положительный исходный объём.")
             if item.volume_basis == "per_unit":
@@ -520,6 +519,8 @@ def edited(data, changes, prov):
             if item.volume_total_m3 > 1_000_000_000:
                 raise HTTPException(422, "Общий объём превышает допустимое значение.")
             item.volume_basis_reason = item.volume_basis_reason.strip()
+            item.volume_needs_basis = False
+            item.uncertain = False
         else:
             item.volume_unit_m3 = item.volume_total_m3 = None
             item.volume_basis_reason = None
@@ -537,15 +538,13 @@ def update_item(item_id: int, changes: Annotated[dict, Body()], path: DBPath, ac
         row = item_context(db, item_id)
         review(row)
         data = rd.unpack_item(row, row["kind"])
+        if row["kind"] == "spec_concrete" and not changes.get("volume_basis") and not data.get("volume_basis"):
+            if changes.get("volume_m3", data.get("volume_m3")) is not None:
+                changes = {**changes, "volume_basis": "per_unit"}
         prov = dict(data["prov"], source=Source.manual)
         item = edited(data, changes, prov)
         if item.volume_basis and row["kind"] != "spec_concrete":
             raise HTTPException(422, "Расчёт объёма доступен только для спецификации бетона.")
-        if (row["kind"] == "spec_concrete" and not item.volume_basis
-                and {"qty", "volume_m3"} & changes.keys()
-                and item.volume_m3 is not None and item.qty is not None and item.qty > 1):
-            item.volume_needs_basis = True
-            item.uncertain = True
         rd.save_item(db, row["table_id"], row["row_no"], item, item_id)
         db.execute("UPDATE rd_sheet SET accepted=0 WHERE id=?", (row["sheet_id"],))
         rd.audit(db, row["revision_id"], actor.id, "edit_item", item_id, data, item.model_dump(mode="json"))

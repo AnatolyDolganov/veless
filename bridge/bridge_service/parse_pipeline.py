@@ -273,6 +273,24 @@ def _assemble(baseline, patch: dict | None, file_sha256: str):
         _apply_volume_basis(new_row)
         table.rows.append(new_row)
 
+    # Автоматическая база объёма бетона: не заставляем проверяющего вручную подтверждать очевидное.
+    # В спецификациях к схемам объём указан на изделие; если агент явно подтвердил total — сохраняем его.
+    from app.rd.schemas import TableKind
+    for sheet in doc.sheets:
+        for table in sheet.tables:
+            if table.kind != TableKind.spec_concrete:
+                continue
+            for row in table.rows:
+                if row.volume_m3 is None:
+                    continue
+                if row.volume_basis not in ("per_unit", "total"):
+                    row.volume_basis = "per_unit"
+                if not (row.volume_basis_reason or "").strip():
+                    row.volume_basis_reason = "Объём в спецификации указан на одно изделие"
+                _apply_volume_basis(row)
+                if row.prov.source == Source.rule:
+                    row.verified = True
+
     return AgentResult(file_sha256=file_sha256, cipher_norm=doc.cipher_norm,
                        revision=doc.revision or "00", sheets=doc.sheets)
 
