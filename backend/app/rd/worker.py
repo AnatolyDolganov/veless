@@ -14,7 +14,7 @@ from PIL import Image
 import pymupdf
 
 from .pipeline import parse_document
-from . import ai_parser, bridge_client, comparison
+from . import ai_parser, analysis as rd_analysis, bridge_client, comparison
 from .extract import page_words, read_tables
 from .pdf_text import repair_text_layer
 from .repository import ai_parser_settings, bridge_settings as load_bridge_settings, clear_reparsed_data, connection, dumps, initialize, link_sketch, pdf_path, persist, preview_path, revision, root
@@ -64,6 +64,7 @@ def run_next():
         if not row:
             return False
         revision_id, digest = row["id"], row["file_sha256"]
+        purpose = row["purpose"] if "purpose" in row.keys() else "import"
         agent_settings = ai_parser_settings(db)
         bridge_settings = bridge_client.BridgeSettings.model_validate(load_bridge_settings(db))
         reparse = bool(db.execute("SELECT 1 FROM rd_reparse_job WHERE revision_id=?", (revision_id,)).fetchone())
@@ -95,17 +96,38 @@ def run_next():
                 with source.open("rb") as pdf:
                     if file_digest(pdf, "sha256").hexdigest() != digest:
                         raise ValueError("Сохранённый PDF не совпадает с исходным файлом ревизии.")
-            doc = ai_parser.try_parse(source, filename=row["filename"], digest=digest, settings=agent_settings,
-                                      progress=progress, render=render, bridge_settings=bridge_settings,
-                                      notify=notify)
+            llm_analysis = None
+            doc = None
+            if purpose == "audit":
+                audit_out = ai_parser.try_parse_audit(source, filename=row["filename"], digest=digest,
+                                                     bridge_settings=bridge_settings, progress=progress,
+                                                     render=render, notify=notify)
+                if audit_out is not None:
+                    doc, llm_analysis = audit_out
+            else:
+                doc = ai_parser.try_parse(source, filename=row["filename"], digest=digest, settings=agent_settings,
+                                          progress=progress, render=render, bridge_settings=bridge_settings,
+                                          notify=notify)
             if doc is None:
                 doc = parse_document(source, filename=row["filename"], file_sha256=digest,
                                      progress=progress, render=render, ocr_stamps=stamp_ocr_enabled(),
                                      ocr_tables=table_ocr_enabled())
+                if purpose == "audit":
+                    with connection(write=True) as db:
+                        db.execute("UPDATE rd_revision SET ai_note=? WHERE id=?",
+                                   ("Анализ выполнен программно (без ИИ-моста). Повторная загрузка того же PDF не запускает проверку заново.",
+                                    revision_id))
             with connection(write=True) as db:
                 if reparse:
                     clear_reparsed_data(db, revision_id)
                 persist(db, revision_id, doc, sketches)
+                if purpose == "audit":
+                    data = rd_analysis.build_for_revision(
+                        db, revision_id, digest, llm_analysis=llm_analysis,
+                        mode="ai+program" if llm_analysis else "program",
+                    )
+                    db.execute("UPDATE rd_revision SET analysis_json=?,analysis_data_hash=? WHERE id=?",
+                               (dumps(data), data["data_hash"], revision_id))
                 if reparse:
                     db.execute("DELETE FROM rd_reparse_job WHERE revision_id=?", (revision_id,))
         log.info("Revision %s is ready for review", revision_id)

@@ -19,7 +19,7 @@ from ..database import get_db
 from ..security import require_roles
 from ..services.rd_album_import import add_accepted_sheet_materials
 from ..services.site_catalog import lock_catalog
-from . import ai_ssh, bridge_client, repository as rd
+from . import ai_ssh, analysis as rd_analysis, bridge_client, repository as rd
 from .concrete_volume import candidates as volume_candidates, reconciliation, revision_source
 from .export import workbook
 from .normalize import canon_class, canon_mark
@@ -132,8 +132,9 @@ def counts(db, revision_id):
 
 
 @router.post("/documents", status_code=202)
-def upload(file: WorkerUpload, path: DBPath, compare: bool = False):
-    return direct_upload(file, compare=compare)
+def upload(file: WorkerUpload, path: DBPath, compare: bool = False,
+           purpose: Literal["audit", "import"] = "import"):
+    return direct_upload(file, compare=compare, purpose=purpose)
 
 
 @router.post("/uploads", status_code=201)
@@ -142,8 +143,9 @@ def begin_upload(payload: UploadRequest, path: DBPath, actor: Reviewer):
 
 
 @router.put("/uploads/{token}")
-def upload_chunk(token: str, offset: Annotated[int, Query(ge=0)], file: WorkerUpload, path: DBPath, actor: Reviewer, compare: bool = False):
-    return add_chunk(actor.id, token, offset, file, compare=compare)
+def upload_chunk(token: str, offset: Annotated[int, Query(ge=0)], file: WorkerUpload, path: DBPath, actor: Reviewer,
+                 compare: bool = False, purpose: Literal["audit", "import"] = "import"):
+    return add_chunk(actor.id, token, offset, file, compare=compare, purpose=purpose)
 
 
 @router.delete("/uploads/{token}", status_code=204)
@@ -152,14 +154,15 @@ def drop_upload(token: str, path: DBPath, actor: Reviewer):
 
 
 @router.get("/documents")
-def documents(path: DBPath, archived: bool = False):
+def documents(path: DBPath, archived: bool = False, purpose: Literal["audit", "import"] | None = None):
     with rd.connection(path) as db:
         return [rd.revision_info(row) for row in db.execute("""
             SELECT r.id,r.filename,r.revision,r.status,r.reparse_of,d.cipher_norm,
                    a.revision_id IS NOT NULL AS archived
             FROM rd_revision r LEFT JOIN rd_document d ON d.id=r.document_id
             LEFT JOIN rd_archived_revision a ON a.revision_id=r.id
-            WHERE (a.revision_id IS NOT NULL)=? ORDER BY r.id DESC LIMIT 100""", (archived,))]
+            WHERE (a.revision_id IS NOT NULL)=? AND (? IS NULL OR r.purpose=?)
+            ORDER BY r.id DESC LIMIT 100""", (archived, purpose, purpose))]
 
 
 @router.get("/concrete-volume-candidates")
@@ -193,7 +196,13 @@ def get_revision(revision_id: int, path: DBPath):
                                                 if c["table_id"] not in deleted_tables]
                 comparison = dict(comparison, report_json=rd.dumps(report))
         volume_rows = revision_source(db, revision_id) if r["status"] in ("review", "committed") else []
-        return {**dict(r), "issue_counts": counts(db, revision_id), "sheets_unaccepted": remaining, "related": other,
+        analysis = json.loads(r["analysis_json"]) if r["analysis_json"] else None
+        analysis_stale = False
+        if analysis is not None:
+            current_hash = rd_analysis.content_hash(rd_analysis.payload_from_db(db, revision_id))
+            analysis_stale = current_hash != r["analysis_data_hash"]
+        return {**dict(r), "analysis": analysis, "analysis_stale": analysis_stale,
+                "issue_counts": counts(db, revision_id), "sheets_unaccepted": remaining, "related": other,
                 "volume_candidates": volume_candidates(volume_rows), "volume_reconciliation": reconciliation(volume_rows),
                 "comparison": {"status": comparison["status"], "failure": comparison["failure"],
                                "report": json.loads(comparison["report_json"] or "null")} if comparison else None}
@@ -359,7 +368,8 @@ def volume_draft(revision_id: int, path: DBPath, actor: Reviewer):
 def reparse_revision(revision_id: int, path: DBPath, actor: Reviewer):
     with rd.connection(path, write=True) as db:
         r = found(rd.revision(db, revision_id), "Ревизия")
-        review(r)
+        if r["status"] not in ("review", "failed"):
+            raise HTTPException(409, "Изменения разрешены только во время проверки.")
         if db.execute("SELECT 1 FROM rd_comparison WHERE revision_id=? AND status IN ('queued','parsing')",
                       (revision_id,)).fetchone():
             raise HTTPException(409, "Дождитесь завершения сравнения.")
@@ -382,6 +392,23 @@ def reparse_revision(revision_id: int, path: DBPath, actor: Reviewer):
         db.execute("UPDATE rd_revision SET status='queued',pages_done=0,failure=NULL WHERE id=?", (revision_id,))
         rd.audit(db, revision_id, actor.id, "request_reparse", revision_id)
     return {"revision_id": revision_id, "status": "queued"}
+
+
+@router.post("/revisions/{revision_id}/analyze")
+def analyze_revision(revision_id: int, path: DBPath, retry_fallback: bool = False):
+    """Пересчитывает заключение только при изменении данных (или отсутствии результата)."""
+    with rd.connection(path, write=True) as db:
+        r = found(rd.revision(db, revision_id), "Ревизия")
+        review(r)
+        prior = json.loads(r["analysis_json"]) if r["analysis_json"] else None
+        current_hash = rd_analysis.content_hash(rd_analysis.payload_from_db(db, revision_id))
+        if prior and r["analysis_data_hash"] == current_hash and not (retry_fallback and not prior.get("llm_used")):
+            return {"cached": True, "analysis": prior}
+        rd.revalidate(db, revision_id)
+        data = rd_analysis.build_for_revision(db, revision_id, r["file_sha256"], mode="program")
+        db.execute("UPDATE rd_revision SET analysis_json=?,analysis_data_hash=? WHERE id=?",
+                   (rd.dumps(data), data["data_hash"], revision_id))
+        return {"cached": False, "analysis": data}
 
 
 _NET_PLAN_JOBS: dict[str, dict] = {}

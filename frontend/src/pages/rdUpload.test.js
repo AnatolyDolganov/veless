@@ -78,3 +78,22 @@ test('session creation preserves the PDF size limit and hides a proxy HTML respo
   await assert.rejects(uploadPdf(file, () => {}, { post: async () => { throw proxy; } }),
     (error) => error.status === 413 && error.message.includes('администратору') && !error.message.includes('<html>'));
 });
+
+test('audit upload options pass purpose=audit and disable repeat comparison', async () => {
+  let seenDirect = null;
+  await uploadPdf(pdf(1), () => {}, { upload: async (path, file, params) => {
+    seenDirect = params; return { revision_id: 11, status: 'queued', duplicate: false };
+  } }, { compare: false, purpose: 'audit' });
+  assert.deepEqual(seenDirect, { compare: false, purpose: 'audit' });
+
+  let seenChunk = null;
+  await uploadPdf({ size: 51 * MiB, name: 'test.pdf', slice: (a, b) => new Blob([new Uint8Array(b - a)]) }, () => {}, {
+    post: async () => ({ upload_id: 'token-audit' }),
+    request: async (path, opts) => {
+      seenChunk = opts.params;
+      return { received: 51 * MiB, revision_id: 11, status: 'queued' };
+    },
+  }, { compare: false, purpose: 'audit' });
+  assert.equal(seenChunk.purpose, 'audit');
+  assert.equal(seenChunk.compare, false);
+});

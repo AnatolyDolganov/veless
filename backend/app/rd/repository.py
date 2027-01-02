@@ -24,11 +24,17 @@ def initialize(path):
     path.mkdir(parents=True, exist_ok=True)
     schema = SCHEMA.read_text(encoding="utf-8")
     with connection(path) as db:
+        # Колонки, участвующие в индексах db.sql, должны появиться ДО executescript.
+        has_revision = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rd_revision'").fetchone()
+        if has_revision:
+            existing = {row["name"] for row in db.execute("PRAGMA table_info(rd_revision)")}
+            for column, ddl in (("ai_note", "TEXT"), ("purpose", "TEXT NOT NULL DEFAULT 'import'"),
+                                ("analysis_json", "TEXT"), ("analysis_data_hash", "TEXT")):
+                if column not in existing:
+                    db.execute(f"ALTER TABLE rd_revision ADD COLUMN {column} {ddl}")
+            db.execute("DROP INDEX IF EXISTS ix_rd_revision_original_pdf")
         migrate_reparse_drafts(db, schema)
         db.executescript(schema)
-        columns = {row["name"] for row in db.execute("PRAGMA table_info(rd_revision)")}
-        if columns and "ai_note" not in columns:
-            db.execute("ALTER TABLE rd_revision ADD COLUMN ai_note TEXT")
 
 
 def migrate_reparse_drafts(db, schema):

@@ -31,7 +31,9 @@ def queue_comparison(db, revision_id):
         """, (revision_id,))
 
 
-def enqueue(db, path, filename, *, compare=False):
+def enqueue(db, path, filename, *, compare=False, purpose="import"):
+    if purpose not in ("audit", "import"):
+        raise HTTPException(422, "Неизвестное назначение загрузки PDF.")
     with path.open("rb") as f:
         if b"%PDF-" not in f.read(1024):
             raise HTTPException(422, "Файл не является PDF.")
@@ -39,25 +41,29 @@ def enqueue(db, path, filename, *, compare=False):
         digest = file_digest(f, "sha256").hexdigest()
     old = db.execute("""SELECT r.id,r.status,a.revision_id IS NOT NULL AS archived
         FROM rd_revision r LEFT JOIN rd_archived_revision a ON a.revision_id=r.id
-        WHERE r.file_sha256=? AND r.reparse_of IS NULL""", (digest,)).fetchone()
+        WHERE r.file_sha256=? AND r.purpose=? AND r.reparse_of IS NULL""", (digest, purpose)).fetchone()
     if old:
         if old["archived"]:
             raise HTTPException(409, "Этот PDF уже в архиве РД. Верните ревизию из архива или загрузите новую версию PDF.")
-        if compare and old["status"] in ("review", "committed"):
+        if old["status"] == "failed":
+            db.execute("UPDATE rd_revision SET status='queued',pages_done=0,failure=NULL WHERE id=?", (old["id"],))
+            return {"revision_id": old["id"], "status": "queued", "duplicate": True, "requeued": True}
+        # На странице «Проверка РД» повторная проверка и сравнение одного и того же PDF не запускаются.
+        if compare and purpose != "audit" and old["status"] in ("review", "committed"):
             queue_comparison(db, old["id"])
-        return {"revision_id": old["id"], "status": old["status"]}
+        return {"revision_id": old["id"], "status": old["status"], "duplicate": True}
     target = pdf_path(digest)
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
         os.link(path, target)
     except FileExistsError:
         pass  # An interrupted transaction may have stored the same content.
-    rid = db.execute("INSERT INTO rd_revision(id,filename,file_sha256) VALUES (?,?,?)",
-                     (next_review_id(db, "rd_revision"), filename, digest)).lastrowid
-    return {"revision_id": rid, "status": "queued"}
+    rid = db.execute("INSERT INTO rd_revision(id,filename,file_sha256,purpose) VALUES (?,?,?,?)",
+                     (next_review_id(db, "rd_revision"), filename, digest, purpose)).lastrowid
+    return {"revision_id": rid, "status": "queued", "duplicate": False}
 
 
-def direct_upload(file, *, compare=False):
+def direct_upload(file, *, compare=False, purpose="import"):
     filename = safe_filename(file.filename)
     if file.size is None or not 0 < file.size <= DIRECT_LIMIT:
         raise HTTPException(413, "Файлы больше 50 МБ загружаются частями.")
@@ -67,7 +73,7 @@ def direct_upload(file, *, compare=False):
             copyfileobj(file.file, target, MIB)
             target.close()
             with connection(write=True) as db:
-                return enqueue(db, path, filename, compare=compare)
+                return enqueue(db, path, filename, compare=compare, purpose=purpose)
         finally:
             path.unlink(missing_ok=True)
 
@@ -90,7 +96,7 @@ def start_upload(actor, filename, size):
     return {"upload_id": token, "received": 0}
 
 
-def add_chunk(actor, token, offset, file, *, compare=False):
+def add_chunk(actor, token, offset, file, *, compare=False, purpose="import"):
     if file.size is None or not 0 < file.size <= CHUNK_LIMIT:
         raise HTTPException(413, "Максимальный размер части — 8 МБ.")
     with connection(write=True) as db:
@@ -111,7 +117,7 @@ def add_chunk(actor, token, offset, file, *, compare=False):
             out.seek(received)
             copyfileobj(file.file, out, MIB)
         received += file.size
-        revision = enqueue(db, path, row["filename"], compare=compare) if received == row["size"] else {}
+        revision = enqueue(db, path, row["filename"], compare=compare, purpose=purpose) if received == row["size"] else {}
         db.execute("UPDATE rd_upload SET received=?,revision_id=?,updated_at=CURRENT_TIMESTAMP WHERE token=?",
                    (received, revision.get("revision_id"), token))
     if revision:
