@@ -129,6 +129,7 @@
 .rd-audit-filters { flex-wrap: wrap; }
 .rd-audit-remark-list { display: grid; }
 .rd-audit-remark { padding: 12px 15px; border-top: 1px solid var(--rd-border); display: grid; gap: 8px; }
+.rd-audit-location { font-size: 0.92rem; color: var(--rd-text); }
 .rd-audit-remark-tags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .rd-audit-basis { font-size: .75rem; color: var(--muted, #526076); }
 .rd-audit-remark p { margin: 0; font-size: .87rem; line-height: 1.5; overflow-wrap: anywhere; }

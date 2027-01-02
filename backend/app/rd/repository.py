@@ -5,6 +5,7 @@ from functools import lru_cache
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 
 from .normalize import amendment_revision
@@ -234,11 +235,41 @@ def unpack_item(row, kind):
     return {**data, "id": row["id"], "verified": bool(row["verified"])}
 
 
+_NUMERIC_SHEET_LABEL = re.compile(r"\d+(?:\.\d+)*")
+
+
 def issues(db, revision_id, severity=None):
-    return [unpack_issue(r) for r in db.execute("""
-        SELECT * FROM rd_issue WHERE revision_id=? AND (? IS NULL OR severity=?)
-        ORDER BY resolved, CASE severity WHEN 'error' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END,id""",
-                                              (revision_id, severity, severity))]
+    """Открытые/закрытые замечания с точным местом в PDF (page_index и номер листа)."""
+    rows = db.execute("""
+        SELECT i.*, s.page_index AS sheet_page_index, s.stamp_json AS sheet_stamp_json
+        FROM rd_issue i
+        LEFT JOIN rd_sheet s ON s.revision_id=i.revision_id AND s.sheet_no=i.sheet_no
+        WHERE i.revision_id=? AND (? IS NULL OR i.severity=?)
+        ORDER BY i.resolved, CASE i.severity WHEN 'error' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END,i.id""",
+                       (revision_id, severity, severity))
+    output = []
+    for row in rows:
+        item = unpack_issue(row)
+        page_index = row["sheet_page_index"]
+        if page_index is None:
+            page_index = item["payload"].get("page_index")
+        if page_index is None and item["sheet_no"] is not None and item["sheet_no"] < 0:
+            page_index = -item["sheet_no"]
+        label = None
+        if row["sheet_stamp_json"]:
+            try:
+                label = json.loads(row["sheet_stamp_json"]).get("sheet_label")
+            except (TypeError, ValueError):
+                label = None
+        label = str(label or "").strip()
+        if not _NUMERIC_SHEET_LABEL.fullmatch(label):
+            label = str(item["sheet_no"]) if item["sheet_no"] and item["sheet_no"] > 0 else None
+        item["page_index"] = page_index
+        item["sheet_label"] = label
+        if page_index is not None and item["payload"].get("page_index") is None:
+            item["payload"] = {**item["payload"], "page_index": page_index}
+        output.append(item)
+    return output
 
 
 def sheet_tables(db, sheet_id):
