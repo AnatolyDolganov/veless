@@ -19,7 +19,7 @@ class BridgeConfig(BaseSettings):
     agent_id: str = "doc-analyzer"
     model: str = "zai/glm-4.5-flash"
     # Резервные модели (через запятую, BRIDGE_MODEL_FALLBACKS) на случай 429/перегрузки primary.
-    model_fallbacks: str = "zai/glm-4.5-flash,sandbase/deepseek/deepseek-v4.1-flash:free"
+    model_fallbacks: str = "cloudflare/@cf/openai/gpt-oss-120b,sandbase/deepseek/deepseek-v4.1-flash:free,zai/glm-4.5-flash"
     per_model_timeout: int = 150
     agent_budget_seconds: int = 360
     default_timeout: int = 1200
