@@ -9,6 +9,8 @@ from .normalize import CLASS_RE, UNCERTAIN, canon_class, clean
 from .schemas import Group, Issue, Severity, TableKind
 
 TOL = Decimal("0.02")
+# Printed unit mass is rounded (usually to 0.01 kg); allow relative rounding noise on totals.
+MASS_ROUNDING_REL = Decimal("0.005")
 SPECIFIC_MASS = dict(zip(
     (6, 8, 10, 12, 14, 16, 18, 20, 22, 25, 28, 32, 36, 40),
     map(Decimal, "0.222 0.395 0.617 0.888 1.21 1.578 2.0 2.466 2.98 3.853 4.834 6.313 7.99 9.865".split()),
@@ -36,7 +38,7 @@ def row_issues(row, sheet=None):
     results = []
     if None not in (row.qty, row.mass_unit_kg, row.mass_total_kg):
         expected = row.qty * row.mass_unit_kg
-        if abs(expected - row.mass_total_kg) > TOL:
+        if abs(expected - row.mass_total_kg) > max(TOL, abs(expected) * MASS_ROUNDING_REL):
             results.append(issue("E102", "Количество × масса единицы не равно указанной итоговой массе.", sheet, row,
                                  calculated=str(expected), declared=str(row.mass_total_kg)))
     reference = SPECIFIC_MASS.get(row.diameter_mm)
