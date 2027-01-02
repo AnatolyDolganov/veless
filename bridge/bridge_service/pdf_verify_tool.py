@@ -94,6 +94,10 @@ def render_command(pdf_path: str, page_index: int, bbox=None, dpi: int = 150, ou
 
 
 def main(argv=None) -> int:
+    usage_hint = (
+        f'{sys.executable} {Path(__file__).resolve()} lines --pdf "{Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else "input.pdf"}" --page 0,1 '
+        '— аргументы ТОЛЬКО через именованные флаги --pdf и --page (0-based индексы через запятую).'
+    )
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -109,14 +113,26 @@ def main(argv=None) -> int:
     p_render.add_argument("--dpi", type=int, default=150)
     p_render.add_argument("--out", default=None)
 
-    args = parser.parse_args(argv)
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        if exc.code in (0, None):
+            raise
+        # Возвращаем ошибку JSON в stdout, чтобы вызывающий агент не упал на json.loads("")
+        msg = {"ok": False, "error": "Неверные аргументы pdf_verify_tool.py (см. stderr)", "hint": usage_hint}
+        print(json.dumps(msg, ensure_ascii=False))
+        print(msg["error"] + ". " + usage_hint, file=sys.stderr)
+        return 2
+
     try:
         if args.command == "lines":
             result = lines_command(args.pdf, args.page, args.bbox)
         else:
             result = render_command(args.pdf, args.page, args.bbox, args.dpi, args.out)
     except Exception as exc:
-        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        msg = {"ok": False, "error": str(exc), "hint": "pymupdf есть только в venv сервиса моста — запускай командой из промпта (sys.executable), без обёрток python3 -c"}
+        print(json.dumps(msg, ensure_ascii=False))
+        print(json.dumps(msg, ensure_ascii=False), file=sys.stderr)
         return 2
     print(json.dumps(result, ensure_ascii=False))
     return 0

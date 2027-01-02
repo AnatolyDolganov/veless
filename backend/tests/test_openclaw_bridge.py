@@ -467,3 +467,26 @@ def test_bridge_client_and_try_parse_expose_and_report_baseline_fallback(tmp_pat
                         settings={"enabled": False}, progress=lambda d, t: None,
                         render=lambda *a: None, bridge_settings=bs, notify=notes.append)
     assert "обработан ИИ-агентом" in notes[-1]
+
+
+def test_bridge_client_and_try_parse_handle_agent_confirmed_without_patches(tmp_path, monkeypatch):
+    import json as _json
+    path, content, digest = make_pdf(tmp_path, pages=2)
+    bs = bridge_client.BridgeSettings(enabled=True, url="https://bridge.test", token="secret-token-1")
+    payload = valid_agent_payload(digest, pages=2)
+
+    def handler(req):
+        return httpx.Response(200, content=_json.dumps(payload).encode(),
+                              headers={"X-Bridge-LLM-Applied": "0", "X-Bridge-Agent-Responded": "1"})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        text, flag = bridge_client.parse_pdf(bs, source_path=path, filename="a.pdf", digest=digest,
+                                             client=http, return_llm_flag=True)
+        assert flag == "confirmed" and isinstance(text, str)
+
+    notes = []
+    monkeypatch.setattr(bridge_client, "parse_pdf", lambda *a, **k: (_json.dumps(payload), "confirmed"))
+    doc = ai_parser.try_parse(path, filename="sample.pdf", digest=digest,
+                              settings={"enabled": False}, progress=lambda d, t: None,
+                              render=lambda *a: None, bridge_settings=bs, notify=notes.append)
+    assert doc is not None and "проверен ИИ-агентом" in notes[-1] and "штатный разбор без правок" not in notes[-1]
