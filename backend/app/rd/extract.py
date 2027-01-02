@@ -48,7 +48,7 @@ GENERIC_COLUMN_SPEC = re.compile(
 COLUMN_CAPTION = re.compile(rf"колонна монолитная\s+({COLUMN_MARK})", re.I)
 COLUMN_HEADING = re.compile(rf"колонна\s+{COLUMN_MARK}", re.I)
 KG_TOTAL = re.compile(r"(\d+(?:[.,]\d+)?)\s*кг", re.I)
-WALL_SPEC = re.compile(r"спецификация на стены\b", re.I)
+WALL_SPEC = re.compile(r"спецификация на (?:подпорн\w+\s+стен\w+|стены)\b", re.I)
 BEAM_SPEC = re.compile(r"спецификация к (?:схеме )?армировани[яю] балок\b|спецификация на армирование банкеток\b", re.I)
 BEAM_HEADING = re.compile(r"балка\s+монолитная\s+(Бм\s*\d+(?:\.\d+)?[а-я]?)", re.I)
 GENERIC_MONOLITH_SPEC = re.compile(
@@ -465,6 +465,8 @@ def title_kind(line):
         return TableKind.spec_metal
     if AUX_SPEC.match(s) or s == MATERIAL_SUMMARY:
         return TableKind.spec_aux
+    if re.fullmatch(r"ведомость материалов(?:\s+\S+)?", s):
+        return TableKind.spec_aux
     if REBAR_LAYOUT.match(s):
         return TableKind.spec_rebar
     for prefix, kind in TABLE_PREFIXES:
@@ -653,9 +655,17 @@ def extract_material_summary(table, grid, words):
             continue
         if mass:
             return False
+        concrete = CONCRETE.search(canon_diameter(name)) if name else None
+        volume = VOLUME_M3.fullmatch(clean(note))
         diameter = re.fullmatch(r"муфта стандартная Ø(\d+)", canon_diameter(name), re.I)
         amount_with_unit = re.fullmatch(r"(\d+(?:[.,]\d+)?)\s*(м[²³23]|м\.?\s*п\.?|шт\.?)", clean(amount), re.I)
-        if diameter and MARK.fullmatch(canon_mark(pos)) and standard and (qty := number(cells[3])) is not None:
+        if not pos and concrete and volume and not amount:
+            row = dict(pos=f"Строка {idx}", designation=standard or None,
+                       concrete_class=canon_class(concrete[1]), concrete_grade=concrete[2],
+                       volume_m3=num(volume[1]), volume_basis="total",
+                       volume_basis_reason="Объём бетона указан суммарно в ведомости материалов",
+                       unit="м³")
+        elif diameter and MARK.fullmatch(canon_mark(pos)) and standard and (qty := number(cells[3])) is not None:
             row = dict(pos=pos, designation=standard, diameter_mm=int(diameter[1]), qty=qty, unit="шт")
         elif not pos and not standard and name and amount_with_unit:
             row = dict(pos=f"Строка {idx}", qty=num(amount_with_unit[1]), unit=amount_with_unit[2])
@@ -947,6 +957,7 @@ def extract_spec(table, grid, words, lines, unread, *, headerless=False, overlay
         raw_cells = list(map(value, cells))
         if not any(raw_cells):
             continue
+        emit_group = None
         if anchor:
             _, pos, name, *_ = raw_cells
             designation = ""
@@ -1006,23 +1017,24 @@ def extract_spec(table, grid, words, lines, unread, *, headerless=False, overlay
                 and (not pos and not designation or contractor_stamp)):
             group = Group.materials
             continue
-        if (column and group == Group.materials and not any(raw_cells[3:5])
+        if ((column or kind == TableKind.spec_rebar) and group == Group.materials and not any(raw_cells[3:5])
                 and (not short_pos or contractor_stamp)):
             concrete = CONCRETE.fullmatch(name)
             volume = VOLUME_M3.fullmatch(clean(raw_cells[-1]))
             standard = re.search(r"\bГОСТ\s+\d+[-–]\d{4}\b", designation, re.I)
             if concrete and volume and standard:
                 outcomes.append(SpecRow(
-                    pos=scope, element_mark=scope, name=name, group=group, designation=standard[0],
+                    pos=scope or f"Строка {row_index}", element_mark=scope, name=name, group=group, designation=standard[0],
                     concrete_class=canon_class(concrete[1]), concrete_grade=concrete[2],
                     volume_m3=num(volume[1]), unit="м³",
                     prov=Provenance(page=table.prov.page, bbox=(grid.xs[0], top, grid.xs[-1], bottom),
                                     raw=" | ".join(raw_cells)),
                 ))
                 continue
-        if group_name in {g.value for g in Group if g and g != Group.materials} or (
+        section_groups = {g for g in Group if g and (g != Group.materials or kind == TableKind.spec_rebar)}
+        if group_name in {g.value for g in section_groups} or (
                 "\u0332" in raw_cells[2] and not designation and not any(raw_cells[3:])):
-            found = next((g for g in Group if g and g != Group.materials and g.value.casefold() == group_name.casefold()), None)
+            found = next((g for g in section_groups if g.value.casefold() == group_name.casefold()), None)
             if found is None:
                 return False
             group = found
@@ -1048,6 +1060,13 @@ def extract_spec(table, grid, words, lines, unread, *, headerless=False, overlay
                 and not any(raw_cells[3:]) and name.casefold() == "поддерживающий каркас"):
             group = Group.assembly
             continue
+        # Строка сборки/элемента без номера в «Поз.», но с количеством и массой
+        # (например, ['', '', 'КП1', '1', '39,58', '39,58'] в спецификации каркасов).
+        if (kind == TableKind.spec_rebar and not short_pos and not designation and any(raw_cells[3:])
+                and re.fullmatch(r"[А-ЯA-Z]{1,3}\d*(?:-\d+)?", clean(name), re.I)):
+            short_pos = canon_mark(name)
+            scope = short_pos
+            emit_group = Group.assembly
         if group == Group.assembly and not short_pos and not designation and re.fullmatch(
                 r"каркас(?:ы)?\s+Кр\s*\d+(?:\.\d+)?", name, re.I):
             short_pos = canon_mark(name.split()[-1])
@@ -1138,7 +1157,8 @@ def extract_spec(table, grid, words, lines, unread, *, headerless=False, overlay
         diameter = re.search(r"Ø(\d+)", text)
         steel = CLASS_RE.search(re.sub(r"(Ø\d+)(?=[АВAB])", r"\1 ", text)) if diameter else None
         length = re.search(r"\b[LЛ]\s*=\s*(\d[\d ]*)", text, re.I)
-        linear = bool(printed_length or re.search(r"[LЛ]\s*общ", text, re.I) or LINEAR_STOCK.search(text))
+        linear = bool(printed_length or re.search(r"[LЛ]\s*общ", text, re.I) or LINEAR_STOCK.search(text)
+                      or re.search(r"\b[LЛ]\s*=\s*м\.?\s*п\.?\s*$", name, re.I))
         variable = bool(re.search(r"перемен|<вариан", text, re.I))
         concrete = CONCRETE.search(text)
         if concrete is None and kind == TableKind.spec_concrete:
@@ -1186,7 +1206,7 @@ def extract_spec(table, grid, words, lines, unread, *, headerless=False, overlay
         )
         outcomes.append(SpecRow(
             pos=short_pos, name=name, designation=clean(designation) or None,
-            group=Group.assembly if mesh_parent else group,
+            group=emit_group or (Group.assembly if mesh_parent else group),
             assembly_count=count,
             assembly_count_required=per_element,
             diameter_mm=int(diameter[1]) if diameter else None, steel_class=canon_class(steel[0]) if steel else None,
@@ -1771,7 +1791,9 @@ def read_tables(page, words, lines, index, stamp=None):
             success = extract_vrs(table, grid, inside, vertical, overlay_layers, unread)
         elif kind == TableKind.spec_aux:
             success = extract_aux(table, grid, inside) or (
-                stamp is not None and stamp.sheet_no == 1 and extract_material_summary(table, grid, inside)
+                (stamp is not None and stamp.sheet_no == 1
+                 or clean(raw).casefold().startswith("ведомость материалов"))
+                and extract_material_summary(table, grid, inside)
             )
         elif kind == TableKind.spec_metal:
             success = extract_metal(table, grid, inside, horizontal)
