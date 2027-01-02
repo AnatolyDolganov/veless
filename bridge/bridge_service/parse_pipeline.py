@@ -474,9 +474,85 @@ def _parse_impl(content: bytes, filename: str, file_sha256: str, job_id: str, *,
                         revision=reviewed_doc.revision, sheets=reviewed_doc.sheets), {})
 
 
+def _compact_sheet_brief(sheets_brief: list | None) -> list[dict]:
+    out = []
+    for s in sheets_brief or []:
+        st = s.get("stamp") or {}
+        notes = [str(n)[:160] for n in (s.get("notes") or [])[:8]]
+        tables = [{"kind": t.get("kind"), "title": (t.get("title_raw") or "")[:90],
+                   "rows_count": t.get("rows_count"), "vrs_count": t.get("vrs_count")}
+                  for t in (s.get("tables") or [])]
+        out.append({"page_index": s.get("page_index"), "sheet_no": s.get("sheet_no"),
+                    "title": st.get("title"), "cipher": st.get("cipher"), "revision": st.get("revision"),
+                    "sheet_label": st.get("sheet_label"), "notes": notes, "tables": tables})
+    return out
+
+
+def _audit_pick_pages(brief: list[dict]) -> str:
+    n = len(brief)
+    if not n:
+        return "0"
+    table_pages = [s["page_index"] for s in brief if s.get("page_index") is not None and s.get("tables")]
+    concrete_pages = [s["page_index"] for s in (brief or []) if s.get("page_index") is not None
+                      and any(t.get("kind") == "spec_concrete" for t in (s.get("tables") or []))]
+    picked = {0, min(1, n - 1), n - 1}
+    for p in (concrete_pages[:1] + table_pages[:1]):
+        picked.add(p)
+    return ",".join(str(p) for p in sorted(picked)[:6])
+
+
+def _build_audit_prompt(input_file: Path, result_file: Path, pdf_path: Path,
+                        cipher_norm: str, revision: str, baseline_sheets_brief: list | None) -> str:
+    py = sys.executable
+    tool = VERIFY_TOOL_PATH
+    overview = _compact_sheet_brief(baseline_sheets_brief)
+    pages_arg = _audit_pick_pages(baseline_sheets_brief)
+    first_cmd = f'"{py}" "{tool}" lines --pdf "{pdf_path}" --page {pages_arg}'
+    return f"""КОМПЛЕКСНЫЙ АНАЛИЗ АЛЬБОМА для страницы «Проверка РД».
+Ты — старший инженер, пишешь краткое заключение по проверке строительного альбома РД для приложения Veles.
+Работай быстро: уложись в 2,5–3 минуты, сделай НЕ БОЛЬШЕ 4 вызовов инструментов за весь ход (рекомендуемый порядок — всего 2 вызова: один exec с lines и один write).
+Вызывай инструменты ТОЛЬКО штатным механизмом tool/function calling. НИКОГДА не пиши названия инструментов или вызовы команд просто текстом в сообщении и не пиши комментарии-планы вместо вызова инструмента. Запрещено вызывать render или читать PNG-картинки — работай только с текстом.
+
+Ниже уже есть сводка листов, названий в штампах, проектных примечаний (notes) и состава таблиц из штатного парсера. Используй её — не читай файл input.json целиком (он большой):
+Шифр альбома: {cipher_norm}; ревизия: {revision or '00'}; страниц: {len(overview)}
+{json.dumps(overview, ensure_ascii=False)}
+
+СХЕМА ТВОЕЙ РАБОТЫ:
+Шаг 1 — твой ПЕРВЫЙ ход должен быть ТОЛЬКО настоящим вызовом инструмента exec (поле command) с этой командой:
+{first_cmd}
+Это даст точный текст строк штампов, общих данных и спецификаций с ключевых страниц.
+Шаг 2 — при необходимости (если по выводу Шага 1 непонятно название штампа или не хватает текста примечаний) сделай ещё ОДИН пакетный вызов exec с тем же инструментом lines по 2–4 другим номерам страниц (--page N,M,K). Не вызывай lines по одной странице много раз.
+Шаг 3 — сразу после Шага 1 (или Шага 2) сделай один вызов инструмента write и запиши файл {result_file}. Больше никаких проверок после этого не делай — система забирает result.json через 15 секунд и завершает процесс, поэтому result.json пиши СТРОГО ОДИН РАЗ в самом конце, уже со всеми данными.
+
+Формат JSON в {result_file} (через инструмент write):
+{{
+  "cipher_norm": "{cipher_norm}",
+  "revision": "{revision or '00'}",
+  "stamp_updates": [],
+  "row_updates": [],
+  "new_rows": [],
+  "analysis": {{
+    "summary_text": "3–5 предложений: какие листы в альбоме, какие конструкции и классы бетона/арматуры есть, общее качество оформления и что критично проверить инженеру.",
+    "remarks": [
+      {{"severity": "error|warning|info", "category": "structure|drawing|calc|gost|data", "sheet_no": 2, "page_index": 1, "basis": "verified_pdf|to_verify", "text": "Конкретное замечание с номером листа и прочитанными значениями (марка, класс бетона/арматуры, защитный слой, расхождение названия или штампа)."}}
+    ],
+    "recommendations": ["2–4 коротких практических действия для инженера перед согласованием"]
+  }}
+}}
+Правила заполнения analysis:
+- Патчи stamp_updates / row_updates / new_rows можно оставить пустыми списками, если явных ошибок распознавания не заметил — НЕ переписывай таблицы и не подбирай volume_basis (это делает программа). Если видишь пустое название листа в штампе (title=""), а в тексте Шага 1 оно читается — добавь в stamp_updates элемент {{"page_index": N, "set": {{"title": "Точное название"}}}}.
+- В remarks дай 3–10 содержательных замечаний: сверка состава листов и шифров с названием альбома, дубли/пропуски/чужие шифры, несовпадение названия листа и таблиц, указания по классу бетона/арматуры, защитному слою, анкеровке, сварке, противоречия между примечаниями и таблицами.
+- basis="verified_pdf" ставь только для фактов, которые реально видны в сводке выше или в выводе lines. Если требование относится к нормам (ГОСТ/СП) или требует взгляда на графику чертежа, которого нет в тексте, ставь basis="to_verify" и формулируй как «Сверить с...» / «Проверить...».
+- Нормы: СТРОГО запрещено выдумывать номера пунктов ГОСТ и СП и их точные цифры. Не привязывай город, климат или сейсмику, если их нет в PDF.
+- Арифметические итоги бетона и стали считает само приложение в Python — НЕ складывай массы и объёмы сам.
+После успешного write напиши в финальном ответе только: OK."""
+
+
 def _build_prompt(input_file: Path, result_file: Path, pdf_path: Path, config,
                   cipher_norm: str, revision: str, baseline_sheets_brief: list | None = None,
                   audit: bool = False) -> str:
+    if audit:
+        return _build_audit_prompt(input_file, result_file, pdf_path, cipher_norm, revision, baseline_sheets_brief)
     py = sys.executable
     tool = VERIFY_TOOL_PATH
     pages_with_tables = [s["page_index"] for s in (baseline_sheets_brief or []) if s.get("tables")]
