@@ -125,6 +125,7 @@ def test_from_stdout_reads_nested_result_payloads_and_meta():
 
 
 def test_thinking_flag_passed_only_for_zai_models(cfg, tmp_path):
+    cfg.openclaw_entry = str(tmp_path / "fake_openclaw.js")
     cfg.model = "zai/glm-4.7-flash"
     cfg.thinking = "low"
     runner = OpenClawRunner(cfg)
