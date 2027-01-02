@@ -18,6 +18,10 @@ class BridgeConfig(BaseSettings):
     openclaw_entry: str = ""
     agent_id: str = "doc-analyzer"
     model: str = "zai/glm-4.5-flash"
+    # Резервные модели (через запятую, BRIDGE_MODEL_FALLBACKS) на случай 429/перегрузки primary.
+    model_fallbacks: str = "zai/glm-4.5-flash,sandbase/deepseek/deepseek-v4.1-flash:free"
+    per_model_timeout: int = 150
+    agent_budget_seconds: int = 360
     default_timeout: int = 1200
     proposal_timeout: int = 900
     max_concurrent_jobs: int = 2
