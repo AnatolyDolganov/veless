@@ -109,3 +109,34 @@
   0%, 100% { opacity: 0.3; }
   50% { opacity: 1; }
 }
+
+/* Комплексный анализ на странице «Проверка РД» */
+.rd-audit-body { padding: 14px 15px; display: grid; gap: 12px; }
+.rd-audit-lead { margin: 0; font-size: .95rem; line-height: 1.55; }
+.rd-audit-program-summary { margin: 0; font-size: .84rem; color: var(--muted, #526076); line-height: 1.5; }
+.rd-audit-body h3 { margin: 4px 0 0; font-size: .98rem; }
+.rd-audit-stale { padding: 10px 15px; background: #fff1c8; color: #75500b; font-size: .84rem; }
+.rd-audit-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
+.rd-kpi { border: 1px solid var(--rd-border); border-radius: 10px; padding: 10px 12px; display: grid; gap: 4px; background: var(--rd-soft); }
+.rd-kpi small { color: var(--muted, #526076); font-size: .76rem; }
+.rd-kpi strong { font-size: 1.02rem; }
+.rd-kpi span { font-size: .76rem; color: var(--muted, #526076); overflow-wrap: anywhere; }
+.rd-audit-checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 9px; }
+.rd-audit-check { display: flex; gap: 9px; align-items: flex-start; border: 1px solid var(--rd-border); border-radius: 10px; padding: 9px 11px; }
+.rd-audit-check strong { font-size: .84rem; }
+.rd-audit-check p { margin: 3px 0 0; font-size: .79rem; color: var(--muted, #526076); line-height: 1.45; }
+.rd-audit-recs { margin: 0; padding-left: 20px; font-size: .85rem; line-height: 1.55; }
+.rd-audit-filters { flex-wrap: wrap; }
+.rd-audit-remark-list { display: grid; }
+.rd-audit-remark { padding: 12px 15px; border-top: 1px solid var(--rd-border); display: grid; gap: 8px; }
+.rd-audit-remark-tags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.rd-audit-basis { font-size: .75rem; color: var(--muted, #526076); }
+.rd-audit-remark p { margin: 0; font-size: .87rem; line-height: 1.5; overflow-wrap: anywhere; }
+.rd-audit-remark .rd-actions button { font-size: .78rem; padding: 5px 9px; }
+.rd-audit-register summary { padding: 13px 15px; cursor: pointer; }
+.rd-audit-register-note { margin: 0; padding: 0 15px 10px; font-size: .82rem; color: var(--muted, #526076); }
+.rd-audit-inline-check { flex-direction: row !important; align-items: center; gap: 8px !important; font-weight: 500 !important; font-size: .8rem !important; }
+@media (max-width: 640px) {
+  .rd-audit-checks { grid-template-columns: 1fr; }
+  .rd-audit-remark { padding: 11px 12px; }
+}

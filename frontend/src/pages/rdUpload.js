@@ -6,10 +6,15 @@ const MIN_CHUNK = 256 * 1024;
 const proxyLimitError = () => new ApiError(413,
   'Сервер не принимает части PDF. Обратитесь к администратору для проверки ограничения размера запроса.', null);
 
-export async function uploadPdf(file, onProgress, api = { del, post, request, upload }) {
+export async function uploadPdf(file, onProgress, api = { del, post, request, upload }, options = {}) {
+  const paramsFor = (extra = {}) => ({
+    compare: options.compare ?? true,
+    ...(options.purpose ? { purpose: options.purpose } : {}),
+    ...extra,
+  });
   if (file.size <= 50 * MiB) {
     try {
-      return await api.upload(`${BASE}/documents`, file, { compare: true });
+      return await api.upload(`${BASE}/documents`, file, paramsFor());
     } catch (error) {
       // A proxy may have a smaller limit than the direct-upload endpoint.
       if (error.status !== 413) throw error;
@@ -31,7 +36,7 @@ export async function uploadPdf(file, onProgress, api = { del, post, request, up
       const body = new FormData();
       body.append('file', file.slice(offset, offset + chunkSize), file.name);
       try {
-        response = await api.request(path, { method: 'PUT', params: { offset, compare: true }, body });
+        response = await api.request(path, { method: 'PUT', params: paramsFor({ offset }), body });
       } catch (error) {
         if (error.status !== 413) throw error;
         if (chunkSize <= MIN_CHUNK) {

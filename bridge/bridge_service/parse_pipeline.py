@@ -356,7 +356,18 @@ def _finalize_review(result, pdf_path: Path, filename: str, file_sha256: str):
 
 
 def parse_pdf_bytes(content: bytes, filename: str, file_sha256: str, job_id: str, *, config, runner):
-    """Возвращает Document (проверенный review_document) или бросает исключение по PDF."""
+    """Разбор для импорта: возвращает проверенный AgentResult (без аналитического заключения)."""
+    doc, _ = _parse_impl(content, filename, file_sha256, job_id, config=config, runner=runner, audit=False)
+    return doc
+
+
+def audit_pdf_bytes(content: bytes, filename: str, file_sha256: str, job_id: str, *, config, runner):
+    """Разбор для «Проверки РД»: возвращает (AgentResult, llm_analysis)."""
+    return _parse_impl(content, filename, file_sha256, job_id, config=config, runner=runner, audit=True)
+
+
+def _parse_impl(content: bytes, filename: str, file_sha256: str, job_id: str, *, config, runner, audit: bool):
+    """Возвращает (проверенный AgentResult, llm_analysis) или бросает исключение по PDF."""
     from app.rd.pipeline import MAX_PAGES, parse_document, validate_pdf
 
     if len(content) > 100 * 1024 * 1024:
@@ -403,7 +414,7 @@ def parse_pdf_bytes(content: bytes, filename: str, file_sha256: str, job_id: str
         result_file.unlink()
 
     prompt = _build_prompt(input_file, result_file, pdf_path, config, baseline.cipher_norm, baseline.revision,
-                           baseline_sheets_brief)
+                           baseline_sheets_brief, audit=audit)
 
     session_key = f"agent:{config.agent_id}:veles-bridge-{job_id}"
     patch = None
@@ -425,7 +436,8 @@ def parse_pdf_bytes(content: bytes, filename: str, file_sha256: str, job_id: str
         except Exception as exc:
             logger.warning("Job %s: агент моста не вернул результат на попытке %d (%s)", job_id, attempt + 1, exc)
             raw = None
-        if isinstance(raw, dict) and any(k in raw for k in ("row_updates", "stamp_updates", "new_rows")):
+        has_patch_keys = isinstance(raw, dict) and any(k in raw for k in ("row_updates", "stamp_updates", "new_rows"))
+        if has_patch_keys or (audit and isinstance(raw, dict) and isinstance(raw.get("analysis"), dict)):
             patch = raw
             break
         if raw is not None and not isinstance(raw, dict):
@@ -434,7 +446,8 @@ def parse_pdf_bytes(content: bytes, filename: str, file_sha256: str, job_id: str
         if result_file.is_file():
             try:
                 file_data = json.loads(result_file.read_text(encoding="utf-8"))
-                if isinstance(file_data, dict) and any(k in file_data for k in ("row_updates", "stamp_updates", "new_rows")):
+                has_file_keys = isinstance(file_data, dict) and any(k in file_data for k in ("row_updates", "stamp_updates", "new_rows"))
+                if has_file_keys or (audit and isinstance(file_data, dict) and isinstance(file_data.get("analysis"), dict)):
                     patch = file_data
                     break
             except (OSError, ValueError):
@@ -446,20 +459,22 @@ def parse_pdf_bytes(content: bytes, filename: str, file_sha256: str, job_id: str
             assembled = _assemble(baseline, patch, file_sha256)
             reviewed_doc = _finalize_review(assembled, pdf_path, filename, file_sha256)
             (job_dir / "reviewed_document.json").write_text(reviewed_doc.model_dump_json(), encoding="utf-8")
-            return AgentResult(file_sha256=reviewed_doc.file_sha256, cipher_norm=reviewed_doc.cipher_norm,
-                               revision=reviewed_doc.revision, sheets=reviewed_doc.sheets)
+            llm_analysis = patch.get("analysis") if audit and isinstance(patch.get("analysis"), dict) else {}
+            return (AgentResult(file_sha256=reviewed_doc.file_sha256, cipher_norm=reviewed_doc.cipher_norm,
+                                revision=reviewed_doc.revision, sheets=reviewed_doc.sheets), llm_analysis)
         except Exception as exc:
             logger.warning("Job %s: патчи агента не прошли review_document (%s) — возвращаем чистый бейзлайн", job_id, exc)
 
     fallback = _assemble(baseline, {}, file_sha256)
     reviewed_doc = _finalize_review(fallback, pdf_path, filename, file_sha256)
     (job_dir / "reviewed_document.json").write_text(reviewed_doc.model_dump_json(), encoding="utf-8")
-    return AgentResult(file_sha256=reviewed_doc.file_sha256, cipher_norm=reviewed_doc.cipher_norm,
-                       revision=reviewed_doc.revision, sheets=reviewed_doc.sheets)
+    return (AgentResult(file_sha256=reviewed_doc.file_sha256, cipher_norm=reviewed_doc.cipher_norm,
+                        revision=reviewed_doc.revision, sheets=reviewed_doc.sheets), {})
 
 
 def _build_prompt(input_file: Path, result_file: Path, pdf_path: Path, config,
-                  cipher_norm: str, revision: str, baseline_sheets_brief: list | None = None) -> str:
+                  cipher_norm: str, revision: str, baseline_sheets_brief: list | None = None,
+                  audit: bool = False) -> str:
     py = sys.executable
     tool = VERIFY_TOOL_PATH
     pages_with_tables = [s["page_index"] for s in (baseline_sheets_brief or []) if s.get("tables")]
@@ -478,6 +493,7 @@ def _build_prompt(input_file: Path, result_file: Path, pdf_path: Path, config,
     volume_targets_text = "\n".join(f"  - {line}" for line in volume_targets) or "  (строк с обязательным выбором volume_basis нет)"
     start_page_arg = ",".join(str(p) for p in start_pages)
     first_cmd = f'"{py}" "{tool}" lines --pdf "{pdf_path}" --page {start_page_arg}'
+    audit_block = _audit_prompt_block() if audit else ""
     return f"""СТРОГОЕ ПРАВИЛО №1: Вызывай инструменты ТОЛЬКО через штатный механизм вызова инструментов (tool/function calling). НИКОГДА не пиши вызов инструмента в виде текстовой строки в сообщении — если ты напечатал в ответе слова «exec», «write» или «command» — ты НЕ выполнил действие, а провалил задачу. Запрещены также текстовые обещания («Я сейчас проверю...»).
 Твой ПЕРВЫЙ ход должен состоять ИСКЛЮЧИТЕЛЬНО из настоящего вызова инструмента exec (поле command) со следующей командой оболочки (передай эту строку как значение параметра command вызова инструмента):
 {first_cmd}
@@ -523,5 +539,27 @@ def _build_prompt(input_file: Path, result_file: Path, pdf_path: Path, config,
   "new_rows": []
 }}
 Включай в списки только реальные изменения/подтверждения. Если менять нечего — запиши {{"stamp_updates": [], "row_updates": [], "new_rows": []}}.
+{audit_block}
 В финальном ответе напиши ТОЛЬКО: OK.
 """
+
+
+def _audit_prompt_block() -> str:
+    return """ДОПОЛНИТЕЛЬНАЯ ЗАДАЧА — КОМПЛЕКСНЫЙ АНАЛИЗ АЛЬБОМА ДЛЯ СТРАНИЦЫ «ПРОВЕРКА РД».
+Кроме патчей ты выполняешь роль ведущего инженера, который изучает альбом РД и пишет заключение. Пользователь на странице «Проверка РД» увидит ТОЛЬКО твой анализ и замечания (без данных импорта в альбом).
+Что изучить дополнительно (не более 14 вызовов инструментов суммарно на весь ход):
+1. Структура и состав: соответствует ли набор листов названию комплекта, нет ли явных пропусков/дублей/чужих шифров, совпадают ли названия в штампах с содержимым таблиц (проверяй через lines по stamp.bbox и заголовкам).
+2. Проектные решения и примечания (notes в input.json и текст листов через lines): классы бетона и арматуры, указания по защитному слою, анкеровке, соединениям/сварке, отметкам, особым условиям. Переноси в замечания ТОЛЬКО то, что реально прочитано в PDF, с конкретными значениями и местом.
+3. Графика и таблицы: если для проверки сомнительного узла нужен растр — используй render и read только если твоя модель умеет читать изображения; если чтение PNG вернуло ошибку — НЕ повторяй и работай по lines. Сравни марки/позиции на схеме и в таблице, если текст доступен.
+4. Замечания по нормам (ГОСТ/СП/СПДС): СТРОГО запрещено выдумывать номера пунктов норм и конкретные пункты СП/ГОСТ. Не привязывай город, климат или сейсмику, если их нет в PDF. Если требование нормы не проверено по первоисточнику — ставь basis="to_verify" и формулируй как вопрос инженеру («Сверить с ...», «Проверить соответствие требованиям ...»). Для фактов, прочитанных в самом PDF через lines/render — basis="verified_pdf".
+5. Все арифметические итоги (суммы бетона, стали, ВРС) приложение считает само в Python — НЕ выдумывай и НЕ складывай массы/объёмы сам в сводные итоги; можешь лишь указывать на замеченные на листе противоречия с указанием чисел, которые видел на странице.
+
+В JSON result.json добавь ключ "analysis" следующей структуры:
+"analysis": {
+  "summary_text": "3–6 предложений: состав альбома, качество распознавания, главные инженерные риски и вывод для проверяющего.",
+  "remarks": [
+    {"severity": "error|warning|info", "category": "structure|drawing|calc|gost|data", "sheet_no": 2, "page_index": 1, "basis": "verified_pdf|to_verify", "text": "Конкретное замечание с листом, маркой/осью и проверенными значениями."}
+  ],
+  "recommendations": ["Короткое практическое действие для инженера перед согласованием РД"]
+}
+ВАЖНО: система автоматически забирает result.json через 15 секунд после его появления и завершает процесс! Поэтому запиши result.json СТРОГО ОДИН РАЗ и ТОЛЬКО В САМОМ КОНЦЕ, когда готовы и патчи, и поле analysis. Не создавай черновой result.json раньше времени. Если добавить в analysis нечего — запиши "analysis": {"summary_text": "", "remarks": [], "recommendations": []}."""

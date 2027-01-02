@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 
 from .config import BridgeConfig
 from .openclaw_runner import BridgeAgentError, BridgeTimeoutError, OpenClawRunner
-from .parse_pipeline import InvalidPdfError, PdfTooLargeError, parse_pdf_bytes
+from .parse_pipeline import InvalidPdfError, PdfTooLargeError, audit_pdf_bytes, parse_pdf_bytes
 from .tree_pipeline import process_tree_import
 
 MAX_PDF_BYTES = 100 * 1024 * 1024
@@ -55,11 +55,18 @@ def create_app(config: BridgeConfig | None = None, *, runner: OpenClawRunner | N
             raise HTTPException(422, "Нужны непустой файл и корректный sha256 (64 hex)")
         if not r.try_acquire_slot():
             raise HTTPException(429, "Мост занят другими задачами", headers={"Retry-After": "60"})
+        is_audit = str(form.get("audit") or "0") == "1"
         try:
-            result = await asyncio.to_thread(
-                parse_pdf_bytes, content, str(filename), digest, uuid.uuid4().hex[:16],
-                config=cfg, runner=r,
-            )
+            if is_audit:
+                result, llm_analysis = await asyncio.to_thread(
+                    audit_pdf_bytes, content, str(filename), digest, uuid.uuid4().hex[:16],
+                    config=cfg, runner=r,
+                )
+            else:
+                result = await asyncio.to_thread(
+                    parse_pdf_bytes, content, str(filename), digest, uuid.uuid4().hex[:16],
+                    config=cfg, runner=r,
+                )
         except PdfTooLargeError as exc:
             raise HTTPException(413, str(exc)) from exc
         except InvalidPdfError as exc:
@@ -70,6 +77,8 @@ def create_app(config: BridgeConfig | None = None, *, runner: OpenClawRunner | N
             raise HTTPException(502, f"Не удалось получить разбор от агента: {exc}") from exc
         finally:
             r.release_slot()
+        if is_audit:
+            return JSONResponse(content={"result": result.model_dump(mode="json"), "analysis": llm_analysis})
         return JSONResponse(content=result.model_dump(mode="json"))
 
     @app.post("/v1/tree-import")

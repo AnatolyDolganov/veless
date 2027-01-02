@@ -9,25 +9,25 @@ import { concreteVolumeProduct, FIELDS, rowFields } from './rdRowFields';
 import { uploadPdf } from './rdUpload';
 import './rdReview.css';
 
-const BASE = '/api/rd';
+export const BASE = '/api/rd';
 const STATUS = {
   queued: 'В очереди', parsing: 'Разбор PDF', review: 'На проверке',
   committed: 'Опубликовано', failed: 'Не удалось разобрать',
 };
-const KIND = {
+export const KIND = {
   spec_concrete: 'Бетон', spec_rebar: 'Арматура', spec_coupler: 'Муфты',
   spec_embedded: 'Закладные', spec_anchor: 'Анкерные блоки', spec_assembly: 'Каркасы',
   spec_aux: 'Вспомогательные материалы',
   spec_metal: 'Металлопрокат', spec_network: 'Спецификация материалов', work_quantities: 'Объёмы работ',
   vrs: 'ВРС', vrs_opening: 'ВРС · обрамление', details: 'Ведомость деталей',
 };
-const hasOcrStamp = (s) => s.stamp?.prov?.source === 'ocr';
+export const hasOcrStamp = (s) => s.stamp?.prov?.source === 'ocr';
 const hasOcrNumber = (s) => hasOcrStamp(s) && (s.sheet_no > 0 || !!s.stamp.sheet_label);
-const sheetLabel = (s) => s.stamp?.sheet_label ? `Лист ${s.stamp.sheet_label}`
+export const sheetLabel = (s) => s.stamp?.sheet_label ? `Лист ${s.stamp.sheet_label}`
   : s.sheet_no > 0 ? `Лист ${s.sheet_no}` : `PDF ${s.page_index + 1}`;
-const label = (value) => value === null || value === undefined || value === '' ? '—' : String(value);
+export const label = (value) => value === null || value === undefined || value === '' ? '—' : String(value);
 
-function FindingsText({ findings, empty = 'Замечаний нет.' }) {
+export function FindingsText({ findings, empty = 'Замечаний нет.' }) {
   if (!findings) return <p className="rd-empty" role="status">Загрузка замечаний…</p>;
   if (!findings.length) return <p className="rd-empty">{empty}</p>;
   return <div className="rd-findings-text">
@@ -71,7 +71,7 @@ function ComparisonReport({ comparison, onOpenNewReview, busy }) {
   </section>;
 }
 
-function PagePreview({ sheet, marks, focus, hovered, onFocus, onHover }) {
+export function PagePreview({ sheet, marks, focus, hovered, onFocus, onHover }) {
   const [img, setImg] = useState('');
   const [error, setError] = useState('');
   const [zoom, setZoom] = useState(1);
@@ -205,7 +205,7 @@ export function EditRow({ kind, row, onSave, onCancel, busy }) {
   </form>;
 }
 
-function EditSchedule({ kind, row, busy, onSave, onCancel, onError }) {
+export function EditSchedule({ kind, row, busy, onSave, onCancel, onError }) {
   const isVrs = kind === 'vrs';
   const [form, setForm] = useState(() => ({
     ...(row || {}), variant_idx: row ? row.variant_idx + 1 : 1,

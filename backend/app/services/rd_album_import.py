@@ -147,7 +147,7 @@ def list_revisions(db, album):
         rows = store.execute("""
             SELECT r.id, r.filename, r.revision, r.status, r.reparse_of, d.cipher_norm
             FROM rd_revision r JOIN rd_document d ON d.id=r.document_id
-            WHERE r.status IN ('review','committed')
+            WHERE r.status IN ('review','committed') AND r.purpose <> 'audit'
                 AND NOT EXISTS (SELECT 1 FROM rd_archived_revision a WHERE a.revision_id=r.id)
             ORDER BY r.id DESC
         """).fetchall()

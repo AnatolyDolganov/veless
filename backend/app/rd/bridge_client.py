@@ -143,6 +143,39 @@ def parse_pdf(settings: BridgeSettings, *, source_path, filename: str, digest: s
     return response.text
 
 
+def audit_pdf(settings: BridgeSettings, *, source_path, filename: str, digest: str,
+              client: httpx.Client | None = None) -> dict:
+    """Комплексный анализ «Проверки РД»: возвращает {"result": AgentResult JSON, "analysis": {...}}."""
+    if not settings.complete:
+        raise BridgeClientError("Мост выключен или не настроен администратором")
+    try:
+        content = Path(source_path).read_bytes()
+    except OSError as exc:
+        raise BridgeClientError("Не удалось прочитать PDF для передачи в мост") from exc
+    if len(content) > MAX_PDF_BYTES:
+        raise BridgeClientError("PDF больше допустимых 100 МБ")
+    timeout = httpx.Timeout(settings.timeout_seconds, connect=5.0)
+    try:
+        with _client(timeout, client) as http:
+            response = http.post(
+                f"{settings.url}/v1/parse",
+                files={"file": (filename, content, "application/pdf")},
+                data={"filename": filename, "file_sha256": digest, "audit": "1"},
+                headers=_headers(settings),
+            )
+    except httpx.HTTPError as exc:
+        raise BridgeClientError("Ошибка сети или таймаут моста") from exc
+    if response.status_code != 200:
+        raise BridgeClientError(f"Мост вернул HTTP {response.status_code}")
+    try:
+        data = json.loads(response.text)
+    except ValueError as exc:
+        raise BridgeClientError("Мост вернул невалидный JSON") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("result"), dict):
+        raise BridgeClientError("Мост вернул ответ без результата разбора result")
+    return data
+
+
 def propose_tree_import(settings: BridgeSettings, payload: dict,
                         client: httpx.Client | None = None) -> dict:
     if not settings.complete:

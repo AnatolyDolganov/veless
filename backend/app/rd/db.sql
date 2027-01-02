@@ -12,9 +12,10 @@ CREATE TABLE IF NOT EXISTS rd_revision (
     pages INTEGER, pages_done INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN ('queued','parsing','review','committed','failed')),
     uploaded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, parsed_at TEXT, committed_at TEXT, failure TEXT,
-    ai_note TEXT
+    ai_note TEXT, purpose TEXT NOT NULL DEFAULT 'import',
+    analysis_json TEXT, analysis_data_hash TEXT
 );
-CREATE UNIQUE INDEX IF NOT EXISTS ix_rd_revision_original_pdf ON rd_revision(file_sha256)
+CREATE UNIQUE INDEX IF NOT EXISTS ix_rd_revision_original_pdf ON rd_revision(file_sha256, purpose)
     WHERE reparse_of IS NULL;
 CREATE INDEX IF NOT EXISTS ix_rd_revision_pdf ON rd_revision(file_sha256);
 CREATE UNIQUE INDEX IF NOT EXISTS ix_rd_revision_open_draft ON rd_revision(reparse_of)

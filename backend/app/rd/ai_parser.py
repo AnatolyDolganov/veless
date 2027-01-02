@@ -183,3 +183,34 @@ def try_parse(source, *, filename, digest, settings, progress, render, bridge_se
             render(pdf[sheet.page_index], sheet.page_index, sheet)
             progress(sheet.page_index + 1, pdf.page_count)
         return doc
+
+
+def try_parse_audit(source, *, filename, digest, bridge_settings=None, progress=None, render=None, notify=None):
+    """Комплексный анализ «Проверки РД» через мост. Возвращает (doc, llm_analysis) или None при фолбэке."""
+    def emit(text):
+        if notify is not None:
+            notify(text)
+
+    if bridge_settings is None or not bridge_settings.enabled:
+        emit("Выполняется программный анализ PDF (структура, спецификации, ВРС, арифметика и замечания).")
+        return None
+
+    emit("ИИ-агент изучает альбом РД: структуру и штампы, спецификации и ВРС, графику и замечания по нормам. "
+         "Это может занять несколько минут — страница обновляется автоматически.")
+    try:
+        data = bridge_client.audit_pdf(bridge_settings, source_path=source, filename=filename, digest=digest)
+        agent_result = AgentResult.model_validate(data["result"])
+        with pymupdf.open(source) as pdf:
+            doc = review_document(agent_result, pdf, filename, digest)
+            if render is not None:
+                for sheet in doc.sheets:
+                    render(pdf[sheet.page_index], sheet.page_index, sheet)
+                    if progress is not None:
+                        progress(sheet.page_index + 1, pdf.page_count)
+        llm_analysis = data.get("analysis") if isinstance(data.get("analysis"), dict) else {}
+        emit("Комплексный анализ через ИИ-мост завершён. Заключение и замечания сохранены — повторная загрузка того же файла откроет этот результат.")
+        return doc, llm_analysis
+    except (bridge_client.BridgeClientError, OSError, ValueError, ArithmeticError, RecursionError) as exc:
+        log.warning("Bridge audit unavailable (%s); falling back to standard parser and deterministic analysis", type(exc).__name__)
+        emit("ИИ-мост недоступен или вернул ошибку — выполняется программный разбор и сводная проверка без ИИ-заключения.")
+        return None
