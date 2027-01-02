@@ -57,6 +57,27 @@ def test_plain_parse_prompt_has_no_audit_block(tmp_path):
     audit = _build_prompt(prompt_file, result_file, pdf, object(), "C", "00", [], audit=True)
     assert "КОМПЛЕКСНЫЙ АНАЛИЗ АЛЬБОМА" not in plain
     assert "КОМПЛЕКСНЫЙ АНАЛИЗ АЛЬБОМА" in audit
+    # Бюджет времени и количество вызовов согласованы с per_model_timeout (240 с) — без уводящих в долгую работу указаний.
+    assert "4–8 минут" in plain and "render --pdf" in plain
+    assert "4–8 минут" not in audit and "--dpi 150" not in audit
+    assert "НЕ БОЛЬШЕ 4 вызовов" in audit and "2,5–3 минут" in audit
+
+
+def test_audit_parse_makes_only_one_outer_attempt_on_runner_failure(cfg):
+    class EmptyRunner:
+        def __init__(self):
+            self.calls = 0
+        def run_agent(self, *a, **kw):
+            self.calls += 1
+            return {}
+
+    content = make_pdf(2)
+    runner = EmptyRunner()
+    from bridge_service.parse_pipeline import _parse_impl
+    doc, analysis = _parse_impl(content, "empty.pdf", sha256(content).hexdigest(), "job_one_attempt",
+                                config=cfg, runner=runner, audit=True)
+    assert runner.calls == 1
+    assert isinstance(doc, AgentResult) and analysis == {}
 
 
 def test_parse_endpoint_audit_flag_wraps_response():
