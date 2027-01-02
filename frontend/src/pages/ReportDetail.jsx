@@ -366,7 +366,7 @@ function ReportWorkCorrection({ report, item, onClose, onSaved }) {
   return <>
     {error && <Notice kind="err">{error}</Notice>}
     <WorkItemModal open item={item} refs={refs.refs} brigade={report.rollcall.filter((r) => r.present)}
-      reportId={report.id} reportAlbumId={report.album_id} locationTree={tree} entries={catalog.data.works}
+      reportId={report.id} reportAlbumId={report.album_id} reportSiteId={report.site_id} locationTree={tree} entries={catalog.data.works}
       constructions={catalog.data.constructions} saving={saving} onClose={saving ? undefined : onClose}
       onSave={async (body) => {
         if (saving) return;

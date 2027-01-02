@@ -15,6 +15,8 @@ import { del, download, get, isOffline, nf, openPrint, patch, post, errText, dt 
 import { useApp, useLoad, useToast } from '../store';
 import { STATUS_KEYS, useI18n } from '../i18n';
 import { CatalogTranslations, catalogText, useCatalogPack, useCatalogText } from '../catalogTranslations';
+import { MobileWorkPicker } from '../components/MobileWorkPicker';
+import { loadLocalRecentWorkIds, rememberLocalRecentWorkId } from '../workPicker';
 import { useRefs, useWorkerSearch } from '../data';
 import { constructionLabel, ConstructionCascader, ConstructionSelect } from "../components/AlbumConstructions";
 import LocationSelect from "../components/LocationSelect";
@@ -57,10 +59,26 @@ const STAGE_KEYS = {
 };
 
 /* ------------------------------------------------------------------ работа */
-export function WorkItemModal({ open, onClose, onSave, saving = false, item, refs, brigade, reportId, locationTree, reportAlbumId, entries, catalogState, constructions, selectedRebar, mobileScroll = false, reportLocationId = '', networkPlanItems = [], networkLocations = [], onRefreshCatalog }) {
+function MobileDisclosure({ title, summary, defaultOpen = false, onOpenChange, children }) {
+  const [open, setOpen] = useState(defaultOpen);
+  useEffect(() => { setOpen(defaultOpen); onOpenChange?.(defaultOpen); }, [defaultOpen]);
+  return (
+    <div className="mobile-disclosure">
+      <button type="button" className="mobile-disclosure-toggle" aria-expanded={open}
+        onClick={() => { const next = !open; setOpen(next); onOpenChange?.(next); }}>
+        <span>{title}</span>
+        <small>{summary ? `${summary} · ` : ''}{open ? 'скрыть' : 'открыть'}</small>
+      </button>
+      {open && <div className="mobile-disclosure-body">{children}</div>}
+    </div>
+  );
+}
+
+export function WorkItemModal({ open, onClose, onSave, saving = false, item, refs, brigade, reportId, locationTree, reportAlbumId, reportSiteId, reportPlaceLabel = '', serverRecentIds = [], shiftHours = 10, entries, catalogState, constructions, selectedRebar, mobileScroll = false, reportLocationId = '', networkPlanItems = [], networkLocations = [], onRefreshCatalog, onDelete }) {
   const { t, lang } = useI18n();
   const localize = useCatalogText();
-  const scrollForm = useMobileWorkflow() && mobileScroll;
+  const mobileForm = useMobileWorkflow();
+  const scrollForm = mobileForm || mobileScroll;
   const format = (value, digits) => new Intl.NumberFormat(lang, { maximumFractionDigits: digits }).format(value);
   const workName = item?.manual_name || localize('work', item?.work_type_id, item?.work_type);
   const empty = {
@@ -74,12 +92,11 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
   const [pq, setPq] = useState('');
   const [pfound, setPfound] = useState([]);
   const [loadedRebar, setLoadedRebar] = useState(null);
+  const [localRecentIds, setLocalRecentIds] = useState(loadLocalRecentWorkIds);
+  const [placeEditOpen, setPlaceEditOpen] = useState(false);
+  const [customPlaceLabel, setCustomPlaceLabel] = useState('');
+  const [rebarExpanded, setRebarExpanded] = useState(false);
   const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
-  useEffect(() => {
-    if (!open) return;
-    onRefreshCatalog?.();
-    // eslint-disable-next-line
-  }, [open]);
   useEffect(() => {
     if (!open) return;
     if (item) {
@@ -104,13 +121,22 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
       });
     } else setF(empty);
     setPq(''); setPfound([]); setCatFilter('');
+    setLocalRecentIds(loadLocalRecentWorkIds());
+    setPlaceEditOpen(false);
+    setCustomPlaceLabel(item?.location_label || item?.work_place_path || '');
+    setRebarExpanded(!!item?.rebar_items?.length);
     // eslint-disable-next-line
   }, [open, item, selectedRebar]);
 
-  const albumId = f.inherits_place ? reportAlbumId : f.album_id;
-  const scopes = constructions.filter((r) => r.album_id === Number(albumId) && !r.is_group);
+  const albumId = f.inherits_place ? reportAlbumId : (f.album_id || reportAlbumId);
   const manual = f.mode === 'manual';
+  const fallbackUnits = useLoad(() => get('/api/refs/units', { limit: 200 }), [open, manual],
+    { skip: !open || !manual || !!refs?.units?.length });
+  const unitOptions = refs?.units?.length ? refs.units : (fallbackUnits.data?.items || []);
   const wt = !manual && entries.find((w) => w.id === Number(f.work_type_id));
+  const workScopeIds = new Set((wt?.scopes || []).map((s) => Number(s.construction_id)).filter(Boolean));
+  const scopes = constructions.filter((r) => !r.is_group
+    && (albumId ? Number(r.album_id) === Number(albumId) : (!workScopeIds.size || workScopeIds.has(Number(r.id)))));
   const reqConstruction = manual ? false
     : (wt && wt.requires_construction != null ? !!wt.requires_construction : !!(item && item.construction_id));
   const scopeMissing = reqConstruction && !f.construction_id;
@@ -122,7 +148,7 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
     && !(Number(row.length) > 0 && Number(row.weight_per_meter) > 0));
   const showRebar = wt && (wt.is_rebar || (wt.category || '').toLowerCase().includes('арматур'));
 
-  const rebarUrl = open && showRebar && f.construction_id
+  const rebarUrl = open && showRebar && f.construction_id && (!mobileForm || rebarExpanded)
     ? `/api/reports/${reportId}/constructions/${f.construction_id}/rebar` : null;
   const scopeRebar = rebarUrl && loadedRebar?.url === rebarUrl
     ? loadedRebar : { ...EMPTY_REBAR_SCOPE, loading: Boolean(rebarUrl) };
@@ -157,6 +183,11 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
     });
   };
 
+  const changeWorkerHours = (workerId, hours) => {
+    const wid = Number(workerId);
+    setF((p) => ({ ...p, workers: p.workers.map((w) => (w.worker_id === wid ? { ...w, hours } : w)) }));
+  };
+
   const payload = () => {
     const num = (v) => (v === '' || v === null || v === undefined ? null : Number(v));
     return {
@@ -179,7 +210,8 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
       description: f.description.trim() || null,
       workers: f.workers.filter((w) => w.worker_id
         // баг-фикс: в работы попадают только сотрудники с явкой в перекличке
-        && brigade.some((b) => Number(b.worker_id) === Number(w.worker_id))),
+        && brigade.some((b) => Number(b.worker_id) === Number(w.worker_id)))
+        .map((w) => ({ worker_id: w.worker_id, hours: w.hours === '' || w.hours == null ? 0 : Number(w.hours) })),
       clear_rebar_items: !!item?.rebar_items?.length && !f.rebar_items.length,
       rebar_items: (manual ? [] : f.rebar_items).map((r) => ({
         position_id: num(r.position_id), count: Number(r.count || 0),
@@ -249,6 +281,221 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
     </div>
   );
 
+  const chooseWorkType = (entry) => {
+    const id = Number(entry.id);
+    setLocalRecentIds(rememberLocalRecentWorkId(id));
+    setF((p) => {
+      const scopeIds = [...new Set((entry.scopes || []).map((s) => Number(s.construction_id)).filter(Boolean))];
+      const keepScope = p.construction_id && scopeIds.includes(Number(p.construction_id));
+      const autoScope = !keepScope && scopeIds.length === 1 ? scopeIds[0] : (keepScope ? Number(p.construction_id) : '');
+      const cRow = constructions.find((c) => String(c.id) === String(autoScope));
+      const effectiveLoc = Number(p.inherits_place ? (reportLocationId || 0) : (p.location_id || 0));
+      const plan = matchingPlans.find((pl) => Number(pl.work_type_id) === id
+        && ((autoScope && Number(pl.construction_id) === Number(autoScope))
+          || (effectiveLoc && Number(pl.location_id) === effectiveLoc))) || null;
+      return {
+        ...p, mode: 'db', work_type_id: String(id),
+        construction_id: autoScope ? String(autoScope) : '',
+        location_id: p.location_id || cRow?.location_id || '',
+        selected_plan_id: plan ? String(plan.id) : '',
+        planned_volume: plan ? String(plan.planned_volume) : p.planned_volume,
+      };
+    });
+  };
+
+  if (mobileForm) {
+    const placeLabel = f.inherits_place
+      ? (reportPlaceLabel || t('place.inherit'))
+      : (customPlaceLabel || (f.location_id ? `Место #${f.location_id}` : t('place.inherit')));
+    const unassignedBrigade = brigade.filter((b) => !f.workers.some((w) => Number(w.worker_id) === Number(b.worker_id)));
+    const scopePositions = (f.construction_id ? scopeRebar.positions : pfound).filter((p) =>
+      [p.position_no, p.diameter, p.grade, p.element, p.construct].some((v) =>
+        String(v || '').toLocaleLowerCase().includes(pq.trim().toLocaleLowerCase()))).slice(0, 8);
+    return (
+      <Modal mobileScroll open={open} onClose={onClose} wide
+        title={item ? `Работа №${item.no}` : t('daily.newWork')}
+        footer={(
+          <>
+            <Btn kind="ghost" onClick={onClose}>{t('common.cancel')}</Btn>
+            <Btn kind="primary" busy={saving} disabled={scopeMissing || rebarIncomplete || !(manual ? f.manual_name.trim() && f.manual_unit_id : f.work_type_id)}
+              onClick={() => onSave(payload())}>{t('common.save')}</Btn>
+          </>
+        )}>
+        <div className="mobile-work-form">
+          <div className="mobile-mode-switch btn-row">
+            <Btn sm block kind={!manual ? 'primary' : 'ghost'} onClick={() => set('mode', 'db')}>{t('daily.fromDb')}</Btn>
+            {!item?.work_type_id && <Btn sm block kind={manual ? 'primary' : 'ghost'} onClick={() => set('mode', 'manual')}>{t('daily.manual')}</Btn>}
+          </div>
+          {!manual && catalogState && (
+            <div className="mobile-catalog-state">
+              <CatalogAvailability state={catalogState} />
+              {catalogState === 'error' && onRefreshCatalog && <Btn sm kind="ghost" onClick={() => onRefreshCatalog()}>Повторить загрузку базы</Btn>}
+            </div>
+          )}
+
+          {manual ? (
+            <>
+              <Field label={t('daily.workName')}><Input maxLength={255} value={f.manual_name}
+                placeholder="Какая работа выполнена за смену"
+                onChange={(e) => set('manual_name', e.target.value)} /></Field>
+              <Field label={t('daily.unit')}><Select value={f.manual_unit_id} placeholder={fallbackUnits.loading ? t('common.loading') : t('common.select')}
+                options={unitOptions.map((u) => ({ ...u, name: localize('unit', u.id, u.name) }))} titleKey="name"
+                onChange={(e) => set('manual_unit_id', e.target.value)} /></Field>
+            </>
+          ) : (
+            <MobileWorkPicker entries={entries} albumId={albumId} scopeId={f.construction_id}
+              value={f.work_type_id} currentLabel={workName} recentIds={[...localRecentIds, ...serverRecentIds]}
+              onSelect={chooseWorkType} />
+          )}
+
+          <div className="mobile-volume-box">
+            <Field label={`${t('fact.volume')} за смену${showRebar && f.rebar_items.length ? ', кг' : (manual ? '' : (wt?.unit ? `, ${localize('unit', wt.unit_id, wt.unit)}` : ''))}`}>
+              <Num value={f.volume} min="0" placeholder="0" onChange={(e) => set('volume', e.target.value)} />
+            </Field>
+            {planVal != null && (
+              <div className={`small muted mobile-plan-brief${willOver ? ' warn' : ''}`}>
+                План: <b>{nf(planVal)} {planUnit}</b> · Остаток до смены: <b>{nf(Math.max(0, remBefore ?? 0))} {planUnit}</b>
+              </div>
+            )}
+          </div>
+
+          {matchingPlans.length > 0 && !manual && (
+            <Field label="Работа из плана наружных сетей (подставит место и план)">
+              <Select value={activePlan && matchingPlans.some((p) => p.id === activePlan.id) ? String(activePlan.id) : ''}
+                placeholder="Не выбрана — обычный выбор из базы"
+                onChange={(e) => applyNetworkPlan(e.target.value)}
+                options={matchingPlans.map((p) => ({ id: String(p.id), title: `${p.label || p.system_label || ''} · ${p.work_name} (остаток ${nf(p.remaining)} ${p.unit || ''})` }))} />
+            </Field>
+          )}
+
+          <div className="mobile-place-block">
+            <div className="mobile-place-summary">
+              <div>
+                <small className="muted">Место выполнения</small>
+                <b>{placeLabel}</b>
+              </div>
+              <Btn sm kind="ghost" type="button" onClick={() => setPlaceEditOpen((v) => !v)}>{placeEditOpen ? 'Готово' : 'Изменить'}</Btn>
+            </div>
+            {placeEditOpen && (
+              <div className="mobile-place-editor">
+                <Btn sm block kind={f.inherits_place ? 'primary' : 'ghost'} type="button" onClick={() => {
+                  setCustomPlaceLabel('');
+                  setF((p) => ({ ...p, inherits_place: true, location_id: '', section_id: '', album_id: '', zone_id: '' }));
+                }}>Использовать место из шапки смены</Btn>
+                <LocationSelect value={f.location_id} siteId={reportSiteId}
+                  placeholder="Выбрать помещение, отметку или участок…"
+                  onChange={(id, loc) => {
+                    setCustomPlaceLabel(loc?.label || '');
+                    setF((p) => ({
+                      ...p, location_id: id || '', inherits_place: !id,
+                      section_id: loc?.section_id || '', zone_id: loc?.zone_id || '',
+                      album_id: id ? (p.album_id || reportAlbumId || '') : '',
+                    }));
+                  }} />
+              </div>
+            )}
+          </div>
+
+          {(reqConstruction || (!reqConstruction && placeEditOpen && scopes.length > 0)) && (
+            <Field label={`${t('daily.construction')}${reqConstruction ? ' *' : ' (необязательно)'}`}>
+              <Select value={f.construction_id} placeholder="Выберите марку конструкции"
+                options={[...scopes].sort((a, b) => String(a.designation).localeCompare(String(b.designation), 'ru', { numeric: true }))
+                  .map((r) => ({ id: r.id, name: `${r.designation}${r.name && r.name !== r.designation ? ` — ${String(r.name).slice(0, 32)}` : ''}` }))}
+                titleKey="name" onChange={(e) => {
+                  const row = scopes.find((r) => String(r.id) === String(e.target.value));
+                  setF((p) => ({ ...p, construction_id: e.target.value, location_id: row?.location_id || p.location_id }));
+                }} />
+            </Field>
+          )}
+          {scopeMissing && <Notice kind="warn">Для этого вида работ нужно выбрать марку конструкции.</Notice>}
+
+          {(showRebar || (!manual && f.rebar_items.length > 0)) && (
+            <MobileDisclosure title={t('daily.rebarHeading')} summary={f.rebar_items.length ? `выбрано ${f.rebar_items.length}` : ''}
+              defaultOpen={!!item?.rebar_items?.length} onOpenChange={setRebarExpanded}>
+              {f.construction_id && (
+                <>
+                  {scopeRebar.loading && <div className="muted small">{t('common.loading')}</div>}
+                  {scopeRebar.error && <Notice kind="err">{t('daily.rebarError')}</Notice>}
+                  {!scopeRebar.loading && !scopeRebar.error && !scopeRebar.positions.length && <div className="muted small">{t('daily.rebarEmpty')}</div>}
+                </>
+              )}
+              <Input value={pq} onChange={(e) => setPq(e.target.value)} placeholder={t('daily.rebarHint')} />
+              <div className="mobile-rebar-suggestions">
+                {scopePositions.map((p) => (
+                  <button type="button" className="mobile-rebar-add" key={p.id} onClick={() => setF((s) => ({
+                    ...s, rebar_items: s.rebar_items.some((r) => Number(r.position_id) === p.id)
+                      ? s.rebar_items : [...s.rebar_items, newRebarRow(p)],
+                  }))}>+ {rebarPositionLabel(p, t('daily.pos'), t('daily.m'))}</button>
+                ))}
+              </div>
+              {f.rebar_items.map((r, i) => (
+                <div className="mobile-rebar-selected" key={`${r.position_id}-${i}`}>
+                  <div className="small"><b>{r.title || `${t('daily.pos')} #${r.position_id}`}</b><span className="muted"> · {format(rebarWeight(r), 2)} {t('daily.kg')}</span></div>
+                  <div className="mobile-rebar-nums">
+                    <Field label={t('daily.pieces')}><Num value={r.count} min="0" onChange={(e) => setF((s) => ({
+                      ...s, rebar_items: s.rebar_items.map((x, j) => (j === i ? { ...x, count: e.target.value } : x)),
+                    }))} /></Field>
+                    <Field label={`${t('daily.length')}, ${t('daily.m')}`}><Num value={r.length ?? ''} min="0" onChange={(e) => setF((s) => ({
+                      ...s, rebar_items: s.rebar_items.map((x, j) => (j === i ? { ...x, length: e.target.value } : x)),
+                    }))} /></Field>
+                    <Btn sm kind="ghost" onClick={() => setF((s) => ({
+                      ...s, rebar_items: s.rebar_items.filter((x, j) => j !== i),
+                      volume: s.rebar_items.length === 1 && s.volume === item?.volume ? '' : s.volume,
+                    }))}>Убрать</Btn>
+                  </div>
+                </div>
+              ))}
+              {rebarIncomplete && <Notice kind="warn">{t('daily.rebarDimensions')}</Notice>}
+              {!!f.rebar_items.length && <div className="small">{t('daily.rebarTotal')}: <b>{format(rebarKg, 3)} {t('daily.kg')}</b></div>}
+            </MobileDisclosure>
+          )}
+
+          <MobileDisclosure title="Исполнители и примечание"
+            summary={f.workers.length ? `исполнителей: ${f.workers.length}` : `${brigade.length} в перекличке`}
+            defaultOpen={!!item?.workers?.length}>
+            {brigade.length ? (
+              <>
+                {unassignedBrigade.length > 0 && (
+                  <Select value="" placeholder="Добавить исполнителя из переклички" onChange={(e) => {
+                    const id = Number(e.target.value);
+                    if (id) setF((p) => ({ ...p, workers: [...p.workers, { worker_id: id, hours: shiftHours }] }));
+                  }} options={unassignedBrigade.map((b) => ({ id: b.worker_id, title: b.full_name }))} />
+                )}
+                {f.workers.map((w) => {
+                  const b = brigade.find((row) => Number(row.worker_id) === Number(w.worker_id));
+                  return (
+                    <div className="mobile-worker-row" key={w.worker_id}>
+                      <span className="small">{b?.full_name || `#${w.worker_id}`}</span>
+                      <Num value={w.hours} min="0" max={shiftHours * 2} aria-label={`Часы: ${b?.full_name || w.worker_id}`}
+                        onChange={(e) => changeWorkerHours(w.worker_id, e.target.value)} />
+                      <Btn sm kind="ghost" onClick={() => setF((p) => ({ ...p, workers: p.workers.filter((x) => x.worker_id !== w.worker_id) }))}>Убрать</Btn>
+                    </div>
+                  );
+                })}
+              </>
+            ) : <div className="muted small">{t('daily.noBrigade')}</div>}
+            <Field label={t('daily.description')}><Area value={f.description} rows={2} onChange={(e) => set('description', e.target.value)} /></Field>
+            {!willOver && <Field label={t('daily.volumeNote')}><Area value={f.deviation_reason} rows={2} onChange={(e) => set('deviation_reason', e.target.value)} /></Field>}
+            <Check label={t('fact.hidden')} checked={!!f.is_hidden} onChange={(e) => set('is_hidden', e.target.checked)} />
+          </MobileDisclosure>
+
+          {willOver && (
+            <Field label="Причина превышения остатка плана">
+              <Area value={f.deviation_reason} rows={2} onChange={(e) => set('deviation_reason', e.target.value)} />
+            </Field>
+          )}
+
+          {item && !item.is_auto && onDelete && (
+            <Btn kind="danger" block disabled={saving} onClick={async () => {
+              if (!window.confirm(`Удалить работу «${workName}» из сменного отчёта?`)) return;
+              await onDelete(item);
+            }}>Удалить работу</Btn>
+          )}
+        </div>
+      </Modal>
+    );
+  }
+
   return (
     <Modal steps={!mobileScroll} mobileScroll={mobileScroll} open={open} onClose={onClose} wide
       title={item ? t('daily.editWork', { no: item.no, name: workName }) : t('daily.newWork')}
@@ -277,7 +524,7 @@ export function WorkItemModal({ open, onClose, onSave, saving = false, item, ref
         {!scrollForm && measures}
       </div>
       <Field label={f.location_id ? 'Место выполнения работ (из справочника мест)' : 'Место выполнения работ (помещение, отметка, участок сети)'}>
-        <LocationSelect value={f.location_id}
+        <LocationSelect value={f.location_id} siteId={reportSiteId}
           onChange={(id) => setF((p) => ({ ...p, location_id: id || '', inherits_place: id ? false : p.inherits_place }))} />
       </Field>
       {networkPlanItems.length > 0 && !manual && (
@@ -637,7 +884,6 @@ export default function DailyReport({ shopWorkflow = false }) {
   const mobileScreen = useMobileScreen();
   const { toast } = useToast();
   const { t } = useI18n();
-  const { refs: refsRaw, loading: refsLoading } = useRefs();
   const [sp, setSp] = useSearchParams();
   const navigate = useNavigate();
   const { pathname } = useLocation();
@@ -666,6 +912,8 @@ export default function DailyReport({ shopWorkflow = false }) {
   const [workModal, setWorkModal] = useState(null);   // null | {item?}
   const [machModal, setMachModal] = useState(null);
   const [matModal, setMatModal] = useState(false);
+  // На телефоне 16 глобальных справочников не нужны, пока не открыта техника или материалы.
+  const { refs: refsRaw } = useRefs(!mobile || !!(machModal || matModal));
   const [signModal, setSignModal] = useState(false);
   const [replyDraft, setReplyDraft] = useState(null);
   const [replyBusy, setReplyBusy] = useState(false);
@@ -682,7 +930,7 @@ export default function DailyReport({ shopWorkflow = false }) {
     ? requested : 'rollcall';
   const [localTab, setLocalTab] = useState(initialTab);
   const tab = shopWorkflow ? (normalizePagePath(pathname) === '/shop/my-day' ? 'works' : initialTab) : localTab;
-  const [localStep, setLocalStep] = useState(() => (tab === 'works' || requested === initialTab) ? null : 'place');
+  const [localStep, setLocalStep] = useState(null);
   const mobileStep = mobile && localStep ? localStep : tab;
   useEffect(() => {
     if (!requested || requested !== initialTab) return;
@@ -721,7 +969,7 @@ export default function DailyReport({ shopWorkflow = false }) {
 
   /* водители/машинисты — короткий список для выбора машиниста */
   useEffect(() => {
-    if (!refsRaw) return;
+    if (!refsRaw || (mobile && !machModal)) return;
     get('/api/refs/workers', { limit: 1500, active: true }).then((d) => {
       const items = d.items || [];
       const isDriver = (w) => /машинист|водитель|крановщик|тракторист|экскаваторщик/i
@@ -729,9 +977,10 @@ export default function DailyReport({ shopWorkflow = false }) {
       const found = items.filter(isDriver);
       setDrivers(found.length ? found : items.slice(0, 60));
     }).catch(() => setDrivers([]));
-  }, [refsRaw]);
+  }, [refsRaw, mobile, machModal]);
 
-  const locationTree = useWorkLocations(data?.site_id, !data || data.office_view === true);
+  const locationTree = useWorkLocations(data?.site_id, !data || data.office_view === true
+    || (mobile && mobileStep !== 'place' && mobileStep !== 'rollcall'));
   const rid = data && data.id;
   useEffect(() => {
     setFrontDraft(data?.rollcall_front || '');
@@ -1089,17 +1338,12 @@ export default function DailyReport({ shopWorkflow = false }) {
           <b>{t('nav.daily')}</b>
           <span className="small muted">{data.report_date} · {t(`shift.${shift}`)}</span>
         </header>
-        <nav className="daily-section-select" aria-label={t('workflow.sections')}>
-          <label className="daily-section-label">
-            <span>{t('workflow.sections')}</span>
-            <Select value={mobileStep} disabled={busy && !silentSaving}
-              options={steps.map(([id, title]) => ({ id, title }))}
-              onChange={(e) => changeStep(e.target.value)} />
-          </label>
-          <StepNav className="daily-section-nav" index={mobileIndex} length={steps.length}
-            label={t('workflow.sections')} disabled={busy && !silentSaving}
-            previousTitle={steps[mobileIndex - 1]?.[1]} nextTitle={steps[mobileIndex + 1]?.[1]}
-            onStep={(index) => changeStep(steps[index][0])} />
+        <nav className="daily-section-tabs" role="tablist" aria-label={t('workflow.sections')}>
+          {steps.map(([id, title]) => (
+            <button key={id} type="button" role="tab" aria-selected={mobileStep === id}
+              className={mobileStep === id ? 'active' : ''} disabled={busy && !silentSaving}
+              onClick={() => changeStep(id)}>{title}</button>
+          ))}
         </nav>
         {reportStatus}
         {mobileStep === 'place' && <>
@@ -1237,9 +1481,28 @@ export default function DailyReport({ shopWorkflow = false }) {
       )}
       {(mobileStep === 'work-list' || (mobileStep === 'works' && (!mobile || !shopWorkflow))) && (
         <Card title={t('report.works')}
-          subtitle={!mobile ? t('daily.worksHint') : undefined}
-          right={canEdit && <Btn kind="primary" icon="+" onClick={() => setWorkModal({})}>{t('daily.addWork')}</Btn>}>
-          <Table compact mobileList columns={[
+          subtitle={!mobile ? t('daily.worksHint') : `${data.location_label || ''}${data.location_label && data.work_place_path ? ' · ' : ''}${data.work_place_path || ''}`.trim() || t('place.inherit')}
+          right={canEdit && <Btn kind="primary" icon={mobile ? undefined : '+'} onClick={() => setWorkModal({})}>{t('daily.addWork')}</Btn>}>
+          {mobile ? (
+            <div className="daily-work-cards">
+              {data.work_items.length ? data.work_items.map((r) => (
+                <article className="daily-work-card" key={r.id}>
+                  <div className="daily-work-card-title">{r.manual_name || localize('work', r.work_type_id, r.work_type)}</div>
+                  <div className="tiny muted">
+                    {r.construction ? constructionLabel(r.construction, t('daily.group'))
+                      : (r.inherits_place ? (data.location_label || r.work_place_path || t('place.inherit')) : (r.location_label || r.work_place_path || '—'))}
+                  </div>
+                  <div className="daily-work-card-facts">
+                    <span className="daily-work-card-volume">{nf(r.volume, r.is_shop ? 3 : 2)} <small>{r.unit || ''}</small></span>
+                    <Badge kind={r.status === 'done' || r.status === 'accepted' ? 'ok' : 'info'}>{t(STATUS_KEYS[r.status] || r.status)}</Badge>
+                    <span className="tiny muted">{t('fact.workers')}: {r.workers.length}</span>
+                  </div>
+                  <CatalogReviewBadge item={r} />
+                  {canEdit && <Btn sm block onClick={() => setWorkModal({ item: r })}>{t('common.edit') || 'Изменить'}</Btn>}
+                </article>
+              )) : <Empty>{t('daily.emptyWorks')}</Empty>}
+            </div>
+          ) : <Table compact mobileList columns={[
             { key: 'no', title: '№', num: true },
             { key: 'work_type', mobileFull: true, title: t('fact.worktype'), render: (r) => (
               <>
@@ -1271,7 +1534,7 @@ export default function DailyReport({ shopWorkflow = false }) {
                 )}
               </span>
             ) },
-          ].filter(Boolean)} rows={data.work_items} empty={t('daily.emptyWorks')} />
+          ].filter(Boolean)} rows={data.work_items} empty={t('daily.emptyWorks')} />}
           {!mobile && !!data.work_items.length && (
             <div className="muted small" style={{ marginTop: 8 }}>
               Итого: {data.totals.works} работ · часы исполнителей по работам {nf(data.totals.matrix_hours, 1)} ч
@@ -1469,13 +1732,15 @@ export default function DailyReport({ shopWorkflow = false }) {
       {/* модалки */}
       {rollcallCopyDialog}
 
-      {refs && workModal && (
-        <WorkItemModal open mobileScroll saving={busy} onClose={() => setWorkModal(null)} refs={refs} locationTree={locationTree}
+      {workModal && (
+        <WorkItemModal open mobileScroll saving={busy} onClose={() => setWorkModal(null)} refs={refs || { units: [] }} locationTree={locationTree}
           brigade={brigade} item={workModal.item} selectedRebar={workModal.selectedRebar} reportId={data && data.id}
-          reportAlbumId={data.album_id} reportLocationId={data.location_id || ''}
+          reportAlbumId={data.album_id} reportSiteId={data.site_id}
+          reportPlaceLabel={`${data.location_label || ''}${data.location_label && data.work_place_path ? ' · ' : ''}${data.work_place_path || ''}`.trim()}
+          reportLocationId={data.location_id || ''} serverRecentIds={forReport?.recent_work_type_ids || []} shiftHours={shiftHours}
           networkPlanItems={forReport?.network_plan_items || []} networkLocations={forReport?.network_locations || []}
           onRefreshCatalog={reportCatalog.reload}
-          entries={forReport?.works || common(refs.workTypes)} catalogState={catalogState} constructions={forReport?.constructions || []}
+          entries={forReport?.works || common(refs?.workTypes || [])} catalogState={catalogState} constructions={forReport?.constructions || []}
           onSave={async (body) => {
             const isEdit = !!workModal.item;
             const saved = await send({
@@ -1484,6 +1749,13 @@ export default function DailyReport({ shopWorkflow = false }) {
               body, title: `Работа: ${body.manual_name || body.work_type_id}`, okText: isEdit ? 'Работа обновлена' : 'Работа добавлена',
             });
             if (saved) { setWorkModal(null); reportCatalog.reload(); }
+          }}
+          onDelete={async (row) => {
+            const deleted = await send({
+              method: 'DELETE', path: `/api/reports/${rid}/work-items/${row.id}`,
+              title: `Работа: ${row.work_type || row.manual_name}`, okText: 'Работа удалена',
+            });
+            if (deleted) setWorkModal(null);
           }} />
       )}
       {refs && machModal && (
