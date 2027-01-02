@@ -216,8 +216,23 @@ def _assemble(baseline, patch: dict | None, file_sha256: str):
         stamp = sheet.stamp
         for changes in stamp_updates.get(sheet.page_index, []):
             _apply_stamp_set(stamp, changes)
-        if sheet.sheet_no == 0 and not (stamp.sheet_label or "").strip():
-            stamp.sheet_label = (stamp.title or "").strip() or "Титул"
+        if sheet.sheet_no <= 0:
+            # Страницы без распознанного штампа (sheet_no <= 0, в т.ч. отрицательные номера
+            # «Фрагмент без штампа») обязаны иметь sheet_label — иначе review_document
+            # считает их неидентифицированными и роняет даже чистый бейзлайн (502 моста).
+            if not (stamp.sheet_label or "").strip():
+                title = (stamp.title or "").strip()
+                if not title or title.lower() == "фрагмент без штампа":
+                    specs = [t for t in sheet.tables
+                             if t.kind.value not in ("vrs", "vrs_opening", "details") and (t.title_raw or "").strip()]
+                    fallback_t = [t for t in sheet.tables if (t.title_raw or "").strip()]
+                    chosen_t = specs[0] if specs else (fallback_t[0] if fallback_t else None)
+                    title = (chosen_t.title_raw if chosen_t else "") or "Лист без штампа"
+                stamp.sheet_label = title.strip()[:120]
+            if not (stamp.cipher or "").strip() and doc.cipher_norm:
+                stamp.cipher = doc.cipher_norm
+            if not (stamp.revision or "").strip() and doc.revision:
+                stamp.revision = doc.revision
         if not (stamp.title or "").strip() and sheet.tables:
             specs = [t for t in sheet.tables if t.kind.value not in ("vrs", "vrs_opening", "details")]
             chosen = (specs or sheet.tables)[0]

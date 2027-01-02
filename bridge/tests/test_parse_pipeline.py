@@ -288,3 +288,25 @@ def test_assemble_autoconfirms_concrete_basis_for_baseline_rows():
     assert float(r.volume_total_m3) == pytest.approx(21.15)
     # Исходный бейзлайн не мутировал
     assert base.sheets[0].tables[0].rows[0].volume_basis is None
+
+
+def test_assemble_unstamped_negative_sheet_passes_review():
+    from app.rd.schemas import Provenance, Sheet, SpecRow, Stamp, Source, Table, TableKind
+    from bridge_service.parse_pipeline import _assemble
+
+    prov = Provenance(page=0, bbox=[1, 2, 30, 10], source=Source.rule)
+    row = SpecRow(pos="1", name="Стержень", diameter_mm=12, unit="шт", qty=2, prov=prov, verified=True)
+    table = Table(kind=TableKind.spec_rebar, title_raw="Спецификация арматуры", ord=0, rows=[row], prov=prov)
+    stamp = Stamp(sheet_no=-2, cipher="АБВ-1-КЖ-00-РД", cipher_norm="АБВ-1-КЖ-00-РД",
+                  revision="00", title="Фрагмент без штампа", prov=prov)
+    sheet = Sheet(sheet_no=-2, page_index=0, width_pt=1000.0, height_pt=1000.0,
+                  stamp=stamp, tables=[table], prov=prov)
+    base = AgentResult(file_sha256="a" * 64, cipher_norm="АБВ-1-КЖ-00-РД", revision="00", sheets=[sheet])
+
+    out = _assemble(base, {}, "a" * 64)
+    assert out.sheets[0].stamp.sheet_label
+
+    pdf = pymupdf.open()
+    pdf.new_page(width=1000, height=1000)
+    reviewed = review_document(out, pdf, "test.pdf", "a" * 64)
+    assert reviewed.sheets[0].stamp.sheet_label
