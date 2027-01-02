@@ -72,16 +72,18 @@ export async function loadRefs(force = false) {
   return refsPromise;
 }
 
-export function useRefs() {
+export function useRefs(enabled = true) {
   const [refs, setRefs] = useState(null);
   const [error, setError] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(enabled);
   useEffect(() => {
+    if (!enabled) { setLoading(false); return undefined; }
     let alive = true;
-    loadRefs().then((d) => { if (alive) { setRefs(d); setLoading(false); } })
+    setLoading(true);
+    loadRefs().then((d) => { if (alive) { setRefs(d); setError(null); setLoading(false); } })
       .catch((e) => { if (alive) { setError(e); setLoading(false); } });
     return () => { alive = false; };
-  }, []);
+  }, [enabled]);
   const reload = useCallback(() => loadRefs(true).then(setRefs), []);
   return { refs, loading, error, reload };
 }

@@ -1614,8 +1614,18 @@ def report_catalog(rid: int, db: DbDep, user=Depends(current_user)):
     report = get_report_or_404(db, rid)
     ensure_report_access(db, user, report)
     from ..services import network_progress
+    recent_work_type_ids = list(db.scalars(
+        select(ShiftWorkItem.work_type_id)
+        .join(ShiftReport, ShiftReport.id == ShiftWorkItem.report_id)
+        .where(ShiftReport.foreman_id == report.foreman_id,
+               ShiftWorkItem.work_type_id.is_not(None))
+        .group_by(ShiftWorkItem.work_type_id)
+        .order_by(func.max(ShiftReport.report_date).desc(), func.max(ShiftWorkItem.id).desc())
+        .limit(8)
+    ))
     return {"report_id": rid, **site_catalog.catalog(db, report.site_id),
             "constructions": album_constructions.choices(db, site_id=report.site_id),
+            "recent_work_type_ids": recent_work_type_ids,
             **network_progress.catalog_for_site(db, report.site_id, report_id=rid)}
 
 

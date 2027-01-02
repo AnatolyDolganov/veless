@@ -23,6 +23,9 @@ def fixture_pdf_path() -> Path:
         candidates = sorted(base.glob("*КЖ-45*.pdf")) or sorted(base.glob("*.pdf"))
         if candidates:
             return candidates[0]
+    bundled = Path(__file__).resolve().parent / "fixtures" / "sample_concrete_spec.pdf"
+    if bundled.is_file():
+        return bundled
     raise RuntimeError("Не найден PDF для теста: задайте переменную окружения BRIDGE_TEST_PDF")
 
 

@@ -580,3 +580,71 @@ body.ui-simple .detailed { display: none !important; }
     background: var(--panel);
   }
 }
+
+/* Компактный сценарий выполненных работ на телефоне прораба */
+.daily-section-tabs {
+  display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 8px; margin-bottom: 6px;
+  scrollbar-width: thin; -webkit-overflow-scrolling: touch;
+}
+.daily-section-tabs button {
+  flex: 0 0 auto; min-height: 44px; padding: 7px 12px; border: 1px solid var(--line);
+  border-radius: 999px; background: var(--panel); color: var(--text); font: inherit; font-size: 13px;
+  white-space: nowrap; cursor: pointer;
+}
+.daily-section-tabs button.active { background: var(--brand); border-color: var(--brand); color: #fff; font-weight: 600; }
+.mobile-work-form { display: grid; gap: 10px; }
+.mobile-work-form .field { margin-bottom: 0; }
+.mobile-mode-switch { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; }
+.mobile-mode-switch .btn { min-height: 44px; }
+.mobile-selected-work, .mobile-place-summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--panel-2);
+}
+.mobile-selected-work-text, .mobile-place-summary > div { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.mobile-selected-work .btn, .mobile-place-summary .btn { flex: none; min-height: 44px; }
+.mobile-work-picker { display: grid; gap: 7px; }
+.mobile-picker-hint { line-height: 1.3; }
+.mobile-work-options { display: grid; gap: 6px; }
+.mobile-work-option {
+  display: grid; gap: 4px; width: 100%; min-height: 52px; padding: 9px 11px; text-align: left;
+  border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--panel); color: var(--text);
+  font: inherit; cursor: pointer;
+}
+.mobile-work-option-name { font-weight: 600; line-height: 1.25; overflow-wrap: anywhere; }
+.mobile-work-option-meta { display: flex; flex-wrap: wrap; gap: 8px; font-size: 12px; color: var(--muted); }
+.mobile-work-option-meta em { font-style: normal; color: var(--brand); font-weight: 600; }
+.mobile-show-more { min-height: 44px; }
+.mobile-volume-box { padding: 10px 12px; border: 1px solid var(--line); border-left: 4px solid var(--brand); border-radius: var(--radius-sm); background: var(--panel); }
+.mobile-volume-box input { min-height: 48px; font-size: 20px; font-weight: 650; }
+.mobile-plan-brief { margin-top: 5px; line-height: 1.35; }
+.mobile-plan-brief.warn { color: var(--err); }
+.mobile-place-block { display: grid; gap: 7px; }
+.mobile-place-editor { display: grid; gap: 8px; padding: 8px; border: 1px dashed var(--line); border-radius: var(--radius-sm); }
+.mobile-disclosure { border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--panel); }
+.mobile-disclosure-toggle {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
+  min-height: 48px; padding: 9px 12px; border: 0; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer;
+}
+.mobile-disclosure-toggle span { font-weight: 600; }
+.mobile-disclosure-toggle small { color: var(--muted); font-size: 12px; text-align: right; }
+.mobile-disclosure-body { display: grid; gap: 9px; padding: 0 10px 10px; }
+.mobile-rebar-suggestions { display: grid; gap: 5px; margin-top: 7px; }
+.mobile-rebar-add { min-height: 44px; padding: 7px 10px; text-align: left; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--panel-2); color: var(--text); font: inherit; font-size: 13px; }
+.mobile-rebar-selected { display: grid; gap: 6px; padding: 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.mobile-rebar-nums { display: grid; grid-template-columns: 1fr 1fr auto; gap: 6px; align-items: end; }
+.mobile-worker-row { display: grid; grid-template-columns: minmax(0, 1fr) 72px auto; gap: 6px; align-items: center; }
+.daily-work-cards { display: grid; gap: 8px; }
+.daily-work-card { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--panel); }
+.daily-work-card-title { font-weight: 650; line-height: 1.28; overflow-wrap: anywhere; }
+.daily-work-card-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.daily-work-card-volume { font-size: 20px; font-weight: 700; color: var(--brand); }
+.daily-work-card-volume small { font-size: 13px; font-weight: 500; color: var(--muted); }
+.daily-work-card > .btn { min-height: 44px; }
+
+@media (max-width: 640px) {
+  .workflow-shell .bottomnav a { font-size: 11px; padding-inline: 4px; }
+  .workflow-report .card > header { align-items: flex-start; gap: 8px; }
+  .workflow-report .card > header .btn-row { flex: none; }
+  .daily-modal-backdrop .modal > .body { padding: 10px; }
+}
+.mobile-work-search { position: sticky; top: -10px; z-index: 2; background: var(--panel); padding: 4px 0 6px; }

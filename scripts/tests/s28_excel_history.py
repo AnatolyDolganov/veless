@@ -297,7 +297,12 @@ def body(s):
         ("rebar", "Арматура.xlsx", {"rebar_plan": 2933, "rebar_install": 2467, "rebar_shop": 1268},
          {"rebar_plan": 4637124.067, "rebar_install": 1966786.908, "rebar_shop": 1033499.092}),
     ]:
-        r = send("preview", (root / filename).read_bytes(), kind=kind)
+        # Реальные рабочие книги убраны из репозитория; блок сверяет их суммы, только если они лежат в корне локально.
+        source_book = root / filename
+        if not source_book.is_file():
+            print(f"  ℹ пропуск сверки {filename}: исходная книга не размещена в корне репозитория")
+            continue
+        r = send("preview", source_book.read_bytes(), kind=kind)
         if s.status(f"исходная книга {kind} читается полностью", r, 200):
             s.eq(f"найдены листы и датированные строки {kind}",
                  {k: v["read"] for k, v in r.json()["streams"].items()}, counts)
