@@ -94,7 +94,10 @@ def review_document(result, pdf, filename, digest):
 
         provenance = [stamp.prov, *(placement.prov for placement in sheet.placements)]
         has_rows = any(table.rows or table.vrs or table.details for table in sheet.tables)
-        has_identity = (stamp.cipher_norm, stamp.revision) == (doc.cipher_norm, doc.revision) and (
+        # Идентичность листа — совпадение шифра и наличие номера/обозначения листа. Колонка «Изм.»
+        # (stamp.revision) на разных листах одного альбома законно различается (например 04, 03, 01)
+        # и не должна делать неопределёнными все строки листа.
+        has_identity = stamp.cipher_norm == doc.cipher_norm and (
             sheet.sheet_no > 0 or bool(stamp.sheet_label)
         )
         if has_rows:
@@ -151,7 +154,9 @@ def try_parse(source, *, filename, digest, settings, progress, render, bridge_se
     if bridge_settings is not None and bridge_settings.enabled:
         emit("ИИ-агент анализирует документ через внешний мост. Обычно это занимает несколько минут (до 15 минут при загрузке модели) — страница обновляется автоматически.")
         try:
-            payload = bridge_client.parse_pdf(bridge_settings, source_path=source, filename=filename, digest=digest)
+            raw_reply = bridge_client.parse_pdf(bridge_settings, source_path=source, filename=filename,
+                                                digest=digest, return_llm_flag=True)
+            payload, llm_flag = raw_reply if isinstance(raw_reply, tuple) else (raw_reply, None)
             with pymupdf.open(source) as pdf:
                 doc = review_document(AgentResult.model_validate_json(payload), pdf, filename, digest)
         except (bridge_client.BridgeClientError, OSError, ValueError, ArithmeticError, RecursionError) as exc:
@@ -162,7 +167,10 @@ def try_parse(source, *, filename, digest, settings, progress, render, bridge_se
             for sheet in doc.sheets:
                 render(pdf[sheet.page_index], sheet.page_index, sheet)
                 progress(sheet.page_index + 1, pdf.page_count)
-        emit("Документ обработан ИИ-агентом через внешний мост.")
+        if llm_flag is False:
+            emit("ИИ-мост вернул штатный разбор без правок ИИ-агента (модель перегружена или нарушила формат ответа) — использован программный разбор PDF. Позже можно запустить повторный разбор.")
+        else:
+            emit("Документ обработан ИИ-агентом через внешний мост.")
         return doc
 
     if not settings["enabled"]:

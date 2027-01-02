@@ -111,8 +111,7 @@ def check_health(settings: BridgeSettings, timeout: float = 5.0, *, client: http
 
 
 def parse_pdf(settings: BridgeSettings, *, source_path, filename: str, digest: str,
-              client: httpx.Client | None = None) -> str:
-    """Возвращает JSON-строку AgentResult от моста или бросает BridgeClientError."""
+              client: httpx.Client | None = None, return_llm_flag: bool = False):
     if not settings.complete:
         raise BridgeClientError("Мост выключен или не настроен администратором")
     try:
@@ -140,6 +139,10 @@ def parse_pdf(settings: BridgeSettings, *, source_path, filename: str, digest: s
         raise BridgeClientError("Мост вернул невалидный JSON") from exc
     if not isinstance(data, dict):
         raise BridgeClientError("Мост вернул JSON не словарь")
+    if return_llm_flag:
+        hdr = response.headers.get("x-bridge-llm-applied")
+        flag = None if hdr is None else (str(hdr).strip() == "1")
+        return response.text, flag
     return response.text
 
 

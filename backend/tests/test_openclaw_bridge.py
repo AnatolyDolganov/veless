@@ -411,3 +411,59 @@ def test_ai_note_notifications_and_column_migration(tmp_path, monkeypatch):
                                settings={"enabled": False}, progress=lambda d, t: None,
                                render=lambda *a: None, bridge_settings=bs, notify=notes.append) is None
     assert len(notes) == 2 and "штатный разбор PDF без ИИ" in notes[-1]
+
+
+def test_review_document_allows_different_sheet_revisions_and_labels(tmp_path):
+    path, content, digest = make_pdf(tmp_path, pages=3)
+    payload = valid_agent_payload(digest, pages=3)
+    payload["revision"] = "02"
+    payload["sheets"][0]["stamp"]["revision"] = "04"
+    payload["sheets"][1]["stamp"]["revision"] = "03"
+    # Страница с дробным обозначением листа 3.6 в sheet_label и отрицательным служебным sheet_no
+    payload["sheets"][2]["sheet_no"] = -3
+    payload["sheets"][2]["stamp"]["sheet_no"] = -3
+    payload["sheets"][2]["stamp"]["revision"] = "01"
+    payload["sheets"][2]["stamp"]["sheet_label"] = "3.6"
+    for sh in payload["sheets"]:
+        sh["stamp"]["cipher"] = "АГА-ТЕСТ-КЖ"
+        sh["stamp"]["cipher_norm"] = canon_cipher("АГА-ТЕСТ-КЖ")
+
+    with pymupdf.open(path) as pdf:
+        doc = ai_parser.review_document(ai_parser.AgentResult.model_validate(payload), pdf, "sample.pdf", digest)
+    assert [i for i in doc.issues if i.code == "E114"] == []
+    for sheet in doc.sheets:
+        for table in sheet.tables:
+            for row in table.rows:
+                assert row.uncertain is False
+
+
+def test_bridge_client_and_try_parse_expose_and_report_baseline_fallback(tmp_path, monkeypatch):
+    import json as _json
+    path, content, digest = make_pdf(tmp_path, pages=2)
+    bs = bridge_client.BridgeSettings(enabled=True, url="https://bridge.test", token="secret-token-1")
+
+    def handler(req):
+        return httpx.Response(200, content=_json.dumps(valid_agent_payload(digest, pages=2)).encode(),
+                              headers={"X-Bridge-LLM-Applied": "0"})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        text, flag = bridge_client.parse_pdf(bs, source_path=path, filename="a.pdf", digest=digest,
+                                             client=http, return_llm_flag=True)
+        assert flag is False and isinstance(text, str)
+
+    payload = valid_agent_payload(digest, pages=2)
+    notes = []
+    monkeypatch.setattr(bridge_client, "parse_pdf",
+                        lambda *a, **k: (_json.dumps(payload), False))
+    doc = ai_parser.try_parse(path, filename="sample.pdf", digest=digest,
+                              settings={"enabled": False}, progress=lambda d, t: None,
+                              render=lambda *a: None, bridge_settings=bs, notify=notes.append)
+    assert doc is not None and "штатный разбор без правок ИИ-агента" in notes[-1]
+    assert "Документ обработан ИИ-агентом" not in notes[-1]
+
+    monkeypatch.setattr(bridge_client, "parse_pdf",
+                        lambda *a, **k: (_json.dumps(payload), True))
+    ai_parser.try_parse(path, filename="sample.pdf", digest=digest,
+                        settings={"enabled": False}, progress=lambda d, t: None,
+                        render=lambda *a: None, bridge_settings=bs, notify=notes.append)
+    assert "обработан ИИ-агентом" in notes[-1]

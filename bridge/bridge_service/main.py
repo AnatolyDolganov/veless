@@ -79,7 +79,13 @@ def create_app(config: BridgeConfig | None = None, *, runner: OpenClawRunner | N
             r.release_slot()
         if is_audit:
             return JSONResponse(content={"result": result.model_dump(mode="json"), "analysis": llm_analysis})
-        return JSONResponse(content=result.model_dump(mode="json"))
+        from app.rd.schemas import Source
+        llm_used = any(
+            st.stamp.prov.source == Source.llm or any(r.prov.source == Source.llm for t in st.tables for r in t.rows)
+            for st in result.sheets
+        )
+        return JSONResponse(content=result.model_dump(mode="json"),
+                            headers={"X-Bridge-LLM-Applied": "1" if llm_used else "0"})
 
     @app.post("/v1/tree-import")
     async def tree_endpoint(request: Request):
