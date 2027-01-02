@@ -151,8 +151,12 @@ def list_revisions(db, album):
                 AND NOT EXISTS (SELECT 1 FROM rd_archived_revision a WHERE a.revision_id=r.id)
             ORDER BY r.id DESC
         """).fetchall()
+    taken_ciphers = {row[0] for row in db.execute(
+        select(AlbumRdPublication.cipher_norm).where(AlbumRdPublication.album_id != album.id)
+    ).all()}
     allowed = {cipher for cipher in {row["cipher_norm"] for row in rows}
-               if {a.id for a in candidates(db, album.site_id, cipher)} == {album.id}}
+               if cipher not in taken_ciphers
+               and album.id in {a.id for a in candidates(db, album.site_id, cipher)}}
     return [rd.revision_info(row) for row in rows if row["cipher_norm"] in allowed]
 
 
@@ -801,8 +805,11 @@ def validate_target(db, album, record, *, allow_older=False):
     owner = db.scalar(select(AlbumRdPublication).where(AlbumRdPublication.cipher_norm == cipher))
     if owner and owner.album_id != album.id:
         fail("Комплект уже связан с другим альбомом")
-    if {a.id for a in candidates(db, album.site_id, cipher)} != {album.id}:
-        fail("Шифр РД должен однозначно совпадать с текущим или прежним шифром открытого альбома")
+    # PDF is loaded into an already open album in «Древо объекта»: the explicit album
+    # is the single target. A short code suffix matching another album's code is fine;
+    # cross-album duplication is still blocked by the owner/publication checks above/below.
+    if album.id not in {a.id for a in candidates(db, album.site_id, cipher)}:
+        fail("Шифр PDF не совпадает с текущим или прежним шифром открытого альбома")
     if publication and publication.cipher_norm != cipher:
         fail("С этим альбомом уже связан другой комплект РД")
     source_section = NUMBERED_SECTION.fullmatch(normalize(record["stamp_section"]))
@@ -1032,6 +1039,10 @@ def resolve_default_location(db, album, options, publication, record):
             loc = db.get(WorkLocation, int(saved))
             if loc:
                 return loc.id
+    # For КЖ the execution location is the album itself in «Древо объекта» (album_id);
+    # do not silently bind works to an arbitrary first WorkLocation of the section.
+    if (album.kind or "").strip().upper() == "КЖ":
+        return None
     if album.section_id:
         loc = db.scalar(select(WorkLocation).where(
             WorkLocation.section_id == album.section_id, WorkLocation.is_active.is_(True)

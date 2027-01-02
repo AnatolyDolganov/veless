@@ -646,7 +646,7 @@ def extract_material_summary(table, grid, words):
     headers = [clean(value(cell).replace("\n", " ")).casefold() for cell in grid.cells(words, *grid.ys[:2])]
     if headers[:4] != ["поз.", "обозначение", "наименование", "кол."] or len(headers) != 6:
         return False
-    rows = []
+    raw_rows = []
     for idx, (a, b) in enumerate(zip(grid.ys[1:], grid.ys[2:]), 1):
         cells = grid.cells(words, a, b)
         pos, standard, name, amount, mass, note = map(value, cells)
@@ -660,11 +660,11 @@ def extract_material_summary(table, grid, words):
         diameter = re.fullmatch(r"муфта стандартная Ø(\d+)", canon_diameter(name), re.I)
         amount_with_unit = re.fullmatch(r"(\d+(?:[.,]\d+)?)\s*(м[²³23]|м\.?\s*п\.?|шт\.?)", clean(amount), re.I)
         if not pos and concrete and volume and not amount:
+            # No volume_basis here: qty is empty, so the volume is already total and source_rows
+            # reads volume_m3 directly without needing review_document's volume_total_m3.
             row = dict(pos=f"Строка {idx}", designation=standard or None,
                        concrete_class=canon_class(concrete[1]), concrete_grade=concrete[2],
-                       volume_m3=num(volume[1]), volume_basis="total",
-                       volume_basis_reason="Объём бетона указан суммарно в ведомости материалов",
-                       unit="м³")
+                       volume_m3=num(volume[1]), unit="м³")
         elif diameter and MARK.fullmatch(canon_mark(pos)) and standard and (qty := number(cells[3])) is not None:
             row = dict(pos=pos, designation=standard, diameter_mm=int(diameter[1]), qty=qty, unit="шт")
         elif not pos and not standard and name and amount_with_unit:
@@ -673,8 +673,25 @@ def extract_material_summary(table, grid, words):
             row = dict(pos=f"Строка {idx}", mass_total_kg=num(weight[1]))
         else:
             return False
-        rows.append(SpecRow(**row, name=name, note=note or None, group=Group.materials, prov=Provenance(
-            page=table.prov.page, bbox=(grid.xs[0], a, grid.xs[-1], b), raw=" | ".join(map(value, cells)))))
+        raw_rows.append((idx, row, name, note, a, b, cells))
+    # A materials summary containing only concrete volumes is the work concrete schedule,
+    # not a reference list: give it spec_concrete kind and monolith rows so quantities transfer.
+    concrete_only = bool(raw_rows) and all(item[1].get("concrete_class") and item[1].get("volume_m3") is not None
+                                          for item in raw_rows)
+    element = ""
+    if concrete_only:
+        table.kind = TableKind.spec_concrete
+        m = re.fullmatch(r"ведомость материалов(?:\s+(.+))?", clean(table.title_raw or ""), re.I)
+        element = clean(m[1]) if m and m[1] else ""
+    rows = []
+    for idx, row, name, note, a, b, cells in raw_rows:
+        group = Group.monolith if concrete_only else Group.materials
+        if concrete_only and element:
+            row["pos"] = element
+        rows.append(SpecRow(**row, name=name, note=note or None, group=group, element_mark=element or None,
+                            prov=Provenance(
+                                page=table.prov.page, bbox=(grid.xs[0], a, grid.xs[-1], b),
+                                raw=" | ".join(map(value, cells)))))
     table.rows = rows
     return bool(rows)
 

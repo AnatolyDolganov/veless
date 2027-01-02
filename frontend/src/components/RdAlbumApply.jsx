@@ -445,8 +445,11 @@ export default function RdAlbumApply({ album, revision, workTypes, onApplied, pr
 
       <div className="rd-fields" style={{ marginBottom: 10 }}>
         <label style={{ display: 'block' }}>
-          <span>Место по умолчанию для работ без привязки к конструкции (секция/зона, отметка, оси, участок сети):</span>
+          <span>{album.kind === 'КЖ'
+            ? `Место выполнения работ по КЖ — этот альбом РД («${album.code}»). Дополнительную точку из справочника мест можно выбрать только при необходимости:`
+            : 'Место по умолчанию для работ без привязки к конструкции (секция/зона, отметка, оси, участок сети):'}</span>
           <LocationSelect value={options.default_location_id}
+            placeholder={album.kind === 'КЖ' ? 'По умолчанию — место альбома РД в Древе объекта' : undefined}
             onChange={(id) => change('default_location_id', id || '')} />
         </label>
       </div>

@@ -73,6 +73,24 @@ def test_materials_summary_reads_volume_in_last_column():
     table = Table(kind=TableKind.spec_aux, title_raw="Ведомость материалов ТС-9",
                   prov=Provenance(page=0, bbox=grid.box))
     assert extract_material_summary(table, grid, words)
+    assert table.kind == TableKind.spec_concrete
     assert [(r.concrete_class, r.volume_m3, r.unit) for r in table.rows] == [
         (canon_class("В30"), D("201.78"), "м³"), (canon_class("В10"), D("13.3"), "м³"),
     ]
+    # Concrete-only schedule is a work volume, not a reference «Материалы» group.
+    assert all(r.group == Group.monolith and r.pos == "ТС-9" and r.element_mark == "ТС-9"
+               and not r.volume_basis and r.volume_m3 is not None for r in table.rows)
+
+
+def test_mixed_materials_summary_stays_auxiliary():
+    rows = [
+        ("Поз.", "Обозначение", "Наименование", "Кол.", "Масса, ед.т", "Примечание"),
+        ("", "ГОСТ 26633-2015", "Бетон В30 W8 F150", "", "", "20 м³"),
+        ("", "", "Песок", "12 м³", "", ""),
+    ]
+    grid, words = _grid_and_words(rows)
+    table = Table(kind=TableKind.spec_aux, title_raw="Ведомость материалов ТС-9",
+                  prov=Provenance(page=0, bbox=grid.box))
+    assert extract_material_summary(table, grid, words)
+    assert table.kind == TableKind.spec_aux
+    assert all(r.group == Group.materials for r in table.rows)
