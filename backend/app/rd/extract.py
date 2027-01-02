@@ -67,7 +67,7 @@ SUPPORT_SPEC = re.compile(r"спецификация на поддерживаю
 SPECIAL_REBAR_SPEC = re.compile(r"спецификация (?:на приямок|к схеме расположения п-образных элементов)\b", re.I)
 STAIR_SPEC = re.compile(
     r"спецификация элементов (?:лестничного маршк?а|лестничной площадки|крепления площадок лестницы)"
-    r"\s+(л[мпк]\d+(?:\.\d+)?)$", re.I,
+    r"\s+(л[мпк]-?\d+(?:\.\d+)?)$", re.I,
 )
 STAIR_COUNT = re.compile(
     r"расход стали привед[её]н для .+?\b(л[мп]\d+(?:\.\d+)?)\s*[-–—]\s*([1-9]\d{0,3})\s*шт\.?$", re.I,
@@ -461,12 +461,16 @@ def title_kind(line):
         return TableKind.spec_assembly
     if ANCHOR_LAYOUT.fullmatch(s):
         return TableKind.spec_anchor
-    if METAL_PROFILE_SPEC.fullmatch(s):
+    if METAL_PROFILE_SPEC.match(s):
         return TableKind.spec_metal
     if AUX_SPEC.match(s) or s == MATERIAL_SUMMARY:
         return TableKind.spec_aux
-    if re.fullmatch(r"ведомость материалов(?:\s+\S+)?", s):
+    if re.fullmatch(r"ведомость материалов(?:\s+.+)?", s):
         return TableKind.spec_aux
+    if re.fullmatch(r"спецификация элементов\s+лк\s*-?\s*\d+", s):
+        return TableKind.spec_aux
+    if re.match(r"спецификация элементов\s+(?:крепления\s+площадок\s+лестницы|лестниц\b|лестницы\b)", s):
+        return TableKind.spec_rebar
     if REBAR_LAYOUT.match(s):
         return TableKind.spec_rebar
     for prefix, kind in TABLE_PREFIXES:
@@ -644,7 +648,8 @@ def split_overlaid_spec(grid, words, top, bottom, cells):
 def extract_material_summary(table, grid, words):
     """Read the summary of couplers and concrete without duplicating the album plan."""
     headers = [clean(value(cell).replace("\n", " ")).casefold() for cell in grid.cells(words, *grid.ys[:2])]
-    if headers[:4] != ["поз.", "обозначение", "наименование", "кол."] or len(headers) != 6:
+    if (len(headers) != 6 or headers[0] != "поз." or headers[1] != "обозначение"
+            or headers[2] not in ("наименование", "наименоваание") or not headers[3].startswith("кол.")):
         return False
     raw_rows = []
     for idx, (a, b) in enumerate(zip(grid.ys[1:], grid.ys[2:]), 1):
@@ -653,23 +658,27 @@ def extract_material_summary(table, grid, words):
         name = clean(name.replace("\n", " "))
         if not any(cells):
             continue
-        if mass:
+        clean_amount = "" if DASH.fullmatch(clean(amount)) else clean(amount)
+        clean_mass = "" if DASH.fullmatch(clean(mass)) else clean(mass)
+        if not any((pos, standard, clean_amount, clean_mass, note)) and name:
+            continue  # Section caption inside the schedule, not a material row.
+        if clean_mass:
             return False
         concrete = CONCRETE.search(canon_diameter(name)) if name else None
         volume = VOLUME_M3.fullmatch(clean(note))
         diameter = re.fullmatch(r"муфта стандартная Ø(\d+)", canon_diameter(name), re.I)
-        amount_with_unit = re.fullmatch(r"(\d+(?:[.,]\d+)?)\s*(м[²³23]|м\.?\s*п\.?|шт\.?)", clean(amount), re.I)
-        if not pos and concrete and volume and not amount:
+        amount_with_unit = re.fullmatch(r"(\d+(?:[.,]\d+)?)\s*(м[²³23]|м\.?\s*п\.?|шт\.?)", clean_amount, re.I)
+        if concrete and volume and not clean_amount:
             # No volume_basis here: qty is empty, so the volume is already total and source_rows
             # reads volume_m3 directly without needing review_document's volume_total_m3.
-            row = dict(pos=f"Строка {idx}", designation=standard or None,
+            row = dict(pos=canon_mark(pos) if pos else f"Строка {idx}", designation=standard or None,
                        concrete_class=canon_class(concrete[1]), concrete_grade=concrete[2],
                        volume_m3=num(volume[1]), unit="м³")
         elif diameter and MARK.fullmatch(canon_mark(pos)) and standard and (qty := number(cells[3])) is not None:
             row = dict(pos=pos, designation=standard, diameter_mm=int(diameter[1]), qty=qty, unit="шт")
         elif not pos and not standard and name and amount_with_unit:
             row = dict(pos=f"Строка {idx}", qty=num(amount_with_unit[1]), unit=amount_with_unit[2])
-        elif not pos and not standard and name and not amount and (weight := KG_TOTAL.fullmatch(clean(note))):
+        elif not pos and not standard and name and not clean_amount and (weight := KG_TOTAL.fullmatch(clean(note))):
             row = dict(pos=f"Строка {idx}", mass_total_kg=num(weight[1]))
         else:
             return False
@@ -683,12 +692,16 @@ def extract_material_summary(table, grid, words):
         table.kind = TableKind.spec_concrete
         m = re.fullmatch(r"ведомость материалов(?:\s+(.+))?", clean(table.title_raw or ""), re.I)
         element = clean(m[1]) if m and m[1] else ""
+        element = re.sub(r"\s+копия\s+\d+$", "", element, flags=re.I).strip()
     rows = []
     for idx, row, name, note, a, b, cells in raw_rows:
         group = Group.monolith if concrete_only else Group.materials
-        if concrete_only and element:
-            row["pos"] = element
-        rows.append(SpecRow(**row, name=name, note=note or None, group=group, element_mark=element or None,
+        row_mark = row.get("pos", "")
+        row_element = ((canon_mark(row_mark) if row_mark and not row_mark.startswith("Строка") else element)
+                       if concrete_only else "")
+        if concrete_only and row_element:
+            row["pos"] = row_element
+        rows.append(SpecRow(**row, name=name, note=note or None, group=group, element_mark=row_element or element or None,
                             prov=Provenance(
                                 page=table.prov.page, bbox=(grid.xs[0], a, grid.xs[-1], b),
                                 raw=" | ".join(map(value, cells)))))
@@ -794,6 +807,69 @@ def extract_support_parts(table, grid, words, lines, horizontal, unread):
                                                 raw=" | ".join((mark, pos, name, value(qty), value(unit_mass))))))
         if message:
             unread.append(message)
+    table.rows = rows
+    return bool(rows)
+
+
+def extract_metal_matrix(table, grid, words):
+    """Read a metal schedule with masses per element group and a total mass in tonnes."""
+    if len(grid.xs) != 7:
+        return False
+    headers = [clean(value(c).replace("\n", " ")).casefold() for c in grid.cells(words, *grid.ys[:2])]
+    if len(headers) != 6 or not (headers[0].startswith("наименование профиля") and headers[3] == "поз."
+                                and headers[5].startswith("общая масса")):
+        return False
+    all_cells = grid.cells(words, grid.ys[0], grid.ys[-1])
+    col3, col5 = all_cells[3], all_cells[5]
+    pos_ys = sorted({round(w.y, 1) for w in col3 if re.fullmatch(r"\d{1,2}", clean(w.text))})
+    if not pos_ys:
+        return False
+    number_row_y = next((w.y for w in col5 if clean(w.text) == "11"), pos_ys[0])
+    stop_words = [w for j in (0, 1) for w in all_cells[j]
+                  if clean(w.text).casefold().rstrip(":") in ("итого", "всего") and w.y > number_row_y + 10]
+    stop_y = min((w.y for w in stop_words), default=grid.ys[-1])
+
+    def join_col(j, y0, y1):
+        ws = [w for w in all_cells[j] if y0 < w.y < y1]
+        return " ".join(w.text for w in sorted(ws, key=lambda w: (round(w.y), w.x)))
+
+    profile_name = join_col(0, number_row_y + 6, stop_y - 4)
+    grade = join_col(1, number_row_y + 6, stop_y - 4)
+    if not profile_name:
+        return False
+    label_words = [w for w in grid.cells(words, grid.ys[0], number_row_y - 4)[4]
+                   if re.fullmatch(r"[ЛL][ОO]-\d+", clean(w.text))]
+    rows = []
+    for by in sorted({round(w.y, 1) for w in col3 if re.fullmatch(r"\d{1,2}", clean(w.text))
+                      and number_row_y + 8 < w.y < stop_y - 4}):
+        near = lambda j: [w for w in all_cells[j] if abs(w.y - by) < 5]
+        pos_list, size_list = sorted(near(3), key=lambda w: w.x), sorted(near(2), key=lambda w: w.x)
+        mass4_list, mass5_list = sorted(near(4), key=lambda w: w.x), near(5)
+        if len(pos_list) != 1 or len(mass5_list) != 1 or not mass4_list:
+            continue
+        size = " ".join(w.text for w in size_list)
+        if not re.search(r"\d", size) or size.isdigit():
+            continue
+        if not all(re.fullmatch(r"\d+(?:[.,]\d+)?", clean(w.text)) for w in (*mass4_list, *mass5_list)):
+            continue
+        total_t = num(clean(mass5_list[0].text))
+        if not any(("," in w.text or "." in w.text) for w in mass4_list):
+            continue
+        parts = []
+        for idx, vw in enumerate(mass4_list):
+            labels = sorted({clean(h.text) for h in label_words if abs(h.x - vw.x) < 24},
+                            key=lambda s: int(re.search(r"\d+", s)[0]))
+            label = f"{labels[0]}–{labels[-1]}" if len(labels) == 2 else ("/".join(labels) if labels else f"Графа {idx + 5}")
+            parts.append(f"{label} — {clean(vw.text)} т")
+        total_txt = clean(mass5_list[0].text)
+        pos_val = clean(pos_list[0].text)
+        raw = " | ".join((profile_name, grade, size, pos_val, *(clean(w.text) for w in mass4_list), total_txt))
+        rows.append(SpecRow(
+            pos=pos_val, name=f"{profile_name} · {size}", designation=grade or None, group=Group.materials,
+            mass_total_kg=total_t * Decimal("1000"),
+            note=f"Общая масса: {total_txt} т; по элементам: " + "; ".join(parts),
+            prov=Provenance(page=table.prov.page, bbox=(grid.xs[0], by - 10, grid.xs[-1], by + 10), raw=raw),
+        ))
     table.rows = rows
     return bool(rows)
 
@@ -988,10 +1064,30 @@ def extract_spec(table, grid, words, lines, unread, *, headerless=False, overlay
             qty_ix, unit_ix, total_ix = 3, 4, 5
         short_pos = canon_mark(pos)
         name = clean(name.replace("\n", " "))
-        if mesh and not short_pos and name.casefold() == "масса изделия:" and bottom == grid.ys[-1]:
+        if assembly and not short_pos and name.casefold().startswith("масса изделия"):
             continue
+        if kind == TableKind.spec_rebar and not short_pos and not designation:
+            trailing = re.search(r"([A-ZА-Я]{1,5}\s*-?\s*\d+(?:[.-]\d+)*)\s*$", name, re.I)
+            if re.fullmatch(r"лестница\s+.+", name, re.I) and not (stair and not any(raw_cells[3:])):
+                if any(raw_cells[3:]):
+                    short_mark = re.fullmatch(r"лестница\s+([A-ZА-Я]{1,4}\s*-?\s*\d+(?:[.-]\d+)*)\s*", name, re.I)
+                    if short_mark:
+                        short_pos = canon_mark(short_mark[1].replace(" ", ""))
+                        scope = short_pos
+                    else:
+                        short_pos = f"Строка {row_index}"
+                        scope = clean(re.sub(r"^лестница\s+", "", name, flags=re.I))
+                    emit_group = Group.assembly
+                else:
+                    continue
+            elif not any(raw_cells[3:]) and re.match(
+                    r"^(?:стены?|пилон\w*|колонн\w*|балк\w*|плит\w*|перемычк\w*|монолитн\w*)\b", name, re.I):
+                if trailing:
+                    scope = canon_mark(trailing[1].replace(" ", ""))
+                group = Group.details
+                continue
         if stair and not short_pos and not designation and not any(raw_cells[3:]) and re.fullmatch(
-                r"лестничный марш лм\d+(?:\.\d+)?|лестничная площадка лп\d+(?:\.\d+)?|лестница лк\d+",
+                r"лестничный марш лм\d+(?:\.\d+)?|лестничная площадка лп\d+(?:\.\d+)?|лестница лк-?\d+",
                 name, re.I):
             continue
         if stair and not short_pos and designation and name and all(raw_cells[3:]):
@@ -1115,7 +1211,8 @@ def extract_spec(table, grid, words, lines, unread, *, headerless=False, overlay
             unread.append(f"{short_pos}: марка отсутствует или не читается")
         if not short_pos or not name or not (MARK.fullmatch(short_pos) or re.fullmatch(COLUMN_MARK, short_pos, re.I)
                  or valid_rebar_mark or unlabelled_rebar or shared_rebar_row
-                 or (stair and short_pos == f"Строка {row_index}") or (preparation and short_pos == "—")):
+                 or (stair and short_pos == f"Строка {row_index}") or (preparation and short_pos == "—")
+                 or emit_group == Group.assembly):
             # Section totals are not positions.
             if re.match(r"^(?:итого|всего|сборочные единицы)\b", name.casefold()) or (
                     not short_pos and not designation and not name and not raw_cells[qty_ix]
@@ -1144,6 +1241,9 @@ def extract_spec(table, grid, words, lines, unread, *, headerless=False, overlay
             # Do not join punctuation without digits to a printed mesh weight.
             mass_one = number([p for p in cells[unit_ix] if not re.fullmatch(r"[.,]+", clean(p.text))])
         mass_total = numeric(cells[total_ix]) if total_ix is not None and not without_qty else None
+        if assembly and total_ix is None and mass_total is None and qty is not None and mass_one is not None:
+            # Component schedules print unit mass per part only; multiply by the part quantity.
+            mass_total = qty * mass_one
         if kind == TableKind.spec_rebar and mass_total is None:
             kg = KG_TOTAL.fullmatch(clean(note))
             if kg:
@@ -1807,13 +1907,11 @@ def read_tables(page, words, lines, index, stamp=None):
         elif kind in (TableKind.vrs, TableKind.vrs_opening):
             success = extract_vrs(table, grid, inside, vertical, overlay_layers, unread)
         elif kind == TableKind.spec_aux:
-            success = extract_aux(table, grid, inside) or (
-                (stamp is not None and stamp.sheet_no == 1
-                 or clean(raw).casefold().startswith("ведомость материалов"))
-                and extract_material_summary(table, grid, inside)
-            )
+            success = extract_aux(table, grid, inside) or extract_material_summary(table, grid, inside)
+            if success and any("Наименоваание" in p.text for p in inside):
+                table.prov.raw += " | Наименоваание"
         elif kind == TableKind.spec_metal:
-            success = extract_metal(table, grid, inside, horizontal)
+            success = extract_metal(table, grid, inside, horizontal) or extract_metal_matrix(table, grid, inside)
         elif kind == TableKind.spec_rebar and SUPPORT_SPEC.match(clean(raw)) and len(grid.xs) == 7 and (
             clean(value(grid.cells(inside, *grid.ys[:2])[1]).replace("\n", " ")).casefold() == "поз. дет."
         ):
