@@ -90,7 +90,10 @@ class OpenClawRunner:
             "--timeout", str(int(timeout_s)),
         ]
         thinking = str(getattr(self.config, "thinking", "") or "").strip()
-        if thinking:
+        # Уровень "low" поддерживают только модели Z.AI: cloudflare/gpt-oss принимает только off/ultra,
+        # у sandbase/deepseek не передаём флаг, чтобы не сбивать рабочий режим модели.
+        target_model = model_name or self.config.model
+        if thinking and str(target_model).startswith("zai/"):
             cmd += ["--thinking", thinking]
         return cmd
 
@@ -111,6 +114,7 @@ class OpenClawRunner:
         overall_deadline = time.time() + budget_s
 
         last_error: Exception | None = None
+        model_errors: list[str] = []
         for index, model_name in enumerate(self._candidate_models()):
             remaining_budget = overall_deadline - time.time()
             if remaining_budget <= 0.5:
@@ -122,25 +126,27 @@ class OpenClawRunner:
             try:
                 return self._run_single_model(
                     job_dir, prompt, prompt_file, model_name, attempt_timeout, attempt_key,
-                    accept_keys=accept_keys,
+                    accept_keys=accept_keys, log_tag=f"_m{index}",
                 )
             except (BridgeTimeoutError, BridgeAgentError) as exc:
                 last_error = exc
+                model_errors.append(f"{model_name}: {str(exc)[-220:]}")
                 # Убираем недописанный/частичный файл, чтобы следующая модель не подобрала его.
                 try:
                     (job_dir / "result.json").unlink(missing_ok=True)
                 except OSError:
                     pass
 
+        summary = "; ".join(model_errors)[:900]
         if isinstance(last_error, BridgeTimeoutError):
-            raise last_error
+            raise BridgeTimeoutError(f"{last_error} | итог по моделям: {summary}")
         if isinstance(last_error, BridgeAgentError):
-            raise last_error
-        raise BridgeTimeoutError(f"Превышен общий бюджет ожидания агента ({int(budget_s)} с)")
+            raise BridgeAgentError(f"{last_error} | итог по моделям: {summary}")
+        raise BridgeTimeoutError(f"Превышен общий бюджет ожидания агента ({int(budget_s)} с) | {summary}")
 
     def _run_single_model(self, job_dir: Path, prompt: str, prompt_file: Path, model_name: str,
                           timeout_s: float, session_key: str,
-                          accept_keys: tuple[str, ...] | None = None) -> dict:
+                          accept_keys: tuple[str, ...] | None = None, log_tag: str = "") -> dict:
         cmd = self._command(job_dir.name, session_key, prompt_file, int(timeout_s), model_name)
 
         env = {
@@ -175,12 +181,13 @@ class OpenClawRunner:
                 except OSError:
                     proc.kill()
                 worker.join(timeout=10)
-                self._write_logs(job_dir, buf.get("out", b""), buf.get("err", b""))
+                self._write_logs(job_dir, buf.get("out", b""), buf.get("err", b""), log_tag=log_tag)
                 raise BridgeTimeoutError(f"Превышено время ожидания агента ({timeout_s} с)")
             worker.join(timeout=min(2.0, max(0.1, remaining)))
             if not worker.is_alive():
                 break
-            # Ранний сбор: агент записал свежий валидный result.json, но продолжает крутить ход
+            # Ранний сбор: агент записал свежий И ПРИГОДНЫЙ result.json, но продолжает крутить ход.
+            # Мусорный/промежуточный JSON (например {"status": "error"}) не должен убивать процесс.
             try:
                 if result_file.is_file():
                     stat = result_file.stat()
@@ -189,9 +196,10 @@ class OpenClawRunner:
                             last_mtime = stat.st_mtime
                             ready_since = time.time()
                         elif ready_since is not None and time.time() - ready_since >= self.result_grace_seconds:
-                            json.loads(result_file.read_text(encoding="utf-8"))
-                            harvested = True
-                            break
+                            candidate = json.loads(result_file.read_text(encoding="utf-8"))
+                            if self._accept_result(candidate, accept_keys):
+                                harvested = True
+                                break
             except (OSError, ValueError):
                 ready_since = None
 
@@ -207,9 +215,18 @@ class OpenClawRunner:
 
         stdout_b = buf.get("out", b"")
         stderr_b = buf.get("err", b"")
-        self._write_logs(job_dir, stdout_b, stderr_b)
+        self._write_logs(job_dir, stdout_b, stderr_b, log_tag=log_tag)
         if not harvested and proc.returncode not in (0, None):
-            tail = stderr_b.decode("utf-8", errors="replace")[-1500:]
+            # Код возврата CLI может быть 1 (например 429 у провайдера), а текст ошибки — в stdout.
+            tail = (stderr_b.decode("utf-8", errors="replace") + "\n" + stdout_b.decode("utf-8", errors="replace"))[-1500:]
+            # Сохраняем и сам валидный result.json, если он появился незадолго до завершения, несмотря на rc!=0
+            if result_file.is_file():
+                try:
+                    data = json.loads(result_file.read_text(encoding="utf-8"))
+                    if self._accept_result(data, accept_keys):
+                        return data
+                except (ValueError, OSError):
+                    pass
             raise BridgeAgentError(f"OpenClaw завершился с кодом {proc.returncode}: {tail[-400:]}")
 
         if result_file.is_file():
@@ -229,10 +246,14 @@ class OpenClawRunner:
         raise BridgeAgentError(f"Модель {model_name} не вернула пригодный результат (result.json или JSON в ответе)")
 
     @staticmethod
-    def _write_logs(job_dir: Path, stdout_b: bytes, stderr_b: bytes) -> None:
+    def _write_logs(job_dir: Path, stdout_b: bytes, stderr_b: bytes, log_tag: str = "") -> None:
         try:
-            (job_dir / "agent_stdout.txt").write_bytes(stdout_b[-2_000_000:])
-            (job_dir / "agent_stderr.txt").write_bytes(stderr_b[-100_000:])
+            safe_tag = "".join(ch for ch in str(log_tag) if ch.isalnum() or ch in "_-")
+            (job_dir / f"agent_stdout{safe_tag}.txt").write_bytes(stdout_b[-2_000_000:])
+            (job_dir / f"agent_stderr{safe_tag}.txt").write_bytes(stderr_b[-100_000:])
+            if not safe_tag:
+                (job_dir / "agent_stdout.txt").write_bytes(stdout_b[-2_000_000:])
+                (job_dir / "agent_stderr.txt").write_bytes(stderr_b[-100_000:])
         except OSError:
             pass
 

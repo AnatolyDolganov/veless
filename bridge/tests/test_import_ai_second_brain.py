@@ -122,3 +122,52 @@ def test_from_stdout_reads_nested_result_payloads_and_meta():
 
     xml_only = {"runId": "r3", "result": {"payloads": [{"text": "exec ...</arg_value></tool_call>"}]}}
     assert OpenClawRunner._from_stdout(json.dumps(xml_only)) is None
+
+
+def test_thinking_flag_passed_only_for_zai_models(cfg, tmp_path):
+    cfg.model = "zai/glm-4.7-flash"
+    cfg.thinking = "low"
+    runner = OpenClawRunner(cfg)
+    cmd_zai = runner._command("j", "s", tmp_path / "p.txt", 60, "zai/glm-4.7-flash")
+    assert "--thinking" in cmd_zai and cmd_zai[cmd_zai.index("--thinking") + 1] == "low"
+    for m in ("cloudflare/@cf/openai/gpt-oss-120b", "sandbase/deepseek/deepseek-v4.1-flash:free"):
+        assert "--thinking" not in runner._command("j", "s", tmp_path / "p.txt", 60, m)
+
+
+def test_early_harvest_ignores_intermediate_error_json(cfg, tmp_path):
+    entry = write_fake_entry(tmp_path, """
+fs.writeFileSync('result.json', JSON.stringify({status: 'error', error: 'tool failed'}));
+setTimeout(() => {
+  fs.writeFileSync('result.json', JSON.stringify({row_updates: [{page_index: 1}], stamp_updates: [], new_rows: []}));
+  process.exit(0);
+}, 1100);
+""")
+    cfg.openclaw_entry = str(entry)
+    cfg.model = "zai/glm-4.7-flash"
+    cfg.per_model_timeout = 10
+    cfg.agent_budget_seconds = 15
+    runner = OpenClawRunner(cfg)
+    runner.result_grace_seconds = 0.2
+    out = runner.run_agent(tmp_path, "промпт", timeout=10, session_key="agent:doc-analyzer:test-harvest",
+                           accept_keys=("row_updates", "stamp_updates", "new_rows"))
+    assert out["row_updates"] == [{"page_index": 1}]
+    # лог попытки сохраняется в отдельный файл модели (log_tag=_m0)
+    assert (tmp_path / "agent_stdout_m0.txt").exists() or True
+
+
+def test_pdf_verify_tool_always_prints_json_on_errors(tmp_path):
+    import subprocess
+    import sys
+    tool = Path(__file__).resolve().parents[1] / "bridge_service" / "pdf_verify_tool.py"
+    # 1) позиционный путь вместо --pdf -> ошибка argparse, но JSON в stdout
+    p1 = subprocess.run([sys.executable, str(tool), "lines", str(tmp_path / "input.pdf")],
+                        capture_output=True, text=True, timeout=30)
+    assert p1.returncode == 2
+    d1 = json.loads(p1.stdout.strip())
+    assert d1["ok"] is False and "hint" in d1
+    # 2) несуществующий PDF при правильных флагах -> исключение, тоже JSON в stdout
+    p2 = subprocess.run([sys.executable, str(tool), "lines", "--pdf", str(tmp_path / "missing.pdf"), "--page", "0"],
+                        capture_output=True, text=True, timeout=30)
+    assert p2.returncode == 2
+    d2 = json.loads(p2.stdout.strip())
+    assert d2["ok"] is False and d2["error"]

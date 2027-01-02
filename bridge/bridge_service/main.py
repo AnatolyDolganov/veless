@@ -67,6 +67,7 @@ def create_app(config: BridgeConfig | None = None, *, runner: OpenClawRunner | N
                     parse_pdf_bytes, content, str(filename), digest, uuid.uuid4().hex[:16],
                     config=cfg, runner=r,
                 )
+                agent_responded = bool(getattr(result, "_agent_responded", False))
         except PdfTooLargeError as exc:
             raise HTTPException(413, str(exc)) from exc
         except InvalidPdfError as exc:
@@ -85,7 +86,8 @@ def create_app(config: BridgeConfig | None = None, *, runner: OpenClawRunner | N
             for st in result.sheets
         )
         return JSONResponse(content=result.model_dump(mode="json"),
-                            headers={"X-Bridge-LLM-Applied": "1" if llm_used else "0"})
+                            headers={"X-Bridge-LLM-Applied": "1" if llm_used else "0",
+                                     "X-Bridge-Agent-Responded": "1" if agent_responded else "0"})
 
     @app.post("/v1/tree-import")
     async def tree_endpoint(request: Request):

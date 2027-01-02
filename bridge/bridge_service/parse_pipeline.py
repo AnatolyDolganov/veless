@@ -393,8 +393,14 @@ def _finalize_review(result, pdf_path: Path, filename: str, file_sha256: str):
 
 
 def parse_pdf_bytes(content: bytes, filename: str, file_sha256: str, job_id: str, *, config, runner):
-    """Разбор для импорта: возвращает проверенный AgentResult (без аналитического заключения)."""
-    doc, _ = _parse_impl(content, filename, file_sha256, job_id, config=config, runner=runner, audit=False)
+    """Разбор для импорта: возвращает проверенный AgentResult (без аналитического заключения).
+
+    Приватный атрибут `_agent_responded` (не сериализуется в JSON) показывает, что агент
+    вернул валидный результат (в отличие от чистого фолбэка на бейзлайн).
+    """
+    doc, meta = _parse_impl(content, filename, file_sha256, job_id, config=config, runner=runner, audit=False)
+    agent_responded = isinstance(meta, dict) and bool(meta.get("_agent_responded"))
+    object.__setattr__(doc, "_agent_responded", agent_responded)
     return doc
 
 
@@ -455,11 +461,16 @@ def _parse_impl(content: bytes, filename: str, file_sha256: str, job_id: str, *,
 
     session_key = f"agent:{config.agent_id}:veles-bridge-{job_id}"
     patch = None
+    py_bin = str(sys.executable)
+    first_cmd = f'"{py_bin}" "{VERIFY_TOOL_PATH}" lines --pdf "{pdf_path.resolve()}" --page 0,1'
     nudge_prompt = (
-        "СТОП: в прошлом ходе ты не записал валидный result.json (ты написал текст-план вместо вызова инструментов "
-        "или неверный JSON). Это провал формата. НЕ пиши ни слова текста — СЕЙЧАС же вызови инструмент exec, "
-        f"проверь страницы через pdf_verify_tool.py (инструмент {VERIFY_TOOL_PATH}, PDF {pdf_path.resolve()}) "
-        f"и запиши итоговый JSON строго в {result_file} инструментом write. В ответе только OK."
+        "СТОП: в прошлом ходе ты не записал валидный result.json (например, записал в него вывод инструмента проверки "
+        "или текст-план вместо JSON-патчей). result.json — это ТОЛЬКО итоговые патчи с ключами stamp_updates, row_updates, "
+        "new_rows, которые пишутся ИСКЛЮЧИТЕЛЬНО инструментом write (не через exec и не из Python-кода)!\n"
+        f"Если нужно проверить PDF — сделай ОДИН прямой вызов инструмента exec с параметром command в точности:\n{first_cmd}\n"
+        "(не оборачивай в python3 -c, всегда указывай --pdf и --page). Затем СРАЗУ вызови инструмент write и запиши в файл "
+        f"{result_file} JSON вида {{\"revision\": \"{baseline.revision or '00'}\", \"stamp_updates\": [], \"row_updates\": [], \"new_rows\": []}} "
+        "(с реальными патчами, если нашёл, или с пустыми списками, если правок не требуется). Ничего не пиши текстом — в финальном ответе только OK."
     )
     # Для аудита — одна внешняя попытка (внутри runner уже перебираются модели в общем бюджете agent_budget_seconds),
     # чтобы при перегрузке провайдеров страница не ждала два полных цикла подряд.
@@ -505,7 +516,9 @@ def _parse_impl(content: bytes, filename: str, file_sha256: str, job_id: str, *,
             assembled = _assemble(baseline, patch, file_sha256)
             reviewed_doc = _finalize_review(assembled, pdf_path, filename, file_sha256)
             (job_dir / "reviewed_document.json").write_text(reviewed_doc.model_dump_json(), encoding="utf-8")
-            llm_analysis = patch.get("analysis") if audit and isinstance(patch.get("analysis"), dict) else {}
+            llm_analysis = dict(patch.get("analysis")) if audit and isinstance(patch.get("analysis"), dict) else {}
+            if patch is not None and not audit:
+                llm_analysis["_agent_responded"] = True
             return (AgentResult(file_sha256=reviewed_doc.file_sha256, cipher_norm=reviewed_doc.cipher_norm,
                                 revision=reviewed_doc.revision, sheets=reviewed_doc.sheets), llm_analysis)
         except Exception as exc:
@@ -661,6 +674,7 @@ def _build_prompt(input_file: Path, result_file: Path, pdf_path: Path, config,
 ОБЯЗАТЕЛЬНАЯ самопроверка сомнительных данных по оригинальному PDF:
 Оригинальный PDF, переданный приложением: {pdf_path}
 Ты ОБЯЗАН перед любым исправлением или подтверждением сомнительных данных проверить их в этом PDF самостоятельно через exec:
+ВАЖНО: вызывай pdf_verify_tool.py НАПРЯМУЮ одной командой оболочки в параметре command инструмента exec (как в строке выше). НЕ оборачивай её в `python3 -c`/`subprocess.run` и НИКОГДА не сохраняй вывод pdf_verify_tool.py в result.json — это разные вещи: lines даёт тебе текст страницы, а result.json пишется инструментом write один раз в самом конце.
 - Текст строк с точными координатами (можно сразу несколько страниц через запятую — одним вызовом!):
   "{py}" "{tool}" lines --pdf "{pdf_path}" --page 2,3
   Чтобы не тянуть лишний текст, сужай по области штампа или строки: добавь --bbox x0 y0 x1 y1 (координаты есть в stamp.bbox и row.bbox в input.json).

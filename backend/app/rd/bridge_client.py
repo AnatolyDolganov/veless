@@ -141,7 +141,15 @@ def parse_pdf(settings: BridgeSettings, *, source_path, filename: str, digest: s
         raise BridgeClientError("Мост вернул JSON не словарь")
     if return_llm_flag:
         hdr = response.headers.get("x-bridge-llm-applied")
-        flag = None if hdr is None else (str(hdr).strip() == "1")
+        responded = str(response.headers.get("x-bridge-agent-responded") or "").strip() == "1"
+        if hdr is None and not responded:
+            flag = None
+        elif hdr is not None and str(hdr).strip() == "1":
+            flag = True
+        elif responded:
+            flag = "confirmed"
+        else:
+            flag = False
         return response.text, flag
     return response.text
 
