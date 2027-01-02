@@ -60,7 +60,18 @@ class OpenClawRunner:
                 continue
         return removed
 
-    def _command(self, job_id: str, session_key: str, prompt_file: Path, timeout_s: int) -> list[str]:
+    def _candidate_models(self) -> list[str]:
+        raw = [getattr(self.config, "model", "") or ""]
+        raw += str(getattr(self.config, "model_fallbacks", "") or "").split(",")
+        out: list[str] = []
+        for item in raw:
+            model = item.strip()
+            if model and model not in out:
+                out.append(model)
+        return out
+
+    def _command(self, job_id: str, session_key: str, prompt_file: Path, timeout_s: int,
+                 model_name: str = "") -> list[str]:
         if self.config.openclaw_entry:
             cmd = [self.config.node_bin, self.config.openclaw_entry]
         else:
@@ -72,7 +83,7 @@ class OpenClawRunner:
             "agent",
             "--agent", self.config.agent_id,
             "--session-key", session_key or f"agent:{self.config.agent_id}:veles-bridge-{job_id}",
-            "--model", self.config.model,
+            "--model", model_name or self.config.model,
             "--message-file", str(prompt_file),
             "--json",
             "--timeout", str(int(timeout_s)),
@@ -80,12 +91,50 @@ class OpenClawRunner:
 
     def run_agent(self, job_dir: Path, prompt: str, *, timeout: int | None = None,
                   session_key: str = "") -> dict:
+        """Пробует primary и резервные модели по очереди в рамках общего бюджета времени.
+
+        При 429/перегрузке провайдера CLI `openclaw agent --model ...` может долго
+        ретраить одну модель. Ограничиваем попытку `per_model_timeout` и переходим к следующей.
+        """
         job_dir = Path(job_dir).resolve()
         job_dir.mkdir(parents=True, exist_ok=True)
         prompt_file = job_dir / "prompt.txt"
         prompt_file.write_text(prompt, encoding="utf-8")
         timeout_s = timeout or self.config.default_timeout
-        cmd = self._command(job_dir.name, session_key, prompt_file, timeout_s)
+        budget_s = min(timeout_s, max(1, int(getattr(self.config, "agent_budget_seconds", 360))))
+        per_model_s = max(1, int(getattr(self.config, "per_model_timeout", 150)))
+        overall_deadline = time.time() + budget_s
+
+        last_error: Exception | None = None
+        for index, model_name in enumerate(self._candidate_models()):
+            remaining_budget = overall_deadline - time.time()
+            if remaining_budget <= 0.5:
+                break
+            attempt_timeout = min(per_model_s, remaining_budget)
+            # Первый вызов сохраняет исходный session_key (совместимость и трассировка),
+            # резервные модели получают отдельную чистую сессию.
+            attempt_key = session_key if index == 0 else f"{session_key or f'agent:{self.config.agent_id}:veles-bridge-{job_dir.name}'}:m{index}"
+            try:
+                return self._run_single_model(
+                    job_dir, prompt, prompt_file, model_name, attempt_timeout, attempt_key
+                )
+            except (BridgeTimeoutError, BridgeAgentError) as exc:
+                last_error = exc
+                # Убираем недописанный/частичный файл, чтобы следующая модель не подобрала его.
+                try:
+                    (job_dir / "result.json").unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+        if isinstance(last_error, BridgeTimeoutError):
+            raise last_error
+        if isinstance(last_error, BridgeAgentError):
+            raise last_error
+        raise BridgeTimeoutError(f"Превышен общий бюджет ожидания агента ({int(budget_s)} с)")
+
+    def _run_single_model(self, job_dir: Path, prompt: str, prompt_file: Path, model_name: str,
+                          timeout_s: float, session_key: str) -> dict:
+        cmd = self._command(job_dir.name, session_key, prompt_file, int(timeout_s), model_name)
 
         env = {
             "HOME": os.environ.get("HOME") or str(Path.home()),

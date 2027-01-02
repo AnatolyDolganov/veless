@@ -100,3 +100,36 @@ setTimeout(() => {}, 60000);
     elapsed = time.time() - t0
     assert out == {"row_updates": [], "stamp_updates": [], "new_rows": []}
     assert elapsed < 15, f"Ожидали ранний выход по result.json (<15 с), получили {elapsed:.1f} с"
+
+
+def test_runner_falls_back_to_next_model_on_timeout(cfg, tmp_path):
+    entry = write_fake_entry(tmp_path, """
+const model = args[args.indexOf('--model') + 1];
+if (model === cfg_model) { setTimeout(() => {}, 60000); }
+else {
+  fs.writeFileSync('result.json', JSON.stringify({row_updates: [], model_used: model}));
+  console.log(JSON.stringify({payloads: [{text: 'OK'}]}));
+}
+""".replace("cfg_model", '"primary/locked"'))
+    cfg.openclaw_entry = str(entry)
+    cfg.model = "primary/locked"
+    cfg.model_fallbacks = "backup/good"
+    cfg.per_model_timeout = 1
+    cfg.agent_budget_seconds = 15
+    runner = OpenClawRunner(cfg)
+    out = runner.run_agent(cfg.workdir / "job_fb", "промпт", timeout=60, session_key="agent:doc-analyzer:veles-bridge-fb")
+    assert out["model_used"] == "backup/good"
+
+
+def test_runner_budget_limits_total_wait(cfg, tmp_path):
+    entry = write_fake_entry(tmp_path, "setTimeout(() => {}, 60000);")
+    cfg.openclaw_entry = str(entry)
+    cfg.model = "m1"
+    cfg.model_fallbacks = "m2,m3"
+    cfg.per_model_timeout = 30
+    cfg.agent_budget_seconds = 2
+    runner = OpenClawRunner(cfg)
+    t0 = time.time()
+    with pytest.raises(BridgeTimeoutError):
+        runner.run_agent(cfg.workdir / "job_budget", "промпт", timeout=60)
+    assert time.time() - t0 < 10
