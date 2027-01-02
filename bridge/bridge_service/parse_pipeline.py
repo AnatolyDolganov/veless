@@ -136,7 +136,7 @@ def _apply_row_set(row, changes: dict) -> bool:
             assign(field, _clean_decimal(changes.get(field)))
     if "volume_m3" in changes:
         assign("volume_m3", _clean_decimal(changes.get("volume_m3"), positive=True))
-    for field in ("length_is_total", "length_variable"):
+    for field in ("length_is_total", "length_variable", "uncertain"):
         if field in changes and isinstance(changes[field], bool):
             assign(field, changes[field])
     if changes.get("volume_basis") in ("per_unit", "total"):
@@ -151,11 +151,26 @@ def _apply_row_set(row, changes: dict) -> bool:
 def _apply_stamp_set(stamp, changes: dict) -> None:
     if not isinstance(changes, dict):
         return
+    from app.rd.normalize import canon_cipher
+
     for field in ("title", "object_name", "section", "issued_date", "format_label"):
         if field in changes:
             value = _clean_str(changes.get(field), 300)
             if value is not None:
                 setattr(stamp, field, value)
+    if changes.get("revision") is not None:
+        value = _clean_str(changes.get("revision"), 30)
+        if value:
+            stamp.revision = value
+    if changes.get("cipher") is not None:
+        value = _clean_str(changes.get("cipher"), 250)
+        if value:
+            stamp.cipher = value
+            stamp.cipher_norm = canon_cipher(value)
+    if "sheet_no" in changes:
+        value = _clean_int(changes.get("sheet_no"), 1)
+        if value and value < 100000:
+            stamp.sheet_no = value
     if changes.get("sheet_label") is not None:
         value = _clean_str(changes.get("sheet_label"), 60)
         if value:
@@ -215,7 +230,19 @@ def _assemble(baseline, patch: dict | None, file_sha256: str):
     for sheet in doc.sheets:
         stamp = sheet.stamp
         for changes in stamp_updates.get(sheet.page_index, []):
-            _apply_stamp_set(stamp, changes)
+            if not isinstance(changes, dict):
+                continue
+            if "sheet_no" in changes:
+                target_no = _clean_int(changes.get("sheet_no"), 1)
+                used_nos = {s.sheet_no for s in doc.sheets if s.page_index != sheet.page_index}
+                # Не допускаем отрицательных/дублирующихся номеров листов от модели.
+                if target_no is None or target_no in used_nos:
+                    changes = {k: v for k, v in changes.items() if k != "sheet_no"}
+            if changes:
+                _apply_stamp_set(stamp, changes)
+                stamp.prov.source = Source.llm
+            if "sheet_no" in changes:
+                sheet.sheet_no = stamp.sheet_no
         if sheet.sheet_no <= 0:
             # Страницы без распознанного штампа (sheet_no <= 0, в т.ч. отрицательные номера
             # «Фрагмент без штампа») обязаны иметь sheet_label — иначе review_document
@@ -244,10 +271,19 @@ def _assemble(baseline, patch: dict | None, file_sha256: str):
                 if not updates:
                     continue
                 for changes in updates:
+                    if not isinstance(changes, dict):
+                        continue
                     old_vol, old_qty = row.volume_m3, row.qty
-                    if _apply_row_set(row, changes):
+                    applied = _apply_row_set(row, changes)
+                    if applied or "uncertain" in changes:
                         row.prov.source = Source.llm
                         row.verified = False
+                        # Подтверждённая или исправленная по PDF строка больше не «неопределённая»,
+                        # если агент явно не попросил оставить флаг uncertain=True.
+                        if changes.get("uncertain") is True:
+                            row.uncertain = True
+                        else:
+                            row.uncertain = False
                         if (row.volume_m3 != old_vol or row.qty != old_qty) and "volume_basis" not in changes:
                             row.volume_basis = None
                         _apply_volume_basis(row)
@@ -323,6 +359,7 @@ def _brief_baseline(baseline) -> list[dict]:
                 "mass_unit_kg": _num(r.mass_unit_kg), "mass_total_kg": _num(r.mass_total_kg),
                 "concrete_class": r.concrete_class, "volume_m3": _num(r.volume_m3),
                 "note": r.note, "volume_needs_basis": r.volume_needs_basis,
+                "uncertain": bool(r.uncertain),
                 "bbox": _round_box(r.prov.bbox),
             } for ri, r in enumerate(t.rows)]
             vrs_b = [{"element_mark": v.element_mark, "steel_class": v.steel_class,
@@ -427,6 +464,10 @@ def _parse_impl(content: bytes, filename: str, file_sha256: str, job_id: str, *,
     # Для аудита — одна внешняя попытка (внутри runner уже перебираются модели в общем бюджете agent_budget_seconds),
     # чтобы при перегрузке провайдеров страница не ждала два полных цикла подряд.
     prompts = [prompt] if audit else [prompt, nudge_prompt]
+    accept_keys = ("row_updates", "stamp_updates", "new_rows", "analysis") if audit else ("row_updates", "stamp_updates", "new_rows")
+    runner_kwargs = {}
+    if getattr(runner, "supports_accept_keys", False):
+        runner_kwargs["accept_keys"] = accept_keys
     for attempt, current_prompt in enumerate(prompts):
         if result_file.exists():
             try:
@@ -434,7 +475,10 @@ def _parse_impl(content: bytes, filename: str, file_sha256: str, job_id: str, *,
             except OSError:
                 pass
         try:
-            raw = runner.run_agent(job_dir, current_prompt, timeout=config.default_timeout, session_key=session_key)
+            # Для повторной (nudge) попытки берём чистую сессию, чтобы модель не копировала свой прошлый сбойный ответ.
+            attempt_session = session_key if attempt == 0 else f"{session_key}:retry{attempt}"
+            raw = runner.run_agent(job_dir, current_prompt, timeout=config.default_timeout,
+                                   session_key=attempt_session, **runner_kwargs)
         except Exception as exc:
             logger.warning("Job %s: агент моста не вернул результат на попытке %d (%s)", job_id, attempt + 1, exc)
             raw = None
@@ -569,6 +613,28 @@ def _build_prompt(input_file: Path, result_file: Path, pdf_path: Path, config,
                     volume_targets.append(f"page_index={bs['page_index']}, table_index={bt['table_index']}, row_index={r['row_index']} "
                                           f"(поз. {r['pos']}, кол-во {r.get('qty')}, объём в строке {r.get('volume_m3')} м³, примечание: {r.get('note') or '—'})")
     volume_targets_text = "\n".join(f"  - {line}" for line in volume_targets) or "  (строк с обязательным выбором volume_basis нет)"
+    # Строки с неопределённостью или явными пропусками — цель проверки «вторым мозгом».
+    suspect_targets = []
+    unnumbered_pages = []
+    for bs in (baseline_sheets_brief or []):
+        st = bs.get("stamp") or {}
+        if bs.get("sheet_no", 0) <= 0 and (st.get("title") == "Фрагмент без штампа" or not st.get("sheet_label")):
+            unnumbered_pages.append(bs["page_index"])
+        for bt in bs.get("tables", []):
+            if bt.get("kind") in ("vrs", "vrs_opening"):
+                continue
+            for r in bt.get("rows", []):
+                missing_rebar = bt.get("kind") == "spec_rebar" and (r.get("diameter_mm") is None or r.get("mass_total_kg") is None)
+                if r.get("uncertain") or missing_rebar:
+                    suspect_targets.append(
+                        f"page_index={bs['page_index']}, table_index={bt['table_index']}, row_index={r['row_index']} "
+                        f"(kind={bt.get('kind')}, поз. {r['pos']}, Ø={r.get('diameter_mm')}, L={r.get('length_mm')}, "
+                        f"qty={r.get('qty')}, масса_ед={r.get('mass_unit_kg')}, масса_общ={r.get('mass_total_kg')}, "
+                        f"uncertain={r.get('uncertain')}, bbox={r.get('bbox')})"
+                    )
+    suspect_targets = suspect_targets[:40]
+    suspect_text = "\n".join(f"  - {line}" for line in suspect_targets) or "  (явных неопределённых строк с флагом uncertain бейзлайн не выделил)"
+    unnumbered_text = ", ".join(str(p) for p in unnumbered_pages[:25]) or "нет"
     start_page_arg = ",".join(str(p) for p in start_pages)
     first_cmd = f'"{py}" "{tool}" lines --pdf "{pdf_path}" --page {start_page_arg}'
     audit_block = _audit_prompt_block() if audit else ""
@@ -601,9 +667,13 @@ def _build_prompt(input_file: Path, result_file: Path, pdf_path: Path, config,
 {render_hint}
 
 Что проверить и дополнить:
-1. Штампы (stamp_updates): где stamp.title пустой ("") — проверь текст штампа командой lines по stamp.bbox и передай title (точное наименование листа из штампа, например «Армирование стен», или название схемы с отметкой). Если title реально не напечатан, можно оставить пустым. Номера листов sheet_no НЕ меняй.
-Вот конкретный список строк бетона, для которых ОБЯЗАТЕЛЬНО нужно решить volume_basis:
+1. Штампы (stamp_updates): где stamp.title пустой ("") — проверь текст штампа командой lines по stamp.bbox и передай title (точное наименование листа из штампа, например «Армирование стен», или название схемы с отметкой). Для страниц-фрагментов с плохим штампом (page_index: {unnumbered_text}) можно передать sheet_label (обозначение листа из штампа, например "3.6" или "Лист без номера") и при чётком чтении положительный целочисленный sheet_no (только если этот номер не занят другим листом и стоит в штампе; stamp.sheet_no синхронизируется автоматически). Также можно исправить явно неверно прочитанные cipher или revision штампа. ВАЖНО: колонка «Изм.» (revision в штампе) на разных листах одного альбома ЗАКОННО отличается (у одних 04, у других 03, у других 01) — это НЕ ошибка, НЕ меняй revision массово и не выравнивай под общую ревизию. Верхнеуровневое поле "revision" в result.json — общая ревизия альбома (из имени файла или большинства штампов).
+Вот строки бетона, для которых проверь и верни volume_basis (если список пуст или база уже подтверждена программой — достаточно проверить проблемные строки из п. 1б):
 {volume_targets_text}
+
+1б. Проблемные и неопределённые строки бейзлайна (проверь их текст по PDF через lines с --bbox или по странице целиком):
+{suspect_text}
+Для каждой такой строки, где по тексту PDF ты проверил значения и сомнение снято — верни элемент в row_updates с "set": {{"uncertain": false}} (можно вместе с исправленными diameter_mm, length_mm, qty, mass_unit_kg, mass_total_kg, если парсер прочитал их неверно). Если видишь РЕАЛЬНУЮ ошибку в самом проекте (например, опечатку массы у проектировщика) — НЕ подгоняй числа и НЕ сбрасывай uncertain, оставь проектные значения как напечатано. Не более 20–30 таких row_updates за раз; работай пакетно по 5–10 страниц за один вызов lines.
 
 2. Спецификация бетона (kind = "spec_concrete") — ОСНОВНАЯ ТВОЯ ЗАДАЧА. По каждой строке из списка выше верни отдельный элемент в row_updates с ОБОИМИ полями сразу: и "volume_basis" ("per_unit" или "total"), и непустой "volume_basis_reason". Если передать только "volume_basis_reason" без поля "volume_basis" — твоя проверка считается невыполненной!
    - concrete_class: проверь по PDF, указан ли класс бетона у строк, где он null. Передавай ТОЛЬКО реально напечатанный в альбоме класс (проверив через lines), НЕ выдумывай. Если на листе его нет — не передавай поле.
@@ -617,10 +687,10 @@ def _build_prompt(input_file: Path, result_file: Path, pdf_path: Path, config,
   "cipher_norm": "{cipher_norm}",
   "revision": "{revision or '00'}",
   "stamp_updates": [
-    {{"page_index": 2, "set": {{"title": "..."}}}}
+    {{"page_index": 2, "set": {{"title": "...", "sheet_label": "3.6"}}}}
   ],
   "row_updates": [
-    {{"page_index": 2, "table_index": 0, "row_index": 1, "set": {{"volume_basis": "per_unit", "volume_basis_reason": "..."}}}}
+    {{"page_index": 2, "table_index": 0, "row_index": 1, "set": {{"volume_basis": "per_unit", "volume_basis_reason": "...", "uncertain": false}}}}
   ],
   "new_rows": []
 }}

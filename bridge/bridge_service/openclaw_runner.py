@@ -18,6 +18,7 @@ class BridgeAgentError(Exception):
 
 
 class OpenClawRunner:
+    supports_accept_keys = True
     # Пауза ожидания стабильного result.json, после которой зависший агентский CLI завершается принудительно
     result_grace_seconds: float = 15.0
 
@@ -79,7 +80,7 @@ class OpenClawRunner:
             if not binary:
                 raise BridgeAgentError("OpenClaw CLI не найден на сервере")
             cmd = [binary]
-        return cmd + [
+        cmd = cmd + [
             "agent",
             "--agent", self.config.agent_id,
             "--session-key", session_key or f"agent:{self.config.agent_id}:veles-bridge-{job_id}",
@@ -88,9 +89,13 @@ class OpenClawRunner:
             "--json",
             "--timeout", str(int(timeout_s)),
         ]
+        thinking = str(getattr(self.config, "thinking", "") or "").strip()
+        if thinking:
+            cmd += ["--thinking", thinking]
+        return cmd
 
     def run_agent(self, job_dir: Path, prompt: str, *, timeout: int | None = None,
-                  session_key: str = "") -> dict:
+                  session_key: str = "", accept_keys: tuple[str, ...] | None = None) -> dict:
         """Пробует primary и резервные модели по очереди в рамках общего бюджета времени.
 
         При 429/перегрузке провайдера CLI `openclaw agent --model ...` может долго
@@ -116,7 +121,8 @@ class OpenClawRunner:
             attempt_key = session_key if index == 0 else f"{session_key or f'agent:{self.config.agent_id}:veles-bridge-{job_dir.name}'}:m{index}"
             try:
                 return self._run_single_model(
-                    job_dir, prompt, prompt_file, model_name, attempt_timeout, attempt_key
+                    job_dir, prompt, prompt_file, model_name, attempt_timeout, attempt_key,
+                    accept_keys=accept_keys,
                 )
             except (BridgeTimeoutError, BridgeAgentError) as exc:
                 last_error = exc
@@ -133,7 +139,8 @@ class OpenClawRunner:
         raise BridgeTimeoutError(f"Превышен общий бюджет ожидания агента ({int(budget_s)} с)")
 
     def _run_single_model(self, job_dir: Path, prompt: str, prompt_file: Path, model_name: str,
-                          timeout_s: float, session_key: str) -> dict:
+                          timeout_s: float, session_key: str,
+                          accept_keys: tuple[str, ...] | None = None) -> dict:
         cmd = self._command(job_dir.name, session_key, prompt_file, int(timeout_s), model_name)
 
         env = {
@@ -209,15 +216,17 @@ class OpenClawRunner:
             try:
                 if result_file.stat().st_mtime >= start_ts - 2:
                     data = json.loads(result_file.read_text(encoding="utf-8"))
-                    if isinstance(data, dict):
+                    if self._accept_result(data, accept_keys):
                         return data
             except (ValueError, OSError):
                 pass
 
         extracted = self._from_stdout(stdout_b.decode("utf-8", errors="replace"))
-        if extracted is not None:
+        if self._accept_result(extracted, accept_keys):
             return extracted
-        raise BridgeAgentError("Агент не оставил валидного result.json и JSON в ответе")
+        # Модель завершилась с кодом 0, но выдала текстовый план/XML-теги вместо JSON:
+        # это BridgeAgentError, чтобы run_agent перешёл к следующей резервной модели.
+        raise BridgeAgentError(f"Модель {model_name} не вернула пригодный результат (result.json или JSON в ответе)")
 
     @staticmethod
     def _write_logs(job_dir: Path, stdout_b: bytes, stderr_b: bytes) -> None:
@@ -226,6 +235,19 @@ class OpenClawRunner:
             (job_dir / "agent_stderr.txt").write_bytes(stderr_b[-100_000:])
         except OSError:
             pass
+
+    @staticmethod
+    def _accept_result(data, accept_keys: tuple[str, ...] | None = None) -> bool:
+        if not isinstance(data, dict) or not data:
+            return False
+        # Конверт CLI `openclaw agent --json` ({"runId":..., "result": {...}}) — не ответ-патч агента.
+        if "runId" in data and isinstance(data.get("result"), dict) and not any(
+            k in data for k in ("row_updates", "stamp_updates", "new_rows", "suggested_options")
+        ):
+            return False
+        if accept_keys and not any(k in data for k in accept_keys):
+            return False
+        return True
 
     @staticmethod
     def _from_stdout(stdout: str) -> dict | None:
@@ -249,11 +271,32 @@ class OpenClawRunner:
             return None
 
         outer = decode_candidate(stdout)
-        if outer and isinstance(outer.get("payloads"), list):
-            for item in outer["payloads"]:
-                if isinstance(item, dict) and isinstance(item.get("text"), str):
-                    found = decode_candidate(item["text"])
-                    if found is not None:
-                        return found
+        if not isinstance(outer, dict):
+            return None
+
+        # Реальный вывод `openclaw agent --json` кладёт payloads и meta внутрь outer["result"],
+        # а старые тестовые моки кладут payloads на верхний уровень — поддерживаем оба формата.
+        inner = outer.get("result") if isinstance(outer.get("result"), dict) else {}
+        texts: list[str] = []
+        for container in (outer, inner):
+            if isinstance(container.get("payloads"), list):
+                for item in container["payloads"]:
+                    if isinstance(item, dict) and isinstance(item.get("text"), str):
+                        texts.append(item["text"])
+        for meta in (inner.get("meta"), outer.get("meta")):
+            if isinstance(meta, dict):
+                for key in ("finalAssistantRawText", "finalAssistantMessageRawText"):
+                    val = meta.get(key)
+                    if isinstance(val, str) and val.strip() and val.strip() != "OK":
+                        texts.append(val)
+
+        for text in texts:
+            found = decode_candidate(text)
+            if found is not None and not ("runId" in found and isinstance(found.get("result"), dict)):
+                return found
+
+        if texts or inner or "payloads" in outer:
+            # Это конверт CLI, но ни в одном payload/meta не нашлось JSON-объекта —
+            # не отдаём сам конверт как «успешный» результат модели.
             return None
         return outer
