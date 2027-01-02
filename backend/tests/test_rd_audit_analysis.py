@@ -223,3 +223,89 @@ def test_worker_audit_stores_analysis_and_does_not_rerun_for_same_pdf(tmp_path, 
     assert repeat["duplicate"] is True and repeat["revision_id"] == rid
     assert worker.run_next() is False
     assert len(calls) == 1
+
+
+def test_concrete_reference_from_vrs_and_issue_locations(tmp_path, monkeypatch):
+    monkeypatch.setenv("RD_DATA_DIR", str(tmp_path / "rd-ref"))
+    rd.initialize(rd.root())
+    sha = "c" * 64
+    concrete_rows = [
+        SpecRow(pos="ЛК-1", name="Объём бетона по ведомости стали", group=Group.materials,
+                unit="м³", volume_m3=Decimal("39.47"), prov=Provenance(page=3)),
+        SpecRow(pos="ЛК-2", name="Объём бетона по ведомости стали", group=Group.materials,
+                unit="м³", volume_m3=Decimal("27.10"), prov=Provenance(page=3)),
+        # Повтор той же марки и объёма на другой странице не должен задваивать итог.
+        SpecRow(pos="ЛК-1", name="Объём бетона по ведомости стали", group=Group.materials,
+                unit="м³", volume_m3=Decimal("39.47"), prov=Provenance(page=4)),
+    ]
+    sheet_vrs = Sheet(sheet_no=-3, page_index=3, width_pt=842, height_pt=595,
+                      stamp=Stamp(cipher="ТЕСТ-1", cipher_norm="ТЕСТ-1", sheet_no=-3,
+                                  sheet_label="Ведомость расхода муфт", title="Ведомость стали",
+                                  prov=Provenance(page=3)),
+                      tables=[Table(kind=TableKind.vrs, title_raw="Ведомость расхода стали",
+                                    prov=Provenance(page=3), rows=concrete_rows)])
+    sheet_frac = Sheet(sheet_no=-11, page_index=11, width_pt=842, height_pt=595,
+                       stamp=Stamp(cipher="ТЕСТ-1", cipher_norm="ТЕСТ-1", sheet_no=-11,
+                                   sheet_label="3.6", title="Лестница ЛК-2. Опалубка",
+                                   prov=Provenance(page=11)))
+    doc = Document(file_sha256=sha, filename="ref.pdf", cipher_norm="ТЕСТ-1", revision="02",
+                   sheets=[sheet_vrs, sheet_frac])
+    doc.issues.append(Issue(code="W105", severity=Severity.warning, message="Сверить итог",
+                            sheet_no=-3, pos="ЛК-1", payload={"bbox": [1, 2, 3, 4]}))
+    doc.issues.append(Issue(code="E114", severity=Severity.error, message="Сверить штамп",
+                            sheet_no=-11, payload={}))
+
+    with rd.connection(write=True) as db:
+        rid = db.execute("INSERT INTO rd_revision(filename,file_sha256,purpose,status) VALUES ('ref.pdf',?,'audit','review')",
+                         (sha,)).lastrowid
+        rd.persist(db, rid, doc)
+        enriched = rd.issues(db, rid)
+        data = rd_analysis.build_for_revision(db, rid, sha)
+        raw_w105 = db.execute("SELECT payload_json FROM rd_issue WHERE code='W105'").fetchone()["payload_json"]
+
+    ov = data["overview"]
+    assert ov["concrete_source"] == "vrs_materials"
+    assert ov["concrete_total_m3"] == 66.57
+    assert ov["concrete_reference_total_m3"] == 66.57
+    assert len(ov["concrete_reference_items"]) == 2
+    assert {i["pos"] for i in ov["concrete_reference_items"]} == {"ЛК-1", "ЛК-2"}
+    assert ov["concrete_reference_items"][0]["page_index"] == 3
+    checks = {c["code"]: c for c in data["checks"]}
+    assert checks["concrete_volume_basis"]["status"] == "warning"
+    assert "66.57" in checks["concrete_volume_basis"]["detail"]
+    assert data["version"] == rd_analysis.ANALYSIS_VERSION
+
+    w105 = next(i for i in enriched if i["code"] == "W105")
+    assert w105["page_index"] == 3 and w105["payload"]["page_index"] == 3
+    assert w105["sheet_label"] is None  # «Ведомость расхода муфт» — не номер листа
+    e114 = next(i for i in enriched if i["code"] == "E114")
+    assert e114["page_index"] == 11 and e114["sheet_label"] == "3.6" and e114["payload"]["page_index"] == 11
+    # Обогащение в памяти не перезаписывает исходный payload_json в SQLite.
+    assert "page_index" not in __import__("json").loads(raw_w105)
+    assert checks["stamp_identity"]["status"] == "error" and "E114" in checks["stamp_identity"]["detail"]
+
+
+def test_analyze_recalc_preserves_prior_llm_analysis(tmp_path, monkeypatch):
+    api = _api_client(tmp_path, monkeypatch)
+    sha = "d" * 64
+    with rd.connection(write=True) as db:
+        rid = db.execute("INSERT INTO rd_revision(filename,file_sha256,purpose,status) VALUES ('llm.pdf',?,'audit','review')",
+                         (sha,)).lastrowid
+        doc = _doc_for_persist(sha)
+        rd.persist(db, rid, doc)
+        data = rd_analysis.build_for_revision(db, rid, sha, llm_analysis={
+            "summary_text": "Заключение ИИ: альбом требует сверки класса бетона.",
+            "remarks": [{"severity": "warning", "category": "drawing", "basis": "verified_pdf",
+                         "sheet_no": 1, "page_index": 0, "text": "Уточнить защитный слой стен."}],
+            "recommendations": ["Сверить лист общих данных"],
+        }, mode="ai+program")
+        db.execute("UPDATE rd_revision SET analysis_json=?,analysis_data_hash=? WHERE id=?",
+                   (rd.dumps(data), "0" * 64, rid))
+
+    resp = api.post(f"revisions/{rid}/analyze").raise_for_status().json()
+    assert resp["cached"] is False
+    analysis = resp["analysis"]
+    assert analysis["llm_used"] is True and analysis["mode"] == "ai+program"
+    assert analysis["summary_text"] == "Заключение ИИ: альбом требует сверки класса бетона."
+    assert any(r["text"] == "Уточнить защитный слой стен." for r in analysis["remarks"])
+    assert analysis["recommendations"] == ["Сверить лист общих данных"]

@@ -405,7 +405,16 @@ def analyze_revision(revision_id: int, path: DBPath, retry_fallback: bool = Fals
         if prior and r["analysis_data_hash"] == current_hash and not (retry_fallback and not prior.get("llm_used")):
             return {"cached": True, "analysis": prior}
         rd.revalidate(db, revision_id)
-        data = rd_analysis.build_for_revision(db, revision_id, r["file_sha256"], mode="program")
+        llm_prior = None
+        if prior and prior.get("llm_used"):
+            llm_prior = {
+                "summary_text": prior.get("summary_text"),
+                "remarks": prior.get("remarks") or [],
+                "recommendations": prior.get("recommendations") or [],
+            }
+        data = rd_analysis.build_for_revision(
+            db, revision_id, r["file_sha256"], llm_analysis=llm_prior,
+            mode="ai+program" if llm_prior else "program")
         db.execute("UPDATE rd_revision SET analysis_json=?,analysis_data_hash=? WHERE id=?",
                    (rd.dumps(data), data["data_hash"], revision_id))
         return {"cached": False, "analysis": data}

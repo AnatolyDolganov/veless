@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { del, download, get, patch, post } from '../api';
-import { findingLocation, findingText } from './rdFindings';
+import { findingText } from './rdFindings';
 import { uploadPdf } from './rdUpload';
 import {
   BASE, EditRow, EditSchedule, KIND, PagePreview, hasOcrStamp,
@@ -24,6 +24,17 @@ const TABLE_CATEGORY = {
 };
 const CHECK_STATUS = { ok: ['✓', 'rd-done'], warning: ['⚠', 'rd-warning'], error: ['✕', 'rd-error'], na: ['—', ''] };
 
+function formatRemarkLocation({ page_index: pageIndex, sheet_no: sheetNo, sheet_label: sheetLabelValue }) {
+  const labelText = String(sheetLabelValue || '').trim();
+  const sheetLabelClean = /^\d+(\.\d+)*$/.test(labelText) ? labelText
+    : (sheetNo > 0 ? String(sheetNo) : null);
+  const pdfPage = pageIndex !== null && pageIndex !== undefined ? pageIndex + 1 : null;
+  if (sheetLabelClean && pdfPage) return `Лист ${sheetLabelClean} · стр. PDF ${pdfPage}`;
+  if (pdfPage) return `Стр. PDF ${pdfPage}`;
+  if (sheetLabelClean) return `Лист ${sheetLabelClean}`;
+  return 'Комплект в целом';
+}
+
 export default function RdAudit() {
   const [list, setList] = useState([]);
   const [showArchive, setShowArchive] = useState(false);
@@ -44,6 +55,7 @@ export default function RdAudit() {
   const [notice, setNotice] = useState('');
   const [pollVersion, setPollVersion] = useState(0);
   const [severityFilter, setSeverityFilter] = useState('all');
+  const [codeFilter, setCodeFilter] = useState('all');
   const [resolving, setResolving] = useState(null);
   const [reason, setReason] = useState('');
 
@@ -119,6 +131,7 @@ export default function RdAudit() {
     setNotice(''); setError('');
     setMeta(null); setSheets([]); setData(null); setIssues(null); setFocus(null);
     setSheetId(null); setTableId(null); setEditing(null); setResolving(null);
+    setSeverityFilter('all'); setCodeFilter('all');
     setRevisionId(id || '');
   }
 
@@ -179,21 +192,35 @@ export default function RdAudit() {
     task(async () => { await del(url); setEditing(null); setFocus(null); await refresh(); });
   }
 
+  const registerByPage = new Map((analysis?.sheet_register || []).map((s) => [s.page_index, s]));
+  const availableCodes = [...new Set((issues || []).map((f) => f.code).filter(Boolean))].sort();
+  const concreteRefItems = analysis?.overview?.concrete_reference_items || [];
+  const concreteRefPages = [...new Set(concreteRefItems.map((it) => it.page_index + 1))].sort((a, b) => a - b);
+  const fmtVol = (v) => (v === null || v === undefined ? '—' : Number(v).toLocaleString('ru-RU', { maximumFractionDigits: 2 }));
   const mergedRemarks = [
-    ...((analysis?.remarks || []).map((r, idx) => ({
-      key: `agent-${idx}`, agent: true, severity: r.severity || 'warning',
-      category: CATEGORY_LABEL[r.category] || 'Анализ ИИ', basis: r.basis,
-      sheet_no: r.sheet_no, page_index: r.page_index, text: r.text, bbox: null,
-    }))),
-    ...((issues || []).map((f) => ({
-      key: `issue-${f.id}`, agent: false, issueId: f.id, resolved: f.resolved,
-      resolution_note: f.resolution_note, severity: f.severity || 'info',
-      category: 'Программная сверка', basis: 'program',
-      sheet_no: f.sheet_no, page_index: f.payload?.page_index, bbox: f.payload?.bbox,
-      text: `${f.pos ? `Марка ${f.pos}: ` : ''}${findingText(f)}`, code: f.code,
-      location: findingLocation(f),
-    }))),
-  ].filter((r) => severityFilter === 'all' || r.severity === severityFilter)
+    ...((analysis?.remarks || []).map((r, idx) => {
+      const reg = r.page_index !== null && r.page_index !== undefined ? registerByPage.get(r.page_index) : null;
+      const regLabel = reg?.page_label?.startsWith('Лист ') ? reg.page_label.slice(5) : null;
+      return {
+        key: `agent-${idx}`, agent: true, severity: r.severity || 'warning',
+        category: CATEGORY_LABEL[r.category] || 'Анализ ИИ', basis: r.basis,
+        sheet_no: r.sheet_no, page_index: r.page_index, text: r.text, bbox: null, code: null,
+        location: formatRemarkLocation({ page_index: r.page_index, sheet_no: r.sheet_no, sheet_label: regLabel }),
+      };
+    })),
+    ...((issues || []).map((f) => {
+      const pidx = f.page_index ?? f.payload?.page_index;
+      return {
+        key: `issue-${f.id}`, agent: false, issueId: f.id, resolved: f.resolved,
+        resolution_note: f.resolution_note, severity: f.severity || 'info',
+        category: 'Программная сверка', basis: 'program',
+        sheet_no: f.sheet_no, page_index: pidx, bbox: f.payload?.bbox,
+        text: `${f.pos ? `Марка ${f.pos}: ` : ''}${findingText(f)}`, code: f.code,
+        location: formatRemarkLocation({ page_index: pidx, sheet_no: f.sheet_no, sheet_label: f.sheet_label }),
+      };
+    })),
+  ].filter((r) => (severityFilter === 'all' || r.severity === severityFilter)
+      && (codeFilter === 'all' || (codeFilter === 'agent' ? r.agent : r.code === codeFilter)))
     .sort((a, b) => ({ error: 0, warning: 1, info: 2 }[a.severity] ?? 3) - ({ error: 0, warning: 1, info: 2 }[b.severity] ?? 3));
 
   const hasNoteColumn = ['spec_aux', 'spec_metal', 'spec_network', 'work_quantities'].includes(table?.kind);
@@ -302,13 +329,36 @@ export default function RdAudit() {
           <div className="rd-audit-kpis">
             <div className="rd-kpi"><small>Объём PDF / листов с №</small><strong>{analysis.overview.pages_pdf} стр. · {analysis.overview.numbered_sheets} лист.</strong>
               {!!analysis.overview.fragment_pages?.length && <span>Без №: стр. {analysis.overview.fragment_pages.join(', ')}</span>}</div>
-            <div className="rd-kpi"><small>Подтверждённый бетон</small><strong>{label(analysis.overview.concrete_total_m3)} м³</strong>
-              <span>{analysis.overview.concrete_by_class?.map((c) => `${c.concrete_class}: ${c.volume_m3} м³`).join(' · ') || '—'}</span></div>
+            <div className="rd-kpi"><small>{analysis.overview.concrete_source === 'vrs_materials' ? 'Бетон по ведомости материалов' : 'Подтверждённый бетон'}</small><strong>{fmtVol(analysis.overview.concrete_total_m3)} м³</strong>
+              <span>{analysis.overview.concrete_by_class?.length
+                ? analysis.overview.concrete_by_class.map((c) => `${c.concrete_class}: ${fmtVol(c.volume_m3)} м³`).join(' · ')
+                : (concreteRefItems.length
+                  ? `${concreteRefItems.length} поз. · стр. PDF ${concreteRefPages.join(', ')} · класс в ведомости не указан`
+                  : '—')}</span></div>
             <div className="rd-kpi"><small>Строки ВРС без подитогов</small><strong>{analysis.overview.vrs_total_kg != null ? `${analysis.overview.vrs_total_kg.toLocaleString('ru-RU')} кг` : '—'}</strong>
               <span>{analysis.overview.vrs_sheets_count ? `Таблиц ВРС: ${analysis.overview.vrs_sheets_count}` : 'ВРС не распознана'}</span></div>
             <div className="rd-kpi"><small>Открытые замечания</small><strong>{analysis.overview.open_errors} ошибок · {analysis.overview.open_warnings} предупр.</strong>
               <span>Сводных таблиц: {analysis.overview.summary_tables_count} · фрагментарных: {analysis.overview.fragmentary_tables_count}</span></div>
           </div>
+
+          {!!concreteRefItems.length && <>
+            <h3>Данные по бетону из ведомости материалов/стали ({concreteRefItems.length} поз., {fmtVol(analysis.overview.concrete_reference_total_m3)} м³)</h3>
+            <p className="rd-audit-register-note">В альбоме эти объёмы собраны строками «Объём бетона по ведомости стали» (группа «Материалы»), а не таблицей «Спецификация бетона». Сумма {fmtVol(analysis.overview.concrete_reference_total_m3)} м³ посчитана без дублей. Класс бетона в строках ведомости не указан — сверьте его с листами опалубки (например, В30/В35).</p>
+            <div className="rd-table-scroll">
+              <table className="rd-table">
+                <thead><tr><th>Марка (поз.)</th><th>Объём, м³</th><th>Класс бетона в ведомости</th><th>Место</th><th /></tr></thead>
+                <tbody>
+                  {concreteRefItems.map((it, idx) => <tr key={`${it.pos}-${idx}`}>
+                    <td><strong>{it.pos || it.name}</strong></td>
+                    <td>{fmtVol(it.volume_m3)}</td>
+                    <td>{it.concrete_class || 'не указан'}</td>
+                    <td>{formatRemarkLocation(it)}</td>
+                    <td><button type="button" onClick={() => openRemarkLocation({ key: `concrete-${idx}`, page_index: it.page_index })}>Показать в PDF</button></td>
+                  </tr>)}
+                </tbody>
+              </table>
+            </div>
+          </>}
 
           <h3>Контрольные сверки</h3>
           <div className="rd-audit-checks">
@@ -340,6 +390,11 @@ export default function RdAudit() {
         <header className="rd-panel-header">
           <div><strong>Замечания по результатам анализа</strong><small>Все замечания ИИ и программной проверки в одном списке — с переходом к месту в PDF</small></div>
           <div className="rd-actions rd-audit-filters">
+            <select aria-label="Фильтр по коду замечания" value={codeFilter} onChange={(e) => setCodeFilter(e.target.value)}>
+              <option value="all">Все коды</option>
+              <option value="agent">Замечания ИИ</option>
+              {availableCodes.map((code) => <option key={code} value={code}>{code}</option>)}
+            </select>
             {[['all', 'Все'], ['error', 'Ошибки'], ['warning', 'Предупреждения'], ['info', 'Инфо']].map(([key, title]) =>
               <button key={key} type="button" className={severityFilter === key ? 'rd-primary' : ''}
                 onClick={() => setSeverityFilter(key)}>{title}</button>)}
@@ -359,6 +414,7 @@ export default function RdAudit() {
                   : r.agent ? 'Замечание ИИ-анализа' : 'Расчёт и правила программы'}</span>
                 {r.resolved && <span className="rd-pill rd-done">Закрыто</span>}
               </div>
+              <div className="rd-audit-location">Место: <strong>{r.location}</strong></div>
               <p>{r.text}{r.resolved && r.resolution_note ? ` Обоснование закрытия: ${r.resolution_note}` : ''}</p>
               <div className="rd-actions">
                 {hasTarget && <button type="button" onClick={() => openRemarkLocation(r)}>Показать в PDF</button>}

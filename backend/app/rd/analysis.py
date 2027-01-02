@@ -10,9 +10,10 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
 import json
+import re
 from typing import Any
 
-ANALYSIS_VERSION = 1
+ANALYSIS_VERSION = 2
 
 KIND_LABELS = {
     "spec_concrete": "Бетон", "spec_rebar": "Арматура", "spec_coupler": "Муфты",
@@ -48,6 +49,16 @@ def _int(value, default=None):
         return int(value)
     except (TypeError, ValueError):
         return default
+
+
+_NUMERIC_SHEET_LABEL = re.compile(r"\d+(?:\.\d+)*")
+
+
+def _clean_sheet_label(stamp: dict, sheet_no) -> str | None:
+    raw = str(stamp.get("sheet_label") or "").strip()
+    if _NUMERIC_SHEET_LABEL.fullmatch(raw):
+        return raw
+    return str(sheet_no) if sheet_no and sheet_no > 0 else None
 
 
 def _sheet_input_from_model(sheet) -> dict:
@@ -229,6 +240,8 @@ def build_analysis(payload: dict, issues: list[dict], *, file_sha256: str,
     concrete_by_class: dict[str, Decimal] = defaultdict(Decimal)
     concrete_positions = 0
     concrete_unconfirmed = 0
+    concrete_reference_items: list[dict] = []
+    _concrete_ref_seen: set[tuple[str, str]] = set()
     vrs_by_sheet: list[dict] = []
     vrs_total = Decimal(0)
     details_mass = Decimal(0)
@@ -260,6 +273,32 @@ def build_analysis(payload: dict, issues: list[dict], *, file_sha256: str,
                         concrete_positions += 1
                     elif r.get("volume_m3") is not None:
                         concrete_unconfirmed += 1
+            if t["kind"] in ("vrs", "vrs_opening", "spec_aux", "spec_network", "work_quantities"):
+                # Справочные объёмы бетона из ведомости материалов/стали: в них «Материалы»
+                # и отсутствует класс бетона, поэтому в спецификационный итог они не идут,
+                # но должны показываться проверяющему отдельным списком со страницами PDF.
+                for r in t["rows"]:
+                    if r.get("is_subtotal"):
+                        continue
+                    volume = _dec(r.get("volume_m3"))
+                    text_blob = f"{r.get('name') or ''} {r.get('element_mark') or ''} {r.get('note') or ''}".casefold()
+                    is_material_group = str(r.get("group") or "").strip().casefold() == "материалы"
+                    if volume is None or volume <= 0 or ("бетон" not in text_blob and not is_material_group):
+                        continue
+                    pos = str(r.get("pos") or r.get("element_mark") or r.get("name") or "").strip()
+                    dedupe_key = (pos, str(volume))
+                    if dedupe_key in _concrete_ref_seen:
+                        continue
+                    _concrete_ref_seen.add(dedupe_key)
+                    concrete_reference_items.append({
+                        "pos": pos or None,
+                        "name": r.get("name") or "",
+                        "volume_m3": _num(volume),
+                        "concrete_class": r.get("concrete_class") or r.get("concrete_grade"),
+                        "page_index": s["page_index"],
+                        "sheet_no": s["sheet_no"],
+                        "sheet_label": _clean_sheet_label(stamp, s["sheet_no"]),
+                    })
             if t["vrs"]:
                 for r in t["vrs"]:
                     if not r.get("is_subtotal"):
@@ -309,13 +348,52 @@ def build_analysis(payload: dict, issues: list[dict], *, file_sha256: str,
 
     has_vrs = any(t["vrs"] for s in sheets for t in s["tables"])
     has_rebar_spec = any(t["kind"] == "spec_rebar" and t["rows"] for s in sheets for t in s["tables"])
+    concrete_reference_total = sum((_dec(i["volume_m3"]) or Decimal(0)) for i in concrete_reference_items)
+    concrete_reference_pages = sorted({i["page_index"] + 1 for i in concrete_reference_items if i["page_index"] is not None})
+    if concrete_by_class:
+        concrete_check_status = "warning" if concrete_unconfirmed else "ok"
+        concrete_check_detail = (
+            f"Подтверждено объёмов по спецификациям: {_num(sum(concrete_by_class.values(), Decimal(0)))} м³. "
+            + (f"Требуют ручного уточнения объёма или основания: {concrete_unconfirmed} поз."
+               if concrete_unconfirmed else "Все распознанные объёмы бетона имеют подтверждённую базу пересчёта."))
+    elif concrete_reference_items:
+        concrete_check_status = "warning"
+        concrete_check_detail = (
+            f"По ведомости материалов/стали (стр. PDF {', '.join(map(str, concrete_reference_pages))}) выявлено "
+            f"{len(concrete_reference_items)} поз. бетона на суммарный объём {_num(concrete_reference_total):g} м³. "
+            "Спецификации бетона с подтверждённым объёмом не распознаны, класс бетона в строках ведомости не указан — "
+            "сверьте класс бетона с листами опалубки этих конструкций.")
+    elif concrete_unconfirmed:
+        concrete_check_status = "warning"
+        concrete_check_detail = (f"Позиций бетона с неподтверждённым объёмом или базой пересчёта: {concrete_unconfirmed}.")
+    else:
+        concrete_check_status = "na"
+        concrete_check_detail = "Объёмы бетона в распознанных таблицах альбома не найдены."
+
+    e114_pages = set()
+    for issue in issues:
+        if issue.get("resolved") or issue.get("code") != "E114":
+            continue
+        pidx = issue.get("page_index")
+        if pidx is None and issue.get("sheet_no") and issue["sheet_no"] < 0:
+            pidx = -issue["sheet_no"]
+        if pidx is not None:
+            e114_pages.add(pidx + 1)
+
+    e114_pages_text = ", ".join(map(str, sorted(e114_pages)))
     checks = [
         {"code": "stamp_identity", "title": "Штампы, шифр и ревизия листов",
          "status": status_for(("E114",), na=False),
-         "detail": (f"Страниц без подтверждённого номера листа: {len(fragments)} (стр. PDF {', '.join(map(str, fragments))}). "
-                    if fragments else "Все страницы идентифицированы. ") +
+         "detail": (f"Замечаний о неподтверждённом штампе (код E114): {by_code['E114']}"
+                    + (f" на страницах PDF {e114_pages_text}" if e114_pages_text else "") +
+                    " — "
+                    "точное место каждого указано в списке замечаний ниже. "
+                    if by_code["E114"] else
+                    (f"Страниц без подтверждённого номера листа: {len(fragments)} (стр. PDF {', '.join(map(str, fragments))}). "
+                     if fragments else "Все страницы идентифицированы. ")) +
                    (f"Дубли номеров листов: {duplicates}. " if duplicates else "") +
-                   (f"Отличается ревизия на листах: {mismatched_revision}." if mismatched_revision else "")},
+                   (f"Отличается ревизия («Изм.») на листах {mismatched_revision} от общей {payload.get('revision') or '—'} — "
+                    "при внесённых изменениях это допустимо, сверьте с ведомостью изменений." if mismatched_revision else "")},
         {"code": "mass_arithmetic", "title": "Арифметика масс (количество × масса единицы)",
          "status": status_for(("E102",), na=False),
          "detail": (f"Расхождений арифметики: {by_code['E102']}." if by_code["E102"] else
@@ -337,23 +415,29 @@ def build_analysis(payload: dict, issues: list[dict], *, file_sha256: str,
                     else "Отклонений удельной массы арматуры от табличных значений ГОСТ 34028-2016 не найдено.")},
         {"code": "missing_refs", "title": "Ссылки на смежные листы и комплекты",
          "status": status_for(("E110",), na=False),
-         "detail": (f"Ссылки на листы, отсутствующие в PDF: {by_code['E110']}." if by_code["E110"]
+         "detail": (f"Ссылки на листы, отсутствующие в PDF: {by_code['E110']}. "
+                    "Для каждой ссылки ниже указаны лист и страница PDF, откуда она дана (код E110)." if by_code["E110"]
                     else "Битых ссылок на отсутствующие листы этого комплекта не выявлено.")},
         {"code": "concrete_volume_basis", "title": "Объёмы бетона и основание их подсчёта",
-         "status": "warning" if concrete_unconfirmed else "ok",
-         "detail": (f"Подтверждено объёмов по спецификациям: {_num(sum(concrete_by_class.values(), Decimal(0)))} м³. "
-                    + (f"Требуют ручного уточнения объёма или основания: {concrete_unconfirmed} поз."
-                       if concrete_unconfirmed else "Все распознанные объёмы бетона имеют подтверждённую базу пересчёта."))},
+         "status": concrete_check_status, "detail": concrete_check_detail},
     ]
 
     # Примечания к сводке
     concrete_summary = ", ".join(f"{k}: {_num(v):g} м³" for k, v in sorted(concrete_by_class.items())) or "не подтверждён"
+    concrete_summary_phrase = (
+        f"Подтверждённый объём бетона по спецификациям: {concrete_summary}. "
+        if concrete_by_class else
+        (f"Объём бетона по ведомости материалов/стали: {_num(concrete_reference_total):g} м³ "
+         f"({len(concrete_reference_items)} поз., стр. PDF {', '.join(map(str, concrete_reference_pages))}; "
+         "класс бетона в строках ведомости не указан). "
+         if concrete_reference_items else "Подтверждённый объём бетона по спецификациям: не подтверждён. ")
+    )
     program_summary = (
         f"Альбом {payload.get('cipher_norm') or 'шифр не определён'}, ревизия {payload.get('revision') or '00'}: "
         f"{len(sheets)} страниц PDF, распознано листов с номером — {len(numbered)}, страниц без номера листа — {len(fragments)}. "
         f"Сводных таблиц (ВРС/ведомости): {summary_tables_count}, фрагментарных таблиц и ведомостей деталей: {fragmentary_tables_count} "
         f"(фрагментарные таблицы не суммируются повторно со сводными). "
-        f"Подтверждённый объём бетона по спецификациям: {concrete_summary}. "
+        f"{concrete_summary_phrase}"
         f"Открытых замечаний проверки: ошибок — {severity_counts.get('error', 0)}, предупреждений — {severity_counts.get('warning', 0)}."
     )
     summary_text = llm.get("summary_text") or program_summary
@@ -402,8 +486,12 @@ def build_analysis(payload: dict, issues: list[dict], *, file_sha256: str,
             "numbered_sheets": len(numbered),
             "fragment_pages": fragments,
             "declared_sheets_total": declared_total,
-            "concrete_total_m3": _num(sum(concrete_by_class.values(), Decimal(0))),
+            "concrete_total_m3": _num(sum(concrete_by_class.values(), Decimal(0)) if concrete_by_class
+                                       else (concrete_reference_total if concrete_reference_items else Decimal(0))),
             "concrete_by_class": [{"concrete_class": k, "volume_m3": _num(v)} for k, v in sorted(concrete_by_class.items())],
+            "concrete_source": "spec_concrete" if concrete_by_class else ("vrs_materials" if concrete_reference_items else None),
+            "concrete_reference_total_m3": _num(concrete_reference_total) if concrete_reference_items else None,
+            "concrete_reference_items": concrete_reference_items,
             "concrete_unconfirmed": concrete_unconfirmed,
             "vrs_total_kg": _num(vrs_total),
             "vrs_sheets_count": sum(1 for v in vrs_by_sheet if v["mass_kg"]),
